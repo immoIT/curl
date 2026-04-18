@@ -927,18 +927,10 @@ function loadSavedFiles() {
                     const iconClass = getFileIcon(file.name);
                     const showPlay = isVideo(file.name);
                     const langs = file.audio_langs_data || [];
-                    let subBadge = '';
-                    if (file.has_subs) {
-                        subBadge = `<span class="badge bg-info border border-info bg-opacity-10 text-info ms-1" style="font-size:0.65rem;"><i class="bi bi-captions me-1"></i>SUB</span>`;
-                    }
                     let langTags = '';
                     if (langs.length > 0) {
                         langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">` + 
-                            langs.map(l => `<span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" style="font-size:0.65rem; cursor:pointer;" onclick="event.stopPropagation(); openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}', '${l.id}', '${l.lang}');"><i class="bi bi-music-note me-1"></i>${l.lang}</span>`).join('') + 
-                            subBadge + 
-                            `</div>`;
-                    } else if (file.has_subs) {
-                        langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">${subBadge}</div>`;
+                            langs.map(l => `<span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" style="font-size:0.65rem; cursor:pointer;" onclick="event.stopPropagation(); openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}', '${l.id}', '${l.lang}');"><i class="bi bi-music-note me-1"></i>${l.lang}</span>`).join('') + `</div>`;
                     }
                     const downloadBtn = file.gdrive_id ? `<a href="/download_drive/${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem;" title="Download"><i class="bi bi-cloud-download"></i></a>` : '';
                     const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')" title="Play Video"><i class="bi bi-play-circle-fill"></i></button>` : '';
@@ -980,7 +972,6 @@ function loadSavedFiles() {
         setTimeout(() => { if(refreshIcon) refreshIcon.classList.remove('rotate-anim'); }, 500);
     });
 }
-
 
 
 function extractAudio(fileId, filename) {

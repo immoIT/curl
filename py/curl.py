@@ -737,31 +737,26 @@ def list_files_route():
         processed.add(item_id)
         is_folder = item.get('mimeType') == 'application/vnd.google-apps.folder'
         has_audio = False
-        has_subs = False
         audio_langs_data = []
         parent_id = item.get('parents', [None])[0] if not is_folder else item_id
         if parent_id:
             for c_id, c_item in item_map.items():
                 c_name = c_item.get('name', '')
-                if parent_id in c_item.get('parents', []):
-                    if "audio-track-" in c_name:
-                        if not is_folder:
-                            if item_id in c_name:
-                                has_audio = True
-                                match = re.search(r"audio-track-([a-z0-9]+)", c_name, re.I)
-                                lang_val = match.group(1).upper() if match else "AUDIO"
-                                audio_langs_data.append({"id": c_id, "lang": lang_val})
-                        else:
+                if parent_id in c_item.get('parents', []) and "audio-track-" in c_name:
+                    if not is_folder:
+                        if item_id in c_name:
                             has_audio = True
-                    if c_name.lower().endswith(('.srt', '.vtt', '.ass')):
-                        has_subs = True
+                            match = re.search(r"audio-track-([a-z0-9]+)", c_name, re.I)
+                            lang_val = match.group(1).upper() if match else "AUDIO"
+                            audio_langs_data.append({"id": c_id, "lang": lang_val})
+                    else:
+                        has_audio = True
         node = {
             "name": item.get('name'),
             "gdrive_id": item.get('id'),
             "size": int(item.get('size', 0)) if item.get('size') else 0,
             "is_folder": is_folder,
             "has_audio": has_audio,
-            "has_subs": has_subs,
             "audio_langs_data": audio_langs_data,
             "children": []
         }
@@ -773,7 +768,6 @@ def list_files_route():
                     child_node = build_tree(child_id, processed)
                     if child_node:
                         node["children"].append(child_node)
-            node["children"].sort(key=lambda x: x['name'].lower())
         return node
 
     def find_top_root(item_id, visited=None):
@@ -803,7 +797,6 @@ def list_files_route():
                 visible_files.append(tree)
                 final_root_ids.add(absolute_root_id)
     return jsonify({'files': visible_files})
-
 
 
 @curl_bp.route("/delete_file", methods=["POST"])
