@@ -622,6 +622,7 @@ def youtube_download_task():
         return jsonify(success=False, error="Invalid request")
     download_id = f"yt_{int(time.time())}"
     active_downloads[download_id] = DownloadController(download_id, url)
+    
     def task():
         filepath = None
         try:
@@ -645,6 +646,7 @@ def youtube_download_task():
                 })
             upload_start_time = time.time()
             last_upload_emit = 0
+            
             def upload_callback(status):
                 nonlocal last_upload_emit
                 now = time.time()
@@ -665,11 +667,15 @@ def youtube_download_task():
                     if socketio_instance: 
                         socketio_instance.emit("download_progress", status_payload)
                     last_upload_emit = now
+            
+            # Call upload_file_to_drive without parent_id so it defaults to 'downloads'
             drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback)
             
             if drive_file:
                 global download_history
                 parent_folder_id = drive_file.get('folder_id')
+                
+                # UPDATED History Format
                 new_entry = {
                     "name": filename, 
                     "size": total_size, 
@@ -677,12 +683,17 @@ def youtube_download_task():
                     "gdrive_id": drive_file.get("id"),
                     "gdrive_link": drive_file.get("webViewLink"),
                     "folder_id": parent_folder_id,
+                    "is_folder": False,
                     "storage": "drive",
+                    "has_audio": False,
+                    "audio_langs": []
                 }
                 
                 download_history.append(new_entry)
                 sync_history_to_drive()
+                
                 if os.path.exists(filepath): os.remove(filepath)
+                
                 if socketio_instance:
                     socketio_instance.emit('library_update')
                     socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
@@ -695,8 +706,10 @@ def youtube_download_task():
             if socketio_instance:
                 socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
             active_downloads.pop(download_id, None)
+            
     threading.Thread(target=task, daemon=True).start()
     return jsonify(success=True)
+
 
 # ==========================================
 # 7. FILENAME & METADATA DETECTION
@@ -1411,7 +1424,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
             return
 
         # ==========================================
-        # Phase 3: Direct Folder Upload (Nested)
+        # Phase 3: Direct Folder Upload (Nested) - UPDATED FOR 'downloads' folder
         # ==========================================
         final_path = os.path.join(DOWNLOAD_DIR, detected_filename)
         
@@ -1425,14 +1438,21 @@ def torrent_download_task(download_id, magnet_url, socketio):
         uploaded_items = []
         drive_main_item = None
         main_folder_id = None
+        
+        # Get the root 'downloads' folder ID
+        root_folder_id = get_or_create_downloads_folder()
 
         if is_folder:
             service = get_gdrive_service()
             if service:
+                # Create the torrent folder INSIDE the root 'downloads' folder
                 folder_metadata = {
                     'name': detected_filename,
                     'mimeType': 'application/vnd.google-apps.folder'
                 }
+                if root_folder_id:
+                    folder_metadata['parents'] = [root_folder_id]
+                    
                 drive_main_item = service.files().create(body=folder_metadata, fields='id, webViewLink').execute()
                 main_folder_id = drive_main_item.get('id')
 
@@ -1484,7 +1504,8 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         })
                         last_upload_emit = now
 
-                drive_file = upload_file_to_drive(file_path, file_name, download_id, folder_upload_callback, parent_id=main_folder_id, force_new_folder=True)
+                # Upload to the newly created folder (main_folder_id)
+                drive_file = upload_file_to_drive(file_path, file_name, download_id, folder_upload_callback, parent_id=main_folder_id, force_new_folder=False)
                 
                 if drive_file:
                     uploaded_items.append({
@@ -1493,9 +1514,11 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
                         "gdrive_id": drive_file.get("id"),
                         "gdrive_link": drive_file.get("webViewLink"),
-                        "folder_id": drive_file.get("folder_id"),
+                        "folder_id": drive_file.get("folder_id"), # This will be main_folder_id
+                        "is_folder": False,
                         "storage": "drive",
-                        "has_audio": False
+                        "has_audio": False,
+                        "audio_langs": []
                     })
                 
                 uploaded_accumulated += file_size
@@ -1515,10 +1538,11 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     })
                     last_upload_emit = now
 
-            drive_main_item = upload_file_to_drive(final_path, detected_filename, download_id, file_upload_callback, force_new_folder=True)
+            # Single file upload directly to the root 'downloads' folder
+            drive_main_item = upload_file_to_drive(final_path, detected_filename, download_id, file_upload_callback, parent_id=root_folder_id, force_new_folder=False)
 
         # ==========================================
-        # Finalization & Cleanup
+        # Finalization & Cleanup - UPDATED HISTORY SYNC
         # ==========================================
         if not controller.is_cancelled:
             global download_history
@@ -1536,8 +1560,10 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         "gdrive_id": drive_main_item.get("id"), 
                         "gdrive_link": drive_main_item.get("webViewLink"), 
                         "folder_id": drive_main_item.get("folder_id"), 
+                        "is_folder": False,
                         "storage": "drive", 
-                        "has_audio": False 
+                        "has_audio": False,
+                        "audio_langs": []
                     }
                     download_history.append(new_entry)
                     sync_history_to_drive()
@@ -1573,9 +1599,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
         if os.path.exists(task_meta_dir):
             try: shutil.rmtree(task_meta_dir, ignore_errors=True)
             except: pass
-
-
-
 
 def download_with_smart_filename(controller, socketio_instance):
     download_id = controller.download_id
@@ -1671,15 +1694,25 @@ def download_with_smart_filename(controller, socketio_instance):
                     last_upload_emit = now
 
             try:
-                drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback, force_new_folder=True)
+                # Force_new_folder is False here, so it drops directly into the 'downloads' folder.
+                drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback, force_new_folder=False)
                 
                 if drive_file:
                     parent_folder_id = drive_file.get('folder_id')
                     global download_history
+                    
+                    # UPDATED History Format
                     new_entry = {
-                        'name': filename, 'size': total_size, 'date': datetime.now().strftime('%Y-%m-%d %H:%M'),
-                        'gdrive_id': drive_file.get('id'), 'gdrive_link': drive_file.get('webViewLink'),
-                        'folder_id': parent_folder_id, 'storage': 'drive'
+                        'name': filename, 
+                        'size': total_size, 
+                        'date': datetime.now().strftime('%Y-%m-%d %H:%M'),
+                        'gdrive_id': drive_file.get('id'), 
+                        'gdrive_link': drive_file.get('webViewLink'),
+                        'folder_id': parent_folder_id, 
+                        'is_folder': False,
+                        'storage': 'drive',
+                        'has_audio': False,
+                        'audio_langs': []
                     }
                     download_history.append(new_entry)
 
@@ -1705,6 +1738,7 @@ def download_with_smart_filename(controller, socketio_instance):
         if not controller.is_paused and not controller.is_cancelled:
             if socketio_instance:
                 socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
+
 
 # ==========================================
 # 13. BACKGROUND TASKS
