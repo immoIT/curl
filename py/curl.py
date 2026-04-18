@@ -42,6 +42,7 @@ VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.3
 DOWNLOAD_DIR = "downloads"
 COOKIES_FILE = "cookies.txt"
 HISTORY_FILENAME = "bolt_history.json"
+DOWNLOADS_FOLDER_NAME = "downloads"
 TOKEN_PATH = 'token.json'
 SCOPES = ['https://www.googleapis.com/auth/drive']
 
@@ -431,33 +432,46 @@ def format_bytes_val(size):
 def upload_file_to_drive(filepath, filename, download_id, progress_callback=None, parent_id=None, force_new_folder=False):
     service = get_gdrive_service()
     if not service: return None
+
+    # Default to downloads folder if no parent specified
+    if not parent_id:
+        parent_id = get_or_create_downloads_folder()
+
     try:
-        if force_new_folder or not parent_id:
+        if force_new_folder:
             safe_name = os.path.splitext(filename)[0]
-            folder_metadata = {'name': safe_name, 'mimeType': 'application/vnd.google-apps.folder'}
-            if parent_id:
-                folder_metadata['parents'] = [parent_id]
+            folder_metadata = {
+                'name': safe_name, 
+                'mimeType': 'application/vnd.google-apps.folder',
+                'parents': [parent_id]
+            }
             folder = service.files().create(body=folder_metadata, fields='id').execute()
             parent_id = folder.get('id')
             
         file_metadata = {'name': filename, 'parents': [parent_id]}
         media = MediaFileUpload(filepath, resumable=True, chunksize=2*1024*1024)
         
-        drive_req = service.files().create(body=file_metadata, media_body=media, fields='id, webViewLink, webContentLink')
+        drive_req = service.files().create(body=file_metadata, media_body=media, fields='id, name, size, mimeType, webViewLink')
         response = None
+        
         while response is None:
             if download_id in active_downloads and active_downloads[download_id].is_cancelled:
                 return None
             status, response = drive_req.next_chunk()
             if status and progress_callback:
                 progress_callback(status)
+                
         try:
             service.permissions().create(fileId=response.get('id'), body={'type': 'anyone', 'role': 'reader'}).execute()
         except: pass
+        
         response['folder_id'] = parent_id
         return response
-    except Exception:
+    except Exception as e:
+        print(f"Upload error: {e}")
         return None
+
+
 
 
 def delete_drive_file(file_id):
@@ -710,94 +724,143 @@ def detect_filename_route():
 # ==========================================
 # 8. FILE MANAGEMENT
 # ==========================================
+
+def get_or_create_downloads_folder():
+    service = get_gdrive_service()
+    if not service: return None
+    try:
+        query = f"name='{DOWNLOADS_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+        results = service.files().list(q=query, fields="files(id)").execute()
+        files = results.get('files', [])
+        if files:
+            return files[0]['id']
+        else:
+            folder_metadata = {
+                'name': DOWNLOADS_FOLDER_NAME,
+                'mimeType': 'application/vnd.google-apps.folder'
+            }
+            folder = service.files().create(body=folder_metadata, fields='id').execute()
+            return folder.get('id')
+    except Exception as e:
+        print(f"Error managing downloads folder: {e}")
+        return None
+
+def update_audio_tags_in_history(video_file_id, audio_langs_list):
+    global download_history
+    updated = False
+    for entry in download_history:
+        if entry.get('gdrive_id') == video_file_id:
+            entry['has_audio'] = True
+            if 'audio_langs' not in entry:
+                entry['audio_langs'] = []
+            
+            # Merge new languages without duplicates
+            current_langs = set(entry['audio_langs'])
+            for lang in audio_langs_list:
+                current_langs.add(lang.upper())
+            
+            entry['audio_langs'] = list(current_langs)
+            updated = True
+            break
+    
+    if updated:
+        sync_history_to_drive()
+        return True
+    return False
+
 @curl_bp.route("/list_files", methods=["GET"])
 def list_files_route():
     global download_history
     service = get_gdrive_service()
-    if not service:
-        return jsonify({'files': []})
+    if not service: return jsonify({'files': []})
+        
+    root_folder_id = get_or_create_downloads_folder()
+    if not root_folder_id: return jsonify({'files': []})
+
     try:
+        # Fetch all files to build the map
         results = service.files().list(
             q="trashed = false", 
             fields="files(id, name, mimeType, parents, size, webViewLink)"
         ).execute()
         all_items = results.get('files', [])
         item_map = {item['id']: item for item in all_items}
-    except Exception:
+        
+        # Map history for quick tag lookup
+        history_map = {h['gdrive_id']: h for h in download_history}
+    except Exception as e:
+        print(f"API Error: {e}")
         return jsonify({'files': []})
 
     def build_tree(item_id, processed=None):
-        if processed is None:
-            processed = set()
-        if item_id in processed:
-            return None
-        item = item_map.get(item_id)
-        if not item:
-            return None
+        if processed is None: processed = set()
+        if item_id in processed or item_id not in item_map: return None
+        
+        item = item_map[item_id]
         processed.add(item_id)
+        
         is_folder = item.get('mimeType') == 'application/vnd.google-apps.folder'
-        has_audio = False
+        h_meta = history_map.get(item_id, {})
+        
+        # Audio tags and Subs detection
+        has_audio = h_meta.get('has_audio', False)
+        audio_langs = h_meta.get('audio_langs', [])
+        
+        # Dynamic audio tracks search in same folder
         audio_langs_data = []
-        parent_id = item.get('parents', [None])[0] if not is_folder else item_id
-        if parent_id:
+        parent_search_id = item.get('parents', [None])[0] if not is_folder else item_id
+        if parent_search_id:
             for c_id, c_item in item_map.items():
                 c_name = c_item.get('name', '')
-                if parent_id in c_item.get('parents', []) and "audio-track-" in c_name:
-                    if not is_folder:
-                        if item_id in c_name:
-                            has_audio = True
-                            match = re.search(r"audio-track-([a-z0-9]+)", c_name, re.I)
-                            lang_val = match.group(1).upper() if match else "AUDIO"
-                            audio_langs_data.append({"id": c_id, "lang": lang_val})
-                    else:
-                        has_audio = True
+                if parent_search_id in c_item.get('parents', []) and "audio-track-" in c_name:
+                    if not is_folder and item_id in c_name:
+                        match = re.search(r"audio-track-([a-z0-9]+)", c_name, re.I)
+                        lang_val = match.group(1).upper() if match else "AUDIO"
+                        audio_langs_data.append({"id": c_id, "lang": lang_val})
+
         node = {
             "name": item.get('name'),
             "gdrive_id": item.get('id'),
             "size": int(item.get('size', 0)) if item.get('size') else 0,
             "is_folder": is_folder,
-            "has_audio": has_audio,
+            "has_audio": has_audio or len(audio_langs_data) > 0,
             "audio_langs_data": audio_langs_data,
             "children": []
         }
+        
         if is_folder:
             for child_id, child_item in item_map.items():
                 if item_id in child_item.get('parents', []):
-                    if 'audio-track-' in child_item.get('name', ''):
-                        continue
+                    if 'audio-track-' in child_item.get('name', ''): continue
                     child_node = build_tree(child_id, processed)
-                    if child_node:
-                        node["children"].append(child_node)
+                    if child_node: node["children"].append(child_node)
         return node
 
-    def find_top_root(item_id, visited=None):
-        if visited is None:
-            visited = set()
-        if item_id in visited:
-            return item_id
-        visited.add(item_id)
-        item = item_map.get(item_id)
-        if not item or 'parents' not in item:
-            return item_id
-        parent_id = item['parents'][0]
-        if parent_id in item_map:
-            return find_top_root(parent_id, visited)
-        return item_id
-
     visible_files = []
-    final_root_ids = set()
-    for entry in reversed(download_history):
-        start_id = entry.get('folder_id') or entry.get('gdrive_id')
-        if not start_id:
-            continue
-        absolute_root_id = find_top_root(start_id)
-        if absolute_root_id not in final_root_ids:
-            tree = build_tree(absolute_root_id)
-            if tree:
-                visible_files.append(tree)
-                final_root_ids.add(absolute_root_id)
+    # Only show items inside the 'downloads' folder
+    for item_id, item in item_map.items():
+        if root_folder_id in item.get('parents', []):
+            if "audio-track-" not in item.get('name', ''):
+                tree = build_tree(item_id)
+                if tree: visible_files.append(tree)
+                    
     return jsonify({'files': visible_files})
 
+def add_to_history(file_res):
+    global download_history
+    entry = {
+        "name": file_res.get('name'),
+        "gdrive_id": file_res.get('id'),
+        "size": int(file_res.get('size', 0)),
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "folder_id": file_res.get('folder_id'),
+        "is_folder": file_res.get('mimeType') == 'application/vnd.google-apps.folder',
+        "has_audio": False,
+        "audio_langs": [],
+        "storage": "drive"
+    }
+    download_history.append(entry)
+    sync_history_to_drive()
 
 @curl_bp.route("/delete_file", methods=["POST"])
 def delete_file_route():
