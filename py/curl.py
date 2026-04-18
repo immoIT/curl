@@ -1,0 +1,1759 @@
+# ==========================================
+# curl.py - FULL UPDATED VERSION
+# ==========================================
+
+from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context
+from flask_socketio import emit
+import requests
+import os
+import uuid
+import time
+import re
+import json
+import mimetypes
+import psutil
+import threading
+import tempfile
+import yt_dlp
+import io
+import shutil
+import subprocess
+import glob
+import zipfile
+from datetime import datetime, timedelta
+from urllib.parse import urlparse, unquote, parse_qs
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+
+curl_bp = Blueprint('curl', __name__)
+
+socketio_instance = None
+
+# ==========================================
+# 1. SYSTEM & DEPENDENCY CHECKS
+# ==========================================
+ARIA2_AVAILABLE = shutil.which("aria2c") is not None
+FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None
+FFPROBE_AVAILABLE = shutil.which("ffprobe") is not None
+
+VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.3gp', '.wmv', '.ts')
+DOWNLOAD_DIR = "downloads"
+COOKIES_FILE = "cookies.txt"
+HISTORY_FILENAME = "bolt_history.json"
+TOKEN_PATH = 'token.json'
+SCOPES = ['https://www.googleapis.com/auth/drive']
+
+active_downloads = {}
+download_history = []
+
+# ==========================================
+# 2. GOOGLE DRIVE AUTHENTICATION
+# ==========================================
+def get_credentials():
+    creds = None
+    if os.path.exists(TOKEN_PATH):
+        try:
+            creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+        except Exception:
+            return None
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            try:
+                creds.refresh(Request())
+                with open(TOKEN_PATH, 'w') as token:
+                    token.write(creds.to_json())
+            except Exception:
+                return None
+        else:
+            return None
+    return creds
+
+def get_gdrive_service():
+    creds = get_credentials()
+    if not creds: return None
+    return build('drive', 'v3', credentials=creds)
+
+# ==========================================
+# 3. HISTORY MANAGEMENT
+# ==========================================
+def load_history_from_drive():
+    global download_history
+    service = get_gdrive_service()
+    if not service:
+        download_history = []
+        return
+    try:
+        results = service.files().list(q=f"name='{HISTORY_FILENAME}' and trashed=false", fields="files(id)").execute()
+        files = results.get('files', [])
+        if files:
+            file_id = files[0]['id']
+            drive_req = service.files().get_media(fileId=file_id)
+            fh = io.BytesIO()
+            downloader = MediaIoBaseDownload(fh, drive_req)
+            done = False
+            while done is False:
+                status, done = downloader.next_chunk()
+            fh.seek(0)
+            content = fh.read().decode('utf-8')
+            if content.strip():
+                download_history = json.loads(content)
+            else:
+                download_history = []
+        else:
+            download_history = []
+    except Exception as e:
+        print(f"Error loading history: {e}")
+        download_history = []
+
+
+def sync_history_to_drive():
+    global download_history
+    service = get_gdrive_service()
+    if not service: return
+    try:
+        with open("temp_history.json", "w") as f:
+            json.dump(download_history, f, indent=4)
+        media = MediaFileUpload("temp_history.json", mimetype='application/json')
+        results = service.files().list(q=f"name='{HISTORY_FILENAME}' and trashed=false", fields="files(id)").execute()
+        files = results.get('files', [])
+        if files:
+            service.files().update(fileId=files[0]['id'], media_body=media).execute()
+        else:
+            service.files().create(body={'name': HISTORY_FILENAME}, media_body=media).execute()
+        if os.path.exists("temp_history.json"):
+            os.remove("temp_history.json")
+    except Exception:
+        pass
+
+load_history_from_drive()
+
+# ==========================================
+# 4. UTILITY FUNCTIONS
+# ==========================================
+
+if not os.path.exists(DOWNLOAD_DIR):
+    try:
+        os.makedirs(DOWNLOAD_DIR)
+    except Exception:
+        pass
+
+VIDEO_FORMATS = {"360p": "134", "480p": "135", "720p": "136", "1080p": "137"}
+
+def get_ydl_opts(is_download=False, res_id=None):
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "source_address": "0.0.0.0",
+        "cachedir": False,
+        "headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    }
+    if os.path.exists(COOKIES_FILE):
+        opts['cookiefile'] = COOKIES_FILE
+    if is_download:
+        opts.update({
+            "format": f"{res_id}+bestaudio/best",
+            "merge_output_format": "mp4",
+            "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title)s - %(format_note)s.%(ext)s"),
+        })
+    return opts
+
+def get_file_metadata(file_id):
+    try:
+        service = get_gdrive_service()
+        if not service: return {"name": "Unknown"}
+        file = service.files().get(fileId=file_id, fields="name, mimeType, size, videoMediaMetadata").execute()
+        return file
+    except Exception:
+        return {"name": "Unknown"}
+
+def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=None, convert_hq=False, controller=None, output_dir=None):
+    if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE: return []
+    
+    final_headers_args = []
+    if headers:
+        header_str = "".join([f"{k}: {v}\r\n" for k, v in headers.items()])
+        if header_str:
+            final_headers_args = ["-headers", header_str]
+
+    extracted_files = []
+    target_dir = output_dir if output_dir else DOWNLOAD_DIR
+    
+    try:
+        probe_cmd = [
+            "ffprobe", "-v", "quiet", "-analyzeduration", "10M", "-probesize", "10M"
+        ] + final_headers_args + [
+            "-print_format", "json", "-show_format", "-show_streams", "-select_streams", "a", video_url
+        ]
+        
+        total_duration = 0
+        audio_streams = []
+
+        try:
+            if controller and controller.is_cancelled: return []
+            probe_output = subprocess.check_output(probe_cmd).decode('utf-8')
+            probe_data = json.loads(probe_output)
+            audio_streams = probe_data.get('streams', [])
+            format_info = probe_data.get('format', {})
+            total_duration = float(format_info.get('duration', 0))
+        except Exception as e:
+            print(f"Probe Failed: {e}")
+            return [] 
+
+        if not audio_streams: return []
+
+        cmd = [
+            "ffmpeg", "-y", "-analyzeduration", "20M", "-probesize", "20M"
+        ] + final_headers_args + ["-i", video_url, "-vn"]
+        
+        HQ_CODECS = ['ac3', 'eac3', 'dts', 'truehd']
+        ext_map = {'aac': '.m4a', 'mp3': '.mp3', 'opus': '.ogg', 'flac': '.flac', 'vorbis': '.ogg', 'ac3': '.ac3', 'eac3': '.eac3'}
+        estimated_bitrate = 192000
+        total_estimated_size = int(total_duration * (estimated_bitrate / 8)) * len(audio_streams)
+
+        for i, stream in enumerate(audio_streams):
+            codec = stream.get('codec_name', 'unknown').lower()
+            lang = stream.get('tags', {}).get('language', f'track{i+1}')
+            
+            if convert_hq and codec in HQ_CODECS:
+                extension = '.m4a'
+                audio_filename = f"audio-track-{lang}{extension}"
+                audio_path = os.path.join(target_dir, audio_filename)
+                cmd.extend(["-map", f"0:a:{i}", "-c:a", "aac", "-b:a", "192k", audio_path])
+            else:
+                extension = ext_map.get(codec, '.m4a')
+                audio_filename = f"audio-track-{lang}{extension}"
+                audio_path = os.path.join(target_dir, audio_filename)
+                cmd.extend(["-map", f"0:a:{i}", "-c:a", "copy", audio_path])
+            
+            extracted_files.append(audio_path)
+
+        if controller and controller.is_cancelled: return []
+
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        if controller: controller.process = process
+
+        start_time = time.time()
+        last_emit = 0
+        
+        def fmt_b(size):
+            power = 2**10
+            n = 0
+            power_labels = {0 : '', 1: 'K', 2: 'M', 3: 'G', 4: 'T'}
+            while size > power:
+                size /= power
+                n += 1
+            return f"{size:.2f} {power_labels[n]}B"
+
+        while True:
+            if controller and controller.is_cancelled:
+                process.terminate()
+                return []
+
+            line = process.stderr.readline()
+            if not line and process.poll() is not None: break
+            
+            if line and socketio and download_id and total_duration > 0:
+                time_match = re.search(r"time=(\d+):(\d+):(\d+)\.(\d+)", line)
+                if time_match:
+                    now = time.time()
+                    if now - last_emit >= 0.8:
+                        try:
+                            h, m, s, ms = map(int, time_match.groups())
+                            current_seconds = h*3600 + m*60 + s + (ms/100.0)
+                            percentage = (current_seconds / total_duration) * 100
+                            percentage = min(max(percentage, 0), 99.9)
+                            downloaded_bytes = int(total_estimated_size * (percentage / 100))
+                            elapsed = now - start_time
+                            speed = downloaded_bytes / max(elapsed, 0.1)
+                            remaining = total_estimated_size - downloaded_bytes
+                            eta = remaining / speed if speed > 0 else 0
+                            
+                            socketio.emit("download_progress", {
+                                "download_id": download_id,
+                                "filename": f"Extracting {len(audio_streams)} Audio Tracks",
+                                "phase": "extracting",
+                                "percentage": percentage,
+                                "speed": format_speed(speed),
+                                "eta": format_time(eta),
+                                "downloaded": fmt_b(downloaded_bytes),
+                                "total_size": fmt_b(total_estimated_size)
+                            })
+                            last_emit = now
+                        except: pass
+
+        process.wait()
+        if controller and controller.is_cancelled: return []
+        return [f for f in extracted_files if os.path.exists(f) and os.path.getsize(f) > 0]
+
+    except Exception as e:
+        print(f"Stream Extraction Error: {e}")
+        return []
+
+def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
+    controller = DownloadController(download_id, f"drive://{file_id}", mode='extract')
+    active_downloads[download_id] = controller
+    
+    service = get_gdrive_service()
+    try:
+        file_meta = service.files().get(fileId=file_id, fields='parents').execute()
+        parents = file_meta.get('parents', [])
+        folder_id = parents[0] if parents else None
+    except Exception:
+        folder_id = None
+
+    if not folder_id:
+        if socketio:
+            socketio.emit("download_error", {"download_id": download_id, "error": "Parent folder not found"})
+        return
+
+    local_storage_path = os.path.join(DOWNLOAD_DIR, folder_id)
+    if not os.path.exists(local_storage_path):
+        os.makedirs(local_storage_path, exist_ok=True)
+
+    try:
+        creds = get_credentials()
+        if not creds:
+            if socketio:
+                socketio.emit("download_error", {"download_id": download_id, "error": "Auth Failed"})
+            return
+
+        headers = {"Authorization": f"Bearer {creds.token}"}
+        drive_url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+        
+        extracted_paths = extract_audio_from_url(
+            drive_url, socketio, download_id, headers=headers, 
+            convert_hq=convert_hq, controller=controller, output_dir=local_storage_path
+        )
+        
+        if controller.is_cancelled or not extracted_paths:
+            return
+
+        successful_uploads = 0
+        
+        for i, audio_path in enumerate(extracted_paths):
+            if controller.is_cancelled:
+                break
+            
+            original_a_name = os.path.basename(audio_path)
+            a_size = os.path.getsize(audio_path)
+            
+            name_part, extension = os.path.splitext(original_a_name)
+            a_name = f"{name_part}-{file_id}{extension}"
+            
+            lang_match = re.search(r"audio-track-([a-z0-9]+)", original_a_name, re.I)
+            lang_tag = lang_match.group(1).upper() if lang_match else f"TRK{i+1}"
+
+            upload_start_time = time.time()
+            last_upload_emit = 0
+
+            def upload_callback(status):
+                nonlocal last_upload_emit
+                now = time.time()
+                if now - last_upload_emit >= 0.5:
+                    u_bytes = int(status.progress() * a_size)
+                    pct = status.progress() * 100
+                    elapsed = now - upload_start_time
+                    up_speed = u_bytes / max(elapsed, 0.1)
+                    remaining = a_size - u_bytes
+                    eta_val = remaining / up_speed if up_speed > 0 else 0
+
+                    socketio.emit("download_progress", {
+                        "download_id": download_id, 
+                        "filename": a_name, 
+                        "phase": "uploading",
+                        "percentage": pct,             
+                        "speed": format_speed(up_speed), 
+                        "eta": format_time(eta_val),     
+                        "downloaded": u_bytes,           
+                        "total_size": a_size
+                    })
+                    last_upload_emit = now
+
+            res = upload_file_to_drive(audio_path, a_name, download_id, upload_callback, parent_id=folder_id)
+            
+            if res:
+                successful_uploads += 1
+                download_history.append({
+                    "name": a_name, 
+                    "size": a_size, 
+                    "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "gdrive_id": res.get("id"), 
+                    "gdrive_link": res.get("webViewLink"),
+                    "folder_id": folder_id, 
+                    "storage": "drive",
+                    "lang": lang_tag,
+                    "parent_video_id": file_id
+                })
+            
+        if successful_uploads > 0:
+            for entry in download_history:
+                if entry.get('gdrive_id') == file_id:
+                    entry['has_audio'] = True
+                    if 'audio_langs' not in entry:
+                        entry['audio_langs'] = []
+                    current_langs = set(entry.get('audio_langs', []))
+                    for path in extracted_paths:
+                        fname = os.path.basename(path)
+                        l_match = re.search(r"audio-track-([a-z0-9]+)", fname, re.I)
+                        if l_match:
+                            current_langs.add(l_match.group(1).upper())
+                    entry['audio_langs'] = list(current_langs)
+                    break
+
+        sync_history_to_drive()
+        
+        if os.path.exists(local_storage_path):
+            shutil.rmtree(local_storage_path)
+
+        if socketio:
+            socketio.emit("download_complete", {"download_id": download_id, "filename": filename})
+            socketio.emit("library_update")
+
+    except Exception as e:
+        if socketio:
+            socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
+    finally:
+        active_downloads.pop(download_id, None)
+
+
+def format_bytes_val(size):
+    if not size: return "0 B"
+    power = 2**10
+    n = 0
+    power_labels = {0 : '', 1: 'K', 2: 'M', 3: 'G', 4: 'T'}
+    while size > power:
+        size /= power
+        n += 1
+    return f"{size:.2f} {power_labels[n]}B"
+
+def upload_file_to_drive(filepath, filename, download_id, progress_callback=None, parent_id=None, force_new_folder=False):
+    service = get_gdrive_service()
+    if not service: return None
+    try:
+        if force_new_folder or not parent_id:
+            safe_name = os.path.splitext(filename)[0]
+            folder_metadata = {'name': safe_name, 'mimeType': 'application/vnd.google-apps.folder'}
+            if parent_id:
+                folder_metadata['parents'] = [parent_id]
+            folder = service.files().create(body=folder_metadata, fields='id').execute()
+            parent_id = folder.get('id')
+            
+        file_metadata = {'name': filename, 'parents': [parent_id]}
+        media = MediaFileUpload(filepath, resumable=True, chunksize=2*1024*1024)
+        
+        drive_req = service.files().create(body=file_metadata, media_body=media, fields='id, webViewLink, webContentLink')
+        response = None
+        while response is None:
+            if download_id in active_downloads and active_downloads[download_id].is_cancelled:
+                return None
+            status, response = drive_req.next_chunk()
+            if status and progress_callback:
+                progress_callback(status)
+        try:
+            service.permissions().create(fileId=response.get('id'), body={'type': 'anyone', 'role': 'reader'}).execute()
+        except: pass
+        response['folder_id'] = parent_id
+        return response
+    except Exception:
+        return None
+
+
+def delete_drive_file(file_id):
+    service = get_gdrive_service()
+    if not service: return False
+    try:
+        service.files().delete(fileId=file_id).execute()
+        return True
+    except Exception:
+        return False
+
+def srt_to_vtt(srt_content):
+    try:
+        text = srt_content.decode('utf-8', errors='ignore').replace('\r\n', '\n')
+        text = re.sub(r'(\d{2}:\d{2}:\d{2}),(\d{3})', r'\1.\2', text)
+        return "WEBVTT\n\n" + text
+    except: return "WEBVTT\n\n"
+
+def extract_gdrive_id(url):
+    patterns = [r'/file/d/([^/]+)', r'id=([^&]+)', r'/open\?id=([^&]+)']
+    for p in patterns:
+        match = re.search(p, url)
+        if match: return match.group(1)
+    return None
+
+def extract_filename_from_headers(response_headers):
+    try:
+        content_disposition = response_headers.get('content-disposition', '')
+        if content_disposition:
+            filename_match = re.search(r'filename[*]?=([^;]+)', content_disposition)
+            if filename_match:
+                filename = filename_match.group(1).strip('\"\' ')
+                filename = unquote(filename)
+                if filename.startswith("UTF-8''"):
+                    filename = filename[7:]
+                    filename = unquote(filename)
+                return filename
+    except: pass
+    return None
+
+def extract_filename_from_url(url):
+    try:
+        parsed = urlparse(url)
+        path = parsed.path
+        filename = os.path.basename(unquote(path))
+        if not filename or filename == '/':
+            query = parse_qs(parsed.query)
+            if 'filename' in query: filename = query['filename'][0]
+            elif 'file' in query: filename = query['file'][0]
+        if filename:
+            if '.' not in filename: filename += '.download'
+        else:
+            filename = 'download_file'
+        return filename
+    except:
+        return 'download_file'
+
+def get_smart_filename(url, response_headers=None, custom=None):
+    if custom and custom.strip():
+        return custom.strip()
+    if response_headers:
+        name = extract_filename_from_headers(response_headers)
+        if name: return name
+    name = extract_filename_from_url(url)
+    if name != 'download_file': return name
+    return f"download_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+def format_speed(speed):
+    if isinstance(speed, str): return speed
+    if speed < 1024: return f"{speed:.1f} B/s"
+    elif speed < 1024**2: return f"{speed/1024:.1f} KB/s"
+    else: return f"{speed/1024**2:.1f} MB/s"
+
+def format_time(seconds):
+    if not seconds or seconds < 0: return "--"
+    try:
+        m, s = divmod(int(seconds), 60)
+        h, m = divmod(m, 60)
+        if h > 0: return f"{h:02d}:{m:02d}:{s:02d}"
+        return f"{m:02d}:{s:02d}"
+    except: return "--"
+
+# ==========================================
+# 5. PAGE ROUTES
+# ==========================================
+@curl_bp.route("/", methods=["GET"])
+def index():
+    return render_template('curl.html', active_view='dashboard')
+
+@curl_bp.route("/direct", methods=["GET"])
+def direct_view():
+    return render_template('curl.html', active_view='direct')
+
+@curl_bp.route("/drive", methods=["GET"])
+def drive_view():
+    return render_template('curl.html', active_view='drive')
+
+@curl_bp.route("/youtube", methods=["GET"])
+def youtube_view():
+    return render_template('curl.html', active_view='youtube')
+
+@curl_bp.route("/torrent", methods=["GET"])
+def torrent_view():
+    return render_template('curl.html', active_view='torrent')
+
+@curl_bp.route("/healthz", methods=["GET"])
+def healthz():
+    return jsonify({"status": "ok"}), 200
+
+# ==========================================
+# 6. YOUTUBE LOGIC
+# ==========================================
+@curl_bp.route('/youtube/fetch_info', methods=['POST'])
+def fetch_info():
+    data = request.get_json()
+    url = data.get('url')
+    try:
+        with yt_dlp.YoutubeDL(get_ydl_opts()) as ydl:
+            info = ydl.extract_info(url, download=False)
+            duration = info.get("duration", 0)
+            audio_formats = [f for f in info.get("formats", []) if f.get("acodec") != "none" and f.get("abr")]
+            best_audio = max(audio_formats, key=lambda x: x["abr"], default=None)
+            audio_size = (best_audio["abr"] * 1000 * duration) / 8 if best_audio else 0
+            available = []
+            for res, vid_id in VIDEO_FORMATS.items():
+                v_fmt = next((f for f in info.get("formats", []) if f.get("format_id") == vid_id), None)
+                if v_fmt:
+                    v_size = v_fmt.get("filesize") or v_fmt.get("filesize_approx") or 0
+                    if v_size > 0:
+                        total_mb = round((v_size + audio_size) / (1024 * 1024), 2)
+                        available.append({"res": res, "size": f"{total_mb} MB"})
+            return jsonify({
+                'success': True, 
+                'title': info.get("title"), 
+                'thumbnail': info.get("thumbnail"), 
+                'duration': time.strftime('%H:%M:%S', time.gmtime(duration)), 
+                'formats': available
+            })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
+@curl_bp.route('/youtube/download_and_upload', methods=['POST'])
+def youtube_download_task():
+    data = request.get_json()
+    url = data.get('url')
+    res = data.get('resolution')
+    if not url or not res: 
+        return jsonify(success=False, error="Invalid request")
+    download_id = f"yt_{int(time.time())}"
+    active_downloads[download_id] = DownloadController(download_id, url)
+    def task():
+        filepath = None
+        try:
+            ydl_opts = get_ydl_opts(is_download=True, res_id=VIDEO_FORMATS[res])
+            if active_downloads[download_id].is_cancelled: return
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                filepath = ydl.prepare_filename(info)
+                filename = os.path.basename(filepath)
+            total_size = os.path.getsize(filepath)
+            
+            if active_downloads[download_id].is_cancelled:
+                if os.path.exists(filepath): os.remove(filepath)
+                return
+            
+            # --- PHASE: UPLOAD MAIN FILE ONLY ---
+            if socketio_instance:
+                socketio_instance.emit("download_progress", {
+                    "download_id": download_id, "filename": filename, "phase": "uploading",
+                    "percentage": 0, "speed": "Starting upload...", "eta": "--", "downloaded": 0, "total_size": total_size
+                })
+            upload_start_time = time.time()
+            last_upload_emit = 0
+            def upload_callback(status):
+                nonlocal last_upload_emit
+                now = time.time()
+                if now - last_upload_emit >= 0.5:
+                    progress_bytes = int(status.progress() * total_size)
+                    elapsed = now - upload_start_time
+                    up_speed = progress_bytes / max(elapsed, 0.1)
+                    status_payload = {
+                        "download_id": download_id, 
+                        "filename": filename, 
+                        "phase": "uploading",
+                        "percentage": status.progress() * 100, 
+                        "speed": format_speed(up_speed),
+                        "eta": format_time((total_size - progress_bytes) / up_speed if up_speed > 0 else 0),
+                        "downloaded": progress_bytes, 
+                        "total_size": total_size
+                    }
+                    if socketio_instance: 
+                        socketio_instance.emit("download_progress", status_payload)
+                    last_upload_emit = now
+            drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback)
+            
+            if drive_file:
+                global download_history
+                parent_folder_id = drive_file.get('folder_id')
+                new_entry = {
+                    "name": filename, 
+                    "size": total_size, 
+                    "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "gdrive_id": drive_file.get("id"),
+                    "gdrive_link": drive_file.get("webViewLink"),
+                    "folder_id": parent_folder_id,
+                    "storage": "drive",
+                }
+                
+                download_history.append(new_entry)
+                sync_history_to_drive()
+                if os.path.exists(filepath): os.remove(filepath)
+                if socketio_instance:
+                    socketio_instance.emit('library_update')
+                    socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
+            else:
+                 if socketio_instance:
+                    socketio_instance.emit("download_error", {"download_id": download_id, "error": "Upload cancelled or failed"})
+            active_downloads.pop(download_id, None)
+        except Exception as e:
+            if filepath and os.path.exists(filepath): os.remove(filepath)
+            if socketio_instance:
+                socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
+            active_downloads.pop(download_id, None)
+    threading.Thread(target=task, daemon=True).start()
+    return jsonify(success=True)
+
+# ==========================================
+# 7. FILENAME & METADATA DETECTION
+# ==========================================
+@curl_bp.route("/detect_filename", methods=["POST"])
+def detect_filename_route():
+    data = request.get_json()
+    url = data.get('url', '')
+    if not url: return jsonify({'success': False})
+    if url.lower().startswith('magnet:'):
+        return jsonify({'success': True, 'filename': 'Torrent Download'})
+    gid = extract_gdrive_id(url)
+    if gid:
+        meta = get_file_metadata(gid)
+        name = meta.get('name')
+        if name and name != "Unknown": return jsonify({'success': True, 'filename': name})
+    try:
+        head = requests.head(url, timeout=5, allow_redirects=True)
+        name = extract_filename_from_headers(head.headers)
+        if not name: name = extract_filename_from_url(url)
+        return jsonify({'success': True, 'filename': name})
+    except:
+        return jsonify({'success': True, 'filename': get_smart_filename(url)})
+
+# ==========================================
+# 8. FILE MANAGEMENT
+# ==========================================
+@curl_bp.route("/list_files", methods=["GET"])
+def list_files_route():
+    global download_history
+    service = get_gdrive_service()
+    if not service:
+        return jsonify({'files': []})
+    try:
+        results = service.files().list(
+            q="trashed = false", 
+            fields="files(id, name, mimeType, parents, size, webViewLink)"
+        ).execute()
+        all_items = results.get('files', [])
+        item_map = {item['id']: item for item in all_items}
+    except Exception:
+        return jsonify({'files': []})
+
+    def build_tree(item_id, processed=None):
+        if processed is None:
+            processed = set()
+        if item_id in processed:
+            return None
+        item = item_map.get(item_id)
+        if not item:
+            return None
+        processed.add(item_id)
+        is_folder = item.get('mimeType') == 'application/vnd.google-apps.folder'
+        has_audio = False
+        has_subs = False
+        audio_langs_data = []
+        parent_id = item.get('parents', [None])[0] if not is_folder else item_id
+        if parent_id:
+            for c_id, c_item in item_map.items():
+                c_name = c_item.get('name', '')
+                if parent_id in c_item.get('parents', []):
+                    if "audio-track-" in c_name:
+                        if not is_folder:
+                            if item_id in c_name:
+                                has_audio = True
+                                match = re.search(r"audio-track-([a-z0-9]+)", c_name, re.I)
+                                lang_val = match.group(1).upper() if match else "AUDIO"
+                                audio_langs_data.append({"id": c_id, "lang": lang_val})
+                        else:
+                            has_audio = True
+                    if c_name.lower().endswith(('.srt', '.vtt', '.ass')):
+                        has_subs = True
+        node = {
+            "name": item.get('name'),
+            "gdrive_id": item.get('id'),
+            "size": int(item.get('size', 0)) if item.get('size') else 0,
+            "is_folder": is_folder,
+            "has_audio": has_audio,
+            "has_subs": has_subs,
+            "audio_langs_data": audio_langs_data,
+            "children": []
+        }
+        if is_folder:
+            for child_id, child_item in item_map.items():
+                if item_id in child_item.get('parents', []):
+                    if 'audio-track-' in child_item.get('name', ''):
+                        continue
+                    child_node = build_tree(child_id, processed)
+                    if child_node:
+                        node["children"].append(child_node)
+            node["children"].sort(key=lambda x: x['name'].lower())
+        return node
+
+    def find_top_root(item_id, visited=None):
+        if visited is None:
+            visited = set()
+        if item_id in visited:
+            return item_id
+        visited.add(item_id)
+        item = item_map.get(item_id)
+        if not item or 'parents' not in item:
+            return item_id
+        parent_id = item['parents'][0]
+        if parent_id in item_map:
+            return find_top_root(parent_id, visited)
+        return item_id
+
+    visible_files = []
+    final_root_ids = set()
+    for entry in reversed(download_history):
+        start_id = entry.get('folder_id') or entry.get('gdrive_id')
+        if not start_id:
+            continue
+        absolute_root_id = find_top_root(start_id)
+        if absolute_root_id not in final_root_ids:
+            tree = build_tree(absolute_root_id)
+            if tree:
+                visible_files.append(tree)
+                final_root_ids.add(absolute_root_id)
+    return jsonify({'files': visible_files})
+
+
+
+@curl_bp.route("/delete_file", methods=["POST"])
+def delete_file_route():
+    data = request.get_json()
+    file_id = data.get('file_id') 
+    global download_history
+    
+    if not file_id:
+        return jsonify({'success': False, 'error': 'No File ID provided'}), 400
+
+    # 1. Find the entry in local history
+    target_file = next((f for f in download_history if f.get('gdrive_id') == file_id), None)
+    
+    # 2. Perform Drive Deletion
+    # If the file has a folder_id, we delete the whole folder (for Torrents/YouTube)
+    # Otherwise, we delete the file_id itself.
+    drive_success = False
+    if target_file:
+        folder_id = target_file.get('folder_id')
+        drive_success = delete_drive_file(folder_id if folder_id else file_id)
+    else:
+        # Fallback: Try deleting the ID directly even if not in history
+        drive_success = delete_drive_file(file_id)
+
+    # 3. Clean up History and Local Storage
+    if target_file:
+        try:
+            # Delete local audio extraction folder if it exists
+            folder_id = target_file.get('folder_id') or file_id
+            local_path = os.path.join(DOWNLOAD_DIR, folder_id)
+            if os.path.exists(local_path):
+                if os.path.isdir(local_path):
+                    shutil.rmtree(local_path)
+                else:
+                    os.remove(local_path)
+        except Exception as e:
+            print(f"Local cleanup error: {e}")
+
+        # Remove from history list
+        if target_file.get('folder_id'):
+            download_history = [f for f in download_history if f.get('folder_id') != target_file['folder_id']]
+        else:
+            download_history = [f for f in download_history if f.get('gdrive_id') != file_id]
+        
+        sync_history_to_drive()
+
+    # Even if target_file wasn't found in list, if Drive deleted it, we call it a success
+    if drive_success:
+        return jsonify({'success': True})
+    
+    return jsonify({'success': False, 'error': 'File not found or Drive deletion failed'})
+
+
+# ==========================================
+# 9. SUBTITLES & AUDIO
+# ==========================================
+@curl_bp.route("/upload_sub/<video_file_id>", methods=["POST"])
+def upload_sub(video_file_id):
+    if 'file' not in request.files: return jsonify({'success': False, 'error': 'No file'})
+    file = request.files['file']
+    
+    # Get Parent Folder ID of the video
+    service = get_gdrive_service()
+    video_meta = service.files().get(fileId=video_file_id, fields='parents').execute()
+    parent_id = video_meta.get('parents', [None])[0]
+
+    filename = file.filename
+    save_path = os.path.join(DOWNLOAD_DIR, filename)
+    file.save(save_path)
+    
+    try:
+        # Upload using the video's parent_id
+        drive_file = upload_file_to_drive(save_path, filename, "sub_upload", parent_id=parent_id)
+        if os.path.exists(save_path): os.remove(save_path)
+        return jsonify({'success': True, 'name': filename, 'file_id': drive_file.get('id')})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
+@curl_bp.route("/get_subs/<file_id>", methods=["GET"])
+def get_subs(file_id):
+    service = get_gdrive_service()
+    if not service: return jsonify([])
+    try:
+        # 1. Get the parent folder ID of the video
+        file_meta = service.files().get(fileId=file_id, fields='parents').execute()
+        parents = file_meta.get('parents', [])
+        if not parents: return jsonify([])
+        parent_id = parents[0]
+
+        # 2. List all files in that folder
+        results = service.files().list(
+            q=f"'{parent_id}' in parents and trashed = false", 
+            fields="files(id, name, mimeType)"
+        ).execute()
+        
+        files = results.get('files', [])
+        sub_tracks = []
+        
+        # 3. Filter for subtitle extensions or mimeTypes
+        sub_exts = ('.srt', '.vtt', '.ass', '.ssa')
+        for f in files:
+            name = f.get('name', '').lower()
+            if name.endswith(sub_exts) or "text/vtt" in f.get('mimeType', ''):
+                sub_tracks.append({"name": f['name'], "id": f['id']})
+                
+        return jsonify(sub_tracks)
+    except Exception as e:
+        print(f"Error fetching subs: {e}")
+        return jsonify([])
+
+@curl_bp.route("/upload_sub_url", methods=["POST"])
+def upload_sub_url():
+    data = request.get_json()
+    url = data.get('url')
+    video_file_id = data.get('video_file_id')
+    
+    if not url or not video_file_id: 
+        return jsonify({'success': False, 'error': 'Missing URL or Video ID'})
+    
+    service = get_gdrive_service()
+    if not service: return jsonify({'success': False, 'error': 'Auth failed'})
+
+    try:
+        # 1. Get the parent folder ID of the video
+        video_meta = service.files().get(fileId=video_file_id, fields='parents').execute()
+        parent_id = video_meta.get('parents', [None])[0]
+
+        # 2. Download subtitle locally
+        r = requests.get(url, timeout=10)
+        filename = extract_filename_from_url(url)
+        if not filename.endswith(('.srt', '.vtt', '.ass')):
+            filename += ".srt"
+            
+        save_path = os.path.join(DOWNLOAD_DIR, filename)
+        with open(save_path, 'wb') as f:
+            f.write(r.content)
+            
+        # 3. Upload specifically to that parent_id
+        drive_file = upload_file_to_drive(save_path, filename, "sub_url_upload", parent_id=parent_id)
+        
+        if os.path.exists(save_path): os.remove(save_path)
+        
+        if drive_file:
+            return jsonify({'success': True, 'name': filename, 'file_id': drive_file.get('id')})
+        return jsonify({'success': False, 'error': 'Drive upload failed'})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
+
+
+@curl_bp.route("/get_folder_audio/<file_id>", methods=["GET"])
+def get_folder_audio(file_id):
+
+    target_entry = next((f for f in download_history if f.get('gdrive_id') == file_id), None)
+
+    # ✅ FIX 1 — correct folder detection
+    if target_entry:
+        folder_id = target_entry.get('folder_id') or target_entry.get('gdrive_id')
+    else:
+        folder_id = None
+        service = get_gdrive_service()
+        if service:
+            try:
+                meta = service.files().get(fileId=file_id, fields="parents").execute()
+                folder_id = meta.get("parents", [file_id])[0]
+            except Exception:
+                folder_id = file_id
+        else:
+            folder_id = file_id
+
+    audio_tracks = []
+
+    # ✅ DRIVE AUDIO ONLY (Local storage check completely removed)
+    service = get_gdrive_service()
+    if service:
+        try:
+            results = service.files().list(
+                q=f"'{folder_id}' in parents and trashed = false",
+                fields="files(id, name, mimeType)"
+            ).execute()
+
+            for f in results.get('files', []):
+
+                name = f.get("name", "").lower()
+
+                # ✅ FIX 2 — reliable audio detection
+                if name.startswith("audio-track-") and f['id'] != file_id:
+                    audio_tracks.append({
+                        "name": f['name'],
+                        "id": f['id'],
+                        "source": "drive"
+                    })
+
+        except Exception as e:
+            print("Drive audio fetch error:", e)
+
+    return jsonify(audio_tracks)
+
+    
+
+
+        
+@curl_bp.route("/delete_subtitle", methods=["POST"])
+def delete_subtitle_route():
+    data = request.get_json()
+    file_id = data.get('file_id') # Google Drive File ID
+    
+    if not file_id:
+        return jsonify({'success': False, 'error': 'No File ID provided'}), 400
+        
+    # Section 4 mein maujood utility function ka use karke direct delete karein
+    success = delete_drive_file(file_id)
+    
+    if success:
+        return jsonify({'success': True})
+    else:
+        return jsonify({'success': False, 'error': 'Drive deletion failed'})
+
+
+# ==========================================
+# 10. MEDIA STREAMING & METADATA
+# ==========================================
+@curl_bp.route("/video_meta/<file_id>", methods=["GET"])
+def get_video_meta(file_id):
+    # REMOVED OpenCV Logic entirely
+    creds = get_credentials()
+    if not creds: return jsonify({'error': 'Unauthorized'}), 401
+    
+    try:
+        meta = get_file_metadata(file_id)
+        video_meta = meta.get('videoMediaMetadata', {})
+        width = video_meta.get('width', 0)
+        height = video_meta.get('height', 0)
+        source = 'gdrive_metadata'
+        
+        return jsonify({'width': width, 'height': height, 'source': source})
+    except Exception as e:
+        return jsonify({'width': 0, 'height': 0, 'error': str(e)})
+
+@curl_bp.route('/download_drive/<file_id>')
+def download_drive(file_id):
+    return stream_drive_content(file_id, as_attachment=True)
+
+@curl_bp.route('/stream_drive/<file_id>')
+def stream_drive(file_id):
+    return stream_drive_content(file_id, as_attachment=False)
+
+def stream_drive_content(file_id, as_attachment=False):
+    creds = get_credentials()
+    if not creds: return "Credentials error", 401
+    meta = get_file_metadata(file_id)
+    raw_name = meta.get('name', 'downloaded_file')
+    filename = raw_name.lower()
+    
+    ascii_name = raw_name.encode('ascii', 'ignore').decode('ascii').replace('"', '')
+    
+    url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+    headers = {"Authorization": f"Bearer {creds.token}"}
+    
+    range_header = request.headers.get('Range', None)
+    if not as_attachment and range_header: 
+        headers['Range'] = range_header
+        
+    req = requests.get(url, headers=headers, stream=True)
+    
+    if not as_attachment and filename.endswith('.srt'):
+        return Response(srt_to_vtt(req.content), content_type="text/vtt")
+        
+    content_type = req.headers.get("Content-Type")
+    if filename.endswith('.vtt'): content_type = "text/vtt"
+    
+    excluded_headers = ['content-encoding', 'transfer-encoding', 'connection', 'authorization', 'content-disposition']
+    if not as_attachment and filename.endswith('.srt'): 
+        excluded_headers.append('content-length')
+        
+    response_headers = [(n, v) for (n, v) in req.headers.items() if n.lower() not in excluded_headers]
+    
+    disposition = 'attachment' if as_attachment else 'inline'
+    response_headers.append(('Content-Disposition', f'{disposition}; filename="{ascii_name}"'))
+    
+    return Response(
+        stream_with_context(req.iter_content(chunk_size=256*1024)), 
+        status=req.status_code, 
+        headers=response_headers, 
+        content_type=content_type
+    )
+
+
+
+@curl_bp.route('/stream/<filename>')
+def stream_file(filename):
+    file_path = os.path.join(DOWNLOAD_DIR, filename)
+    if not os.path.exists(file_path): return "File not found", 404
+    return Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
+
+# ==========================================
+# 11. MANUAL EXTRACTION TASK
+# ==========================================
+
+@curl_bp.route('/stream_local/<folder_id>/<filename>')
+def stream_local_audio(folder_id, filename):
+    safe_folder = folder_id.replace('..', '')
+    safe_filename = filename.replace('..', '')
+    file_path = os.path.join(DOWNLOAD_DIR, safe_folder, safe_filename)
+    
+    if not os.path.exists(file_path): 
+        return "Not found", 404
+
+    size = os.path.getsize(file_path)
+    range_header = request.headers.get('Range', None)
+    
+    if range_header:
+        byte_match = re.search(r'bytes=(\d+)-(\d*)', range_header)
+        start = int(byte_match.group(1))
+        end = int(byte_match.group(2)) if byte_match.group(2) else size - 1
+        length = end - start + 1
+        
+        with open(file_path, 'rb') as f:
+            f.seek(start)
+            data = f.read(length)
+            
+        rv = Response(data, 206, mimetype="audio/mpeg", direct_passthrough=True)
+        rv.headers.add('Content-Range', f'bytes {start}-{end}/{size}')
+        rv.headers.add('Accept-Ranges', 'bytes')
+        rv.headers.add('Content-Length', str(length))
+        return rv
+        
+    return Response(open(file_path, "rb"), mimetype="audio/mpeg")
+
+
+@curl_bp.route("/extract_audio_manual", methods=["POST"])
+def extract_audio_manual():
+    data = request.get_json()
+    file_id = data.get('file_id')
+    filename = data.get('filename')
+    convert_hq = data.get('convert_hq', False)
+    
+    if not file_id or not filename:
+        return jsonify({'success': False, 'error': 'Missing file ID or name'})
+    
+    download_id = f"ext_{uuid.uuid4().hex[:6]}"
+    threading.Thread(target=extraction_task, args=(download_id, file_id, filename, socketio_instance, convert_hq), daemon=True).start()
+    return jsonify({'success': True, 'download_id': download_id})
+
+# ==========================================
+# 12. DOWNLOAD CONTROLLER & TASKS
+# ==========================================
+class DownloadController:
+    def __init__(self, download_id, url, filename_mode='original', custom_filename=None, mode='direct'):
+        self.download_id = download_id
+        self.url = url
+        self.filename_mode = filename_mode
+        self.custom_filename = custom_filename
+        self.final_filename = None
+        self.is_paused = False
+        self.is_cancelled = False
+        self.active_run_id = str(uuid.uuid4())
+        self.session = requests.Session()
+        self.last_status = None
+        self.mode = mode
+        adapter = requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=3)
+        self.session.mount('http://', adapter)
+        self.session.mount('https://', adapter)
+        self.session.headers.update({'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'})
+    def determine_filename(self, response_headers=None):
+        if self.final_filename: return self.final_filename
+        self.final_filename = get_smart_filename(self.url, response_headers, self.custom_filename)
+        return self.final_filename
+
+def torrent_download_task(download_id, magnet_url, socketio):
+    def format_bytes_val(size):
+        if not size: return "0 B"
+        power = 2**10
+        n = 0
+        power_labels = {0 : '', 1: 'K', 2: 'M', 3: 'G', 4: 'T'}
+        while size > power:
+            size /= power
+            n += 1
+        return f"{size:.2f} {power_labels[n]}B"
+        
+    if not ARIA2_AVAILABLE:
+        if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Aria2 not installed"})
+        active_downloads.pop(download_id, None)
+        return
+
+    controller = active_downloads.get(download_id)
+    if not controller: return
+    
+    task_meta_dir = os.path.join(DOWNLOAD_DIR, f".meta_{download_id}")
+    
+    txt_path = None
+    final_path = None 
+    detected_filename = None
+
+    try:
+        magnet_url = magnet_url.strip().strip("'").strip('"')
+        
+        if os.path.exists(task_meta_dir):
+            shutil.rmtree(task_meta_dir)
+        os.makedirs(task_meta_dir, exist_ok=True)
+        
+        # ==========================================
+        # Phase 1: Metadata Fetch (Isolated)
+        # ==========================================
+        cmd_meta = ["aria2c", "--bt-metadata-only=true", "--bt-save-metadata=true", "--dir=" + task_meta_dir, "--log-level=error", magnet_url]
+        
+        if controller.is_cancelled: 
+            shutil.rmtree(task_meta_dir, ignore_errors=True)
+            active_downloads.pop(download_id, None)
+            return
+            
+        try:
+            subprocess.run(cmd_meta, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        except subprocess.TimeoutError:
+            if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Timeout fetching metadata."})
+            shutil.rmtree(task_meta_dir, ignore_errors=True)
+            active_downloads.pop(download_id, None)
+            return
+            
+        if controller.is_cancelled:
+            shutil.rmtree(task_meta_dir, ignore_errors=True)
+            active_downloads.pop(download_id, None)
+            return
+
+        list_of_torrents = glob.glob(os.path.join(task_meta_dir, "*.torrent"))
+        detected_filename = "Unknown Torrent"
+        detected_size_str = "Unknown"
+        total_size_bytes = 0
+        
+        torrent_file_path = list_of_torrents[0] if list_of_torrents else None
+        
+        if torrent_file_path:
+            try:
+                info_output = subprocess.check_output(["aria2c", "--show-files", torrent_file_path], text=True)
+                name_match = re.search(r"Name:\s*(.+)", info_output)
+                if name_match: detected_filename = name_match.group(1).strip()
+                size_match = re.search(r"Total Length:\s*([^(]+)\(([^)]+)\)", info_output)
+                if size_match:
+                    detected_size_str = size_match.group(1).strip()
+                    try: total_size_bytes = int(size_match.group(2).replace(',', '').strip())
+                    except: total_size_bytes = 0
+                else:
+                    simple_size_match = re.search(r"Total Length:\s*(.+)", info_output)
+                    if simple_size_match: detected_size_str = simple_size_match.group(1).strip()
+                
+                controller.final_filename = detected_filename
+                controller.total_bytes = total_size_bytes
+                
+                txt_filename = f"{detected_filename}_meta.txt"
+                txt_path = os.path.join(DOWNLOAD_DIR, txt_filename)
+                with open(txt_path, "w", encoding="utf-8") as f:
+                    f.write(f"Name: {detected_filename}\nSize: {detected_size_str}\nBytes: {total_size_bytes}\nAdded: {datetime.now()}\n{'-'*50}\n{info_output}")
+            except Exception: pass
+        else:
+            if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Could not retrieve torrent metadata."})
+            shutil.rmtree(task_meta_dir, ignore_errors=True)
+            active_downloads.pop(download_id, None)
+            return
+
+        if controller.is_cancelled:
+            if txt_path and os.path.exists(txt_path): 
+                try: os.remove(txt_path)
+                except: pass
+            shutil.rmtree(task_meta_dir, ignore_errors=True)
+            active_downloads.pop(download_id, None)
+            return
+
+        # ==========================================
+        # Phase 2: Downloading
+        # ==========================================
+        source_arg = torrent_file_path
+        
+        cmd_download = ["aria2c", "--dir=" + DOWNLOAD_DIR, "--seed-time=0", "--summary-interval=1", "--max-connection-per-server=16", "--file-allocation=none", "--continue=true", source_arg]
+        
+        process = subprocess.Popen(cmd_download, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        controller.process = process 
+
+        for line in process.stdout:
+            if controller.is_cancelled:
+                process.terminate()
+                break
+            if controller.is_paused:
+                process.terminate()
+                return 
+
+            clean_line = line.strip()
+            if clean_line.startswith("[#") and clean_line.endswith("]"):
+                try:
+                    content = clean_line[1:-1]
+                    parts = content.split()
+                    
+                    pct = 0
+                    downloaded = "0B"
+                    total = "0B"
+                    speed = "0B/s"
+                    eta = "--"
+                    cn = 0
+                    sd = 0
+
+                    for part in parts:
+                        if "/" in part and "(" in part and ")" in part:
+                            try:
+                                size_part, pct_part = part.split("(")
+                                downloaded, total = size_part.split("/")
+                                pct = int(pct_part.replace("%)", "").replace("%", ""))
+                            except: pass
+                        elif part.startswith("CN:"):
+                            cn = int(part.replace("CN:", ""))
+                        elif part.startswith("SD:"):
+                            sd = int(part.replace("SD:", ""))
+                        elif part.startswith("DL:"):
+                            speed = part.replace("DL:", "") + "/s"
+                        elif part.startswith("ETA:"):
+                            eta = part.replace("ETA:", "")
+
+                    status_data = {
+                        "download_id": download_id, 
+                        "filename": detected_filename, 
+                        "phase": "downloading", 
+                        "mode": "torrent",
+                        "percentage": pct, 
+                        "speed": speed, 
+                        "eta": eta,  
+                        "downloaded": downloaded, 
+                        "total_size": total,      
+                        "seeds": sd,
+                        "leechers": max(0, cn - sd)
+                    }
+                    controller.last_status = status_data
+                    if socketio: socketio.emit("download_progress", status_data)
+                except Exception:
+                    pass
+
+        process.wait()
+
+        shutil.rmtree(task_meta_dir, ignore_errors=True)
+
+        if controller.is_cancelled:
+            if detected_filename:
+                p = os.path.join(DOWNLOAD_DIR, detected_filename)
+                if os.path.exists(p):
+                    if os.path.isdir(p): shutil.rmtree(p)
+                    else: os.remove(p)
+            if txt_path and os.path.exists(txt_path): 
+                try: os.remove(txt_path)
+                except: pass
+            active_downloads.pop(download_id, None)
+            return
+
+        # ==========================================
+        # Phase 3: Direct Folder Upload (Nested)
+        # ==========================================
+        final_path = os.path.join(DOWNLOAD_DIR, detected_filename)
+        
+        if not os.path.exists(final_path):
+             if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "File missing after download"})
+             active_downloads.pop(download_id, None)
+             return
+
+        is_folder = os.path.isdir(final_path)
+        file_list = []
+        uploaded_items = []
+        drive_main_item = None
+        main_folder_id = None
+
+        if is_folder:
+            service = get_gdrive_service()
+            if service:
+                folder_metadata = {
+                    'name': detected_filename,
+                    'mimeType': 'application/vnd.google-apps.folder'
+                }
+                drive_main_item = service.files().create(body=folder_metadata, fields='id, webViewLink').execute()
+                main_folder_id = drive_main_item.get('id')
+
+            VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.3gp', '.wmv', '.ts')
+            for root, dirs, files in os.walk(final_path):
+                for file in files:
+                    if file.lower().endswith(VIDEO_EXTENSIONS):
+                        file_list.append(os.path.join(root, file))
+            
+            if not file_list:
+                for root, dirs, files in os.walk(final_path):
+                    for file in files:
+                        file_list.append(os.path.join(root, file))
+            
+            actual_upload_size = sum(os.path.getsize(f) for f in file_list)
+        else:
+            actual_upload_size = os.path.getsize(final_path)
+
+        if socketio: socketio.emit("download_progress", {
+            "download_id": download_id, "filename": detected_filename, "phase": "uploading", "mode": "torrent", 
+            "percentage": 0, "speed": "Preparing Upload...", "eta": "--", "total_size": format_bytes_val(actual_upload_size)
+        })
+
+        uploaded_accumulated = 0
+        upload_start_time = time.time()
+        last_upload_emit = 0
+        
+        if is_folder:
+            for idx, file_path in enumerate(file_list):
+                if controller.is_cancelled: break
+                
+                file_name = os.path.basename(file_path)
+                file_size = os.path.getsize(file_path)
+                
+                def folder_upload_callback(status):
+                    nonlocal last_upload_emit
+                    now = time.time()
+                    if now - last_upload_emit >= 0.5:
+                        current_total = uploaded_accumulated + status.resumable_progress
+                        elapsed = now - upload_start_time
+                        speed = current_total / max(elapsed, 0.1)
+                        
+                        socketio.emit("download_progress", {
+                            "download_id": download_id, "filename": file_name, "phase": "uploading", "mode": "torrent",
+                            "percentage": int((current_total / actual_upload_size) * 100) if actual_upload_size > 0 else 0,
+                            "speed": format_speed(speed),
+                            "eta": format_time((actual_upload_size - current_total) / speed if speed > 0 else 0),
+                            "downloaded": format_bytes_val(current_total), "total_size": format_bytes_val(actual_upload_size)
+                        })
+                        last_upload_emit = now
+
+                drive_file = upload_file_to_drive(file_path, file_name, download_id, folder_upload_callback, parent_id=main_folder_id, force_new_folder=True)
+                
+                if drive_file:
+                    uploaded_items.append({
+                        "name": file_name,
+                        "size": file_size,
+                        "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        "gdrive_id": drive_file.get("id"),
+                        "gdrive_link": drive_file.get("webViewLink"),
+                        "folder_id": drive_file.get("folder_id"),
+                        "storage": "drive",
+                        "has_audio": False
+                    })
+                
+                uploaded_accumulated += file_size
+        else:
+            def file_upload_callback(status):
+                nonlocal last_upload_emit
+                now = time.time()
+                if now - last_upload_emit >= 0.5:
+                    u_bytes = int(status.progress() * actual_upload_size)
+                    elapsed = now - upload_start_time
+                    speed = u_bytes / max(elapsed, 0.1)
+                    socketio.emit("download_progress", {
+                        "download_id": download_id, "filename": detected_filename, "phase": "uploading", "mode": "torrent",
+                        "percentage": int(status.progress() * 100), "speed": format_speed(speed),
+                        "eta": format_time((actual_upload_size - u_bytes) / speed if speed > 0 else 0),
+                        "downloaded": format_bytes_val(u_bytes), "total_size": format_bytes_val(actual_upload_size)
+                    })
+                    last_upload_emit = now
+
+            drive_main_item = upload_file_to_drive(final_path, detected_filename, download_id, file_upload_callback, force_new_folder=True)
+
+        # ==========================================
+        # Finalization & Cleanup
+        # ==========================================
+        if not controller.is_cancelled:
+            global download_history
+            
+            if is_folder:
+                if uploaded_items:
+                    download_history.extend(uploaded_items)
+                    sync_history_to_drive()
+            else:
+                if drive_main_item:
+                    new_entry = { 
+                        "name": detected_filename, 
+                        "size": actual_upload_size, 
+                        "date": datetime.now().strftime("%Y-%m-%d %H:%M"), 
+                        "gdrive_id": drive_main_item.get("id"), 
+                        "gdrive_link": drive_main_item.get("webViewLink"), 
+                        "folder_id": drive_main_item.get("folder_id"), 
+                        "storage": "drive", 
+                        "has_audio": False 
+                    }
+                    download_history.append(new_entry)
+                    sync_history_to_drive()
+            
+            if os.path.exists(final_path): 
+                if os.path.isdir(final_path): shutil.rmtree(final_path)
+                else: os.remove(final_path)
+
+            if socketio: 
+                socketio.emit('library_update')
+                socketio.emit("download_complete", {"download_id": download_id, "filename": detected_filename})
+        else:
+            if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Upload failed or cancelled"})
+            if os.path.exists(final_path): 
+                if os.path.isdir(final_path): shutil.rmtree(final_path)
+                else: os.remove(final_path)
+            
+        active_downloads.pop(download_id, None)
+
+    except Exception as e:
+        if socketio: socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
+        shutil.rmtree(task_meta_dir, ignore_errors=True)
+        active_downloads.pop(download_id, None)
+    finally:
+        if txt_path and os.path.exists(txt_path):
+            try: os.remove(txt_path)
+            except: pass
+        if final_path and os.path.exists(final_path):
+            try:
+                if os.path.isdir(final_path): shutil.rmtree(final_path)
+                else: os.remove(final_path)
+            except: pass
+        if os.path.exists(task_meta_dir):
+            try: shutil.rmtree(task_meta_dir, ignore_errors=True)
+            except: pass
+
+
+
+
+def download_with_smart_filename(controller, socketio_instance):
+    download_id = controller.download_id
+    url = controller.url
+    current_run_id = controller.active_run_id
+    
+    try:
+        gid = extract_gdrive_id(url)
+        if gid:
+            creds = get_credentials()
+            if creds:
+                url = f"https://www.googleapis.com/drive/v3/files/{gid}?alt=media"
+                controller.session.headers.update({"Authorization": f"Bearer {creds.token}"})
+                if not controller.final_filename:
+                    meta = get_file_metadata(gid)
+                    controller.final_filename = meta.get('name')
+        if not controller.final_filename:
+            try:
+                head = controller.session.head(url, timeout=10, allow_redirects=True)
+                controller.determine_filename(head.headers)
+            except: controller.determine_filename()
+            
+        filename = controller.final_filename
+        filepath = os.path.join(DOWNLOAD_DIR, filename)
+        
+        if controller.is_cancelled: return
+        
+        resume_byte_pos = os.path.getsize(filepath) if os.path.exists(filepath) else 0
+        headers = {}
+        if resume_byte_pos > 0: headers["Range"] = f"bytes={resume_byte_pos}-"
+        
+        with controller.session.get(url, headers=headers, stream=True, timeout=20) as response:
+            response.raise_for_status()
+            file_mode = "ab" if response.status_code == 206 else "wb"
+            if response.status_code != 206: resume_byte_pos = 0
+            total_size = int(response.headers.get('content-length', 0)) + resume_byte_pos
+            downloaded = resume_byte_pos
+            
+            with open(filepath, file_mode, buffering=1024*1024) as f:
+                start_time = time.time()
+                last_emit = 0
+                for chunk in response.iter_content(chunk_size=1024*1024):
+                    if controller.is_cancelled: break
+                    if controller.is_paused or controller.active_run_id != current_run_id: return
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.time()
+                        if now - last_emit >= 0.5:
+                            speed = (downloaded - resume_byte_pos) / max(now - start_time, 0.1)
+                            pct = (downloaded / total_size * 100) if total_size else 0
+                            status = {
+                                "download_id": download_id, "filename": filename, "phase": "downloading",
+                                "percentage": pct, "speed": format_speed(speed), 
+                                "eta": format_time((total_size - downloaded) / speed if speed > 0 else 0),
+                                "downloaded": downloaded, "total_size": total_size
+                            }
+                            controller.last_status = status
+                            if socketio_instance: socketio_instance.emit("download_progress", status)
+                            last_emit = now
+
+        if controller.is_cancelled:
+            if os.path.exists(filepath): os.remove(filepath)
+            active_downloads.pop(download_id, None)
+            return
+
+        if not controller.is_paused and controller.active_run_id == current_run_id:
+            
+            if socketio_instance:
+                socketio_instance.emit("download_progress", {
+                    "download_id": download_id, "filename": filename, "phase": "uploading",
+                    "percentage": 0, "speed": "Starting upload...", "eta": "--", "downloaded": 0, "total_size": total_size
+                })
+                
+            upload_start_time = time.time()
+            last_upload_emit = 0
+            
+            def upload_callback(status):
+                nonlocal last_upload_emit
+                now = time.time()
+                if now - last_upload_emit >= 0.5:
+                    progress_bytes = status.resumable_progress
+                    elapsed = now - upload_start_time
+                    up_speed = progress_bytes / max(elapsed, 0.1)
+                    status_payload = {
+                        "download_id": download_id, "filename": filename, "phase": "uploading",
+                        "percentage": status.progress() * 100, "speed": format_speed(up_speed),
+                        "eta": format_time((status.total_size - progress_bytes) / up_speed if up_speed > 0 else 0),
+                        "downloaded": progress_bytes, "total_size": status.total_size
+                    }
+                    controller.last_status = status_payload
+                    if socketio_instance: socketio_instance.emit("download_progress", status_payload)
+                    last_upload_emit = now
+
+            try:
+                drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback, force_new_folder=True)
+                
+                if drive_file:
+                    parent_folder_id = drive_file.get('folder_id')
+                    global download_history
+                    new_entry = {
+                        'name': filename, 'size': total_size, 'date': datetime.now().strftime('%Y-%m-%d %H:%M'),
+                        'gdrive_id': drive_file.get('id'), 'gdrive_link': drive_file.get('webViewLink'),
+                        'folder_id': parent_folder_id, 'storage': 'drive'
+                    }
+                    download_history.append(new_entry)
+
+                    sync_history_to_drive() 
+                    
+                    if os.path.exists(filepath): os.remove(filepath)
+                    
+                    if socketio_instance:
+                        socketio_instance.emit('library_update') 
+                        socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
+                
+                else: 
+                    raise Exception("Upload failed or cancelled.")
+                    
+                active_downloads.pop(download_id, None)
+
+            except Exception as e:
+                if socketio_instance:
+                    socketio_instance.emit("download_error", {"download_id": download_id, "error": f"Error: {str(e)}"})
+                if os.path.exists(filepath): os.remove(filepath)
+                
+    except Exception as e:
+        if not controller.is_paused and not controller.is_cancelled:
+            if socketio_instance:
+                socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
+
+# ==========================================
+# 13. BACKGROUND TASKS
+# ==========================================
+def background_system_stats(socketio):
+    while True:
+        try:
+            mem = psutil.virtual_memory()
+            socketio.emit('server_stats', {"ram": mem.percent})
+            time.sleep(2) 
+        except: time.sleep(5)
+
+def background_cleanup_task():
+    while True:
+        try:
+            # Check every hour
+            time.sleep(3600)  
+            now = datetime.now()
+            global download_history
+            kept_files = []
+            files_deleted = 0
+            
+            # 31,536,000 seconds = 365 days
+            ONE_YEAR_SECONDS = 31536000 
+
+            for file_entry in download_history:
+                try:
+                    entry_date = datetime.strptime(file_entry['date'], "%Y-%m-%d %H:%M")
+                    age_seconds = (now - entry_date).total_seconds()
+                    
+                    # If file is older than 1 year, delete from Drive
+                    if age_seconds > ONE_YEAR_SECONDS: 
+                        if file_entry.get('gdrive_id'): 
+                            delete_drive_file(file_entry['gdrive_id'])
+                        files_deleted += 1
+                    else: 
+                        kept_files.append(file_entry)
+                except: 
+                    kept_files.append(file_entry)
+            
+            if files_deleted > 0:
+                download_history = kept_files
+                sync_history_to_drive() 
+        except Exception: 
+            time.sleep(60)
+
+
+# ==========================================
+# 14. SOCKET EVENTS
+# ==========================================
+def register_socket_events(socketio):
+    global socketio_instance
+    socketio_instance = socketio
+    threading.Thread(target=background_system_stats, args=(socketio,), daemon=True).start()
+    threading.Thread(target=background_cleanup_task, daemon=True).start()
+    @socketio.on('connect')
+    def handle_connect():
+        if active_downloads:
+            for did, c in active_downloads.items():
+                if not c.is_cancelled:
+                    if c.last_status: emit('download_progress', c.last_status)
+                    elif c.is_paused: emit('download_paused', {'download_id': did})
+    @socketio.on('start_download')
+    def handle_start(data):
+        did = str(uuid.uuid4())
+        url = data.get('url', '').strip()
+        mode = data.get('mode', 'direct')
+        if url.lower().startswith('magnet:') or url.lower().endswith('.torrent'): mode = 'torrent'
+        c = DownloadController(did, url, data.get('filename_mode'), data.get('custom_filename'), mode)
+        active_downloads[did] = c
+        if mode == 'torrent':
+             threading.Thread(target=torrent_download_task, args=(did, url, socketio), daemon=True).start()
+        else:
+            emit('download_progress', {
+                'download_id': did, 'filename': 'Starting...', 'phase': 'downloading', 'percentage': 0,
+                'speed': '0 B/s', 'eta': '--', 'downloaded': 0, 'total_size': 0
+            })
+            threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
+    @socketio.on('pause_download')
+    def handle_pause(data):
+        if data['download_id'] in active_downloads:
+            active_downloads[data['download_id']].is_paused = True
+            active_downloads[data['download_id']].active_run_id = str(uuid.uuid4())
+            emit('download_paused', {'download_id': data['download_id']})
+    @socketio.on('resume_download')
+    def handle_resume(data):
+        if data['download_id'] in active_downloads:
+            c = active_downloads[data['download_id']]
+            c.is_paused = False
+            c.active_run_id = str(uuid.uuid4())
+            if c.mode == 'torrent': pass 
+            else: threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
+    @socketio.on('cancel_download')
+    def handle_cancel(data):
+        did = data['download_id']
+        if did in active_downloads:
+            c = active_downloads[did]
+            c.is_cancelled = True
+            if hasattr(c, 'process') and c.process: c.process.terminate()
+            if c.is_paused:
+                if c.final_filename:
+                    try: 
+                        p = os.path.join(DOWNLOAD_DIR, c.final_filename)
+                        if os.path.exists(p): 
+                            if os.path.isdir(p): shutil.rmtree(p)
+                            else: os.remove(p)
+                    except: pass
+                active_downloads.pop(did, None)

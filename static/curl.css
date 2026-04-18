@@ -1,0 +1,1229 @@
+/* =========================================
+   1. LAYOUT & SIDEBAR STYLES
+   ========================================= */
+
+/* Adjust body padding for sticky header */
+body {
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    transition: background-color 0.3s ease;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    padding-top: 56px; /* Bootstrap navbar default height */
+}
+
+@media (min-width: 768px) {
+    body {
+        padding-top: 60px;
+    }
+}
+
+/* --- Sidebar Structure --- */
+.sidebar {
+    /* Desktop: Use sticky to fill the grid column (col-lg-2) perfectly */
+    position: -webkit-sticky;
+    position: sticky;
+    top: 56px;
+    height: calc(100vh - 56px);
+    z-index: 100;
+    padding: 20px 0 0;
+    box-shadow: inset -1px 0 0 rgba(0, 0, 0, .1);
+    transition: all 0.3s ease;
+    background-color: var(--bs-body-bg);
+    overflow-y: auto; /* Allows scrolling inside the menu if it's long */
+}
+
+[data-bs-theme="dark"] .sidebar {
+    box-shadow: inset -1px 0 0 rgba(255, 255, 255, .1);
+}
+
+@media (max-width: 767.98px) {
+      .sidebar {
+        /* Mobile: Use fixed position for Offcanvas */
+        position: fixed;
+        top: 0;
+        padding-top: 0;
+        height: 100%;
+        /* z-index 1045 ensures it stays above the dark backdrop */
+        z-index: 1045; 
+        
+        /* FULL FILL: Force 100% width to remove minor right-side space */
+        width: 100% !important;
+        max-width: 100% !important;
+        --bs-offcanvas-width: 100%; 
+    }
+}
+
+/* --- Sidebar Navigation Links --- */
+.sidebar-nav .nav-link {
+    font-weight: 500;
+    color: var(--bs-body-color);
+    padding: 0.75rem 1.5rem;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    transition: all 0.2s;
+    border-right: 3px solid transparent;
+}
+
+.sidebar-nav .nav-link i {
+    font-size: 1.1rem;
+    color: var(--bs-secondary);
+    transition: color 0.2s;
+}
+
+.sidebar-nav .nav-link:hover {
+    background-color: rgba(var(--bs-primary-rgb), 0.1);
+    color: var(--bs-primary);
+}
+
+.sidebar-nav .nav-link:hover i {
+    color: var(--bs-primary);
+}
+
+.sidebar-nav .nav-link.active {
+    color: var(--bs-primary);
+    background-color: rgba(var(--bs-primary-rgb), 0.15);
+    border-right-color: var(--bs-primary);
+}
+
+.sidebar-nav .nav-link.active i {
+    color: var(--bs-primary);
+}
+
+.sidebar-heading {
+    font-size: .75rem;
+    letter-spacing: 1px;
+    font-weight: 700;
+    opacity: 0.8;
+}
+
+/* --- Breadcrumbs --- */
+.breadcrumb-item a {
+    color: var(--bs-secondary);
+    text-decoration: none;
+    transition: color 0.2s;
+}
+
+.breadcrumb-item a:hover {
+    color: var(--bs-primary);
+}
+
+.breadcrumb-item.active {
+    color: var(--bs-body-color);
+    font-weight: 600;
+}
+
+
+/* =========================================
+   2. NAVBAR & GLOBAL UI
+   ========================================= */
+
+/* --- Navbar & Branding --- */
+.navbar {
+    background: rgba(var(--bs-body-bg-rgb), 0.95) !important; 
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(0,0,0,0.1);
+    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.05);
+    transition: all 0.3s ease;
+    padding: 0.5rem 0; 
+}
+
+[data-bs-theme="dark"] .navbar {
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+    background: rgba(var(--bs-body-bg-rgb), 0.95) !important;
+}
+
+.navbar-brand {
+    display: flex; 
+    align-items: center; 
+    gap: 1px; 
+    padding: 0; 
+    margin-right: 1rem;
+}
+
+.brand-icon-wrapper {
+    font-size: 1.8rem; 
+    color: var(--bs-primary);
+    animation: electric-glow 2s infinite alternate ease-in-out;
+    display: flex; 
+    align-items: center;
+}
+
+@keyframes electric-glow {
+    0% { text-shadow: 0 0 2px var(--bs-primary); opacity: 0.8; transform: scale(1); }
+    100% { text-shadow: 0 0 15px var(--bs-primary), 0 0 25px var(--bs-info); opacity: 1; transform: scale(1.1); }
+}
+
+.brand-text { 
+    display: flex; 
+    flex-direction: column; 
+    justify-content: center; 
+    line-height: 1; 
+}
+
+.brand-main {
+    font-size: 1.1rem; 
+    font-weight: 900; 
+    letter-spacing: 0.5px; 
+    text-transform: uppercase;
+    background: linear-gradient(135deg, var(--bs-primary) 0%, var(--bs-info) 100%);
+    -webkit-background-clip: text; 
+    -webkit-text-fill-color: transparent;
+}
+
+.brand-sub {
+    font-size: 0.5rem; 
+    font-weight: 600; 
+    letter-spacing: 2px; 
+    text-transform: uppercase;
+    opacity: 0.7; 
+    margin-top: 2px; 
+    color: var(--bs-body-color);
+}
+
+/* --- Cards & Lists --- */
+.card {
+    border: 1px solid rgba(0,0,0,0.08); 
+    border-radius: 1rem;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.02); 
+    margin-bottom: 1.5rem;
+    background: var(--bs-body-bg); 
+    transition: transform 0.2s;
+}
+
+[data-bs-theme="dark"] .card {
+    border-color: rgba(255,255,255,0.08); 
+    background: var(--bs-tertiary-bg);
+}
+
+.card-header {
+    background: transparent; 
+    border-bottom: 1px solid rgba(0,0,0,0.08);
+    padding: 1rem 1.25rem; 
+    font-weight: 700; 
+    color: var(--bs-heading-color);
+    display: flex; 
+    align-items: center; 
+    gap: 10px;
+}
+
+[data-bs-theme="dark"] .card-header { 
+    border-bottom-color: rgba(255,255,255,0.08); 
+}
+
+/* --- Download Items --- */
+.download-item {
+    background: var(--bs-body-bg); 
+    border: 1px solid rgba(0,0,0,0.08);
+    border-radius: 0.75rem; 
+    
+    /* Changed padding: Reduced vertical padding to 0.75rem (approx 12px) */
+    padding: 0.75rem 1rem; 
+    
+    margin-bottom: 0.75rem; /* Slightly reduced bottom margin between items too */
+    border-left: 5px solid var(--bs-primary); 
+    box-shadow: 0 2px 4px rgba(0,0,0,0.02);
+    transition: all 0.3s ease; 
+    position: relative;
+}
+
+
+[data-bs-theme="dark"] .download-item {
+    background: var(--bs-tertiary-bg); 
+    border-color: rgba(255,255,255,0.05);
+    border-left-color: var(--bs-primary);
+}
+
+.download-header-row {
+    display: flex; 
+    justify-content: space-between; 
+    align-items: flex-start;
+    flex-wrap: wrap; 
+    gap: 10px; 
+    margin-bottom: 0.5rem;
+}
+
+.download-info-col { 
+    flex: 1 1 200px; 
+    min-width: 0; 
+}
+
+.download-btn-col { 
+    flex-shrink: 0; 
+}
+
+.download-item:hover { 
+    transform: translateY(-2px); 
+    box-shadow: 0 8px 15px rgba(0,0,0,0.05); 
+}
+
+.download-item.paused { 
+    border-left-color: var(--bs-warning); 
+    opacity: 0.85; 
+}
+
+.download-item.error { 
+    border-left-color: var(--bs-danger); 
+}
+
+.progress {
+    height: 0.6rem; 
+    border-radius: 1rem; 
+    background-color: var(--bs-secondary-bg);
+    margin: 0.75rem 0; 
+    overflow: hidden;
+}
+
+.progress-bar {
+    background: var(--bs-primary); 
+    border-radius: 1rem; 
+    transition: width 0.3s ease;
+}
+
+.download-meta { 
+    font-size: 0.8rem; 
+    color: var(--bs-secondary-color); 
+    font-weight: 500; 
+}
+
+/* --- Saved Files & Utilities --- */
+.saved-file-card {
+    cursor: pointer; 
+    transition: all 0.2s; 
+    border-left: 3px solid transparent;
+    background: var(--bs-tertiary-bg);
+}
+
+.saved-file-card:hover { 
+    background-color: var(--bs-secondary-bg); 
+    border-left-color: var(--bs-primary); 
+}
+
+.shake-invalid { 
+    animation: shake 0.4s cubic-bezier(.36,.07,.19,.97) both; 
+    border-color: var(--bs-danger) !important; 
+}
+
+@keyframes shake { 
+    10%, 90% { transform: translateX(-1px); } 
+    20%, 80% { transform: translateX(2px); } 
+}
+
+.rotate-anim { 
+    animation: bolt-spin 1s linear infinite; 
+    display: inline-block; 
+}
+
+@keyframes bolt-spin { 
+    from { transform: rotate(0deg); } 
+    to { transform: rotate(360deg); } 
+}
+
+/* --- Theme Loader --- */
+#themeLoader {
+    position: fixed; 
+    top: 0; 
+    left: 0; 
+    width: 100vw; 
+    height: 100vh;
+    background: rgba(0,0,0,0.85); 
+    backdrop-filter: blur(8px); 
+    -webkit-backdrop-filter: blur(8px);
+    z-index: 10000; 
+    display: flex; 
+    flex-direction: column; 
+    justify-content: center; 
+    align-items: center;
+    transition: opacity 0.3s ease;
+}
+
+.loader-content { 
+    text-align: center; 
+    color: white; 
+    animation: pulse 1.5s infinite ease-in-out; 
+}
+
+@keyframes pulse { 
+    0% { opacity: 0.7; transform: scale(0.98); } 
+    50% { opacity: 1; transform: scale(1.02); } 
+    100% { opacity: 0.7; transform: scale(0.98); } 
+}
+
+
+/* =========================================
+   3. PLAYER STYLES
+   ========================================= */
+
+/* Force Modal to cover the whole screen */
+#playerModal .modal-dialog {
+    max-width: 100%;
+    margin: 0;
+    height: 100%;
+    padding: 0;
+}
+
+/* Make the content container transparent and full height */
+#playerModal .modal-content {
+    height: 100%;
+    border: none;
+    border-radius: 0;
+    /* Gray Background with 80% Opacity */
+    background-color: rgba(50, 50, 50, 0.8) !important; 
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+}
+
+/* Center the player in the middle of the screen */
+#playerModal .modal-body {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    overflow: hidden;
+    position: relative;
+}
+
+/* --- Close Button --- */
+.close-player-btn {
+    position: absolute; 
+    top: 10px; 
+    right: 10px; 
+    z-index: 2000;
+    background: rgba(0, 0, 0, 0.5); 
+    border: 1px solid rgba(255,255,255,0.3); 
+    color: white;
+    border-radius: 50%; 
+    
+    /* Reduced Dimensions */
+    width: 30px; 
+    height: 30px; 
+    font-size: 12px; 
+    
+    cursor: pointer;
+    display: flex; 
+    align-items: center; 
+    justify-content: center;
+    transition: all 0.2s ease;
+}
+
+
+.close-player-btn:hover { 
+    background: var(--bs-danger); 
+    transform: rotate(90deg); 
+}
+
+/* Hide close button when wrapper is in Landscape (fixed position) */
+#wrapper[style*="fixed"] .close-player-btn {
+    display: none !important;
+}
+
+/* --- Center Play Button --- */
+/* --- Center Play Button (Transparent / Glass Style) --- */
+.center-play-btn {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 150;
+    width: 80px;
+    height: 80px;
+    
+    /* Transparent Background with slight dark tint */
+    background: rgba(0, 0, 0, 0.25);
+    color: white;
+    
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 32px;
+    cursor: pointer;
+    
+    /* Stronger Border for visibility */
+    border: 2px solid rgba(255, 255, 255, 0.8);
+    box-shadow: 0 0 25px rgba(0, 0, 0, 0.3);
+    
+    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    pointer-events: auto;
+    
+    /* Blur effect behind the button */
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+}
+
+.center-play-btn:hover {
+    transform: translate(-50%, -50%) scale(1.15);
+    
+    /* Slightly darker on hover, keeping transparency */
+    background: rgba(0, 0, 0, 0.5);
+    border-color: #fff;
+    box-shadow: 0 0 30px rgba(255, 255, 255, 0.15);
+}
+
+/* Mobile adjustment */
+@media (max-width: 768px) {
+    .center-play-btn {
+        width: 60px; 
+        height: 60px; 
+        font-size: 24px;
+        border-width: 2px;
+    }
+}
+
+
+/* --- Player Wrapper & Video --- */
+.player-wrapper {
+    position: relative; 
+    width: 100%; 
+    max-width: 100%; 
+    height: auto;
+    max-height: 100%;
+    aspect-ratio: 16/9; 
+    margin: 0; 
+    background: transparent; 
+    box-shadow: none; 
+    display: flex; 
+    justify-content: center; 
+    align-items: center;
+}
+
+.player-wrapper:fullscreen {
+    width: 100vw !important; 
+    height: 100vh !important;
+    aspect-ratio: unset !important; 
+    border-radius: 0;
+}
+
+/* Remove Cast Flashing */
+.cast-overlay, .video-cast-indicator, 
+video::-webkit-media-controls-overlay-cast-button,
+video::-internal-media-controls-cast-button {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
+.content-rotator {
+    width: 100%; 
+    height: 100%; 
+    position: relative;
+    transform-origin: center center; 
+    transition: transform 0.5s ease;
+    display: flex; 
+    justify-content: center; 
+    align-items: center;
+}
+
+video { 
+    width: 100%; 
+    height: 100%; 
+    object-fit: contain; 
+    transition: object-fit 0.3s; 
+    background: transparent;
+}
+
+/* UPDATED: Centered Video Spinner */
+.spinner {
+    position: absolute; 
+    top: 50%; 
+    left: 50%; 
+    transform: translate(-50%, -50%);
+    border: 4px solid rgba(255, 255, 255, 0.1); 
+    border-top: 4px solid var(--bs-primary); 
+    border-radius: 50%; 
+    width: 50px; 
+    height: 50px; 
+    animation: spin 1s linear infinite; 
+    display: none; 
+    z-index: 50; 
+    pointer-events: none;
+}
+
+@keyframes spin { 
+    100% { transform: translate(-50%, -50%) rotate(360deg); } 
+}
+
+/* --- UI Controls --- */
+.ui-hidden { 
+    opacity: 0; 
+    pointer-events: none; 
+}
+
+.video-title {
+    position: absolute; 
+    top: 0; 
+    left: 0; 
+    right: 0;
+    padding: 10px 15px; 
+    background: linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, transparent 100%);
+    color: #fff; 
+    font-size: clamp(11px, 1.5vw, 14px); 
+    font-weight: 600;
+    z-index: 100; 
+    transition: opacity 0.3s ease; 
+    pointer-events: none; 
+    text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+}
+
+.controls-container {
+    position: absolute; 
+    bottom: 0; 
+    left: 0; 
+    right: 0;
+    background: linear-gradient(to top, rgba(0,0,0,0.95) 0%, transparent 100%);
+    padding: 10px 20px 20px 20px; 
+    display: flex; 
+    flex-direction: column; 
+    gap: 10px; 
+    z-index: 100; 
+    transition: opacity 0.3s ease; 
+    width: 100%;
+}
+
+/* ===== FORCE AUTO-HIDE CONTROLS ===== */
+.controls-container.hide {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.btn-row { 
+    display: flex; 
+    justify-content: space-between; 
+    align-items: center; 
+    width: 100%; 
+}
+
+.left-btns, .right-btns { 
+    display: flex; 
+    align-items: center; 
+    gap: clamp(8px, 1vw, 14px); 
+}
+
+.controls-container button {
+    background: none; 
+    border: none; 
+    color: rgba(255,255,255,0.8); 
+    cursor: pointer;
+    font-size: clamp(11px, 1.5vw, 14px); 
+    padding: 2px 4px; 
+    min-width: 24px;
+    transition: all 0.2s; 
+    text-align: center; 
+    display: flex; 
+    align-items: center; 
+    justify-content: center;
+}
+
+.controls-container button:hover { 
+    color: var(--bs-primary); 
+    transform: scale(1.15); 
+    text-shadow: 0 0 10px var(--bs-primary); 
+}
+
+.btn-text {
+    font-size: clamp(9px, 1.2vw, 11px); 
+    font-weight: 700; 
+    font-family: sans-serif;
+    border: 1px solid rgba(255,255,255,0.3); 
+    border-radius: 3px; 
+    padding: 1px 3px; 
+    white-space: nowrap;
+}
+
+/* --- Progress Bar & Duration --- */
+.duration-layer {
+    display: flex; 
+    align-items: center; 
+    gap: 10px; 
+    color: #ddd; 
+    font-size: clamp(10px, 1.2vw, 12px); 
+    font-family: monospace; 
+    font-weight: 600;
+}
+
+.progress-bg {
+    flex-grow: 1; 
+    height: 4px; 
+    background: rgba(255,255,255,0.2);
+    border-radius: 10px; 
+    cursor: pointer; 
+    position: relative; 
+    transition: height 0.2s;
+}
+
+.progress-bg:hover { 
+    height: 6px; 
+}
+
+.progress-fill {
+    height: 100%; 
+    background: var(--bs-primary); 
+    width: 0%; 
+    border-radius: 10px; 
+    position: relative;
+    box-shadow: 0 0 10px rgba(0,0,0,0.3);
+}
+
+.progress-fill::after {
+    content: ''; 
+    position: absolute; 
+    right: -5px; 
+    top: 50%; 
+    transform: translateY(-50%);
+    width: 12px; 
+    height: 12px;
+    background: #fff; 
+    border-radius: 50%; 
+    opacity: 1; 
+    box-shadow: 0 0 5px rgba(0,0,0,0.8);
+    display: block;
+}
+
+.progress-bg:hover .progress-fill::after { 
+    transform: translateY(-50%) scale(1.2); 
+}
+
+/* --- Volume & Menus --- */
+.volume-wrapper { 
+    position: relative; 
+}
+
+.volume-slider-container {
+    position: absolute; 
+    bottom: 100%; 
+    left: 50%; 
+    transform: translateX(-50%);
+    width: 26px; 
+    height: 80px; 
+    background: rgba(20,20,20,0.9); 
+    border-radius: 8px;
+    display: flex; 
+    justify-content: center; 
+    visibility: hidden; 
+    opacity: 0; 
+    transition: 0.2s; 
+    margin-bottom: 8px;
+    padding: 8px 0; 
+    border: 1px solid rgba(255,255,255,0.1);
+}
+
+.volume-wrapper:hover .volume-slider-container { 
+    visibility: visible; 
+    opacity: 1; 
+}
+
+input[type=range] { 
+    accent-color: var(--bs-primary); 
+}
+
+.popup-menu {
+    position: absolute;
+    bottom: 145%; /* Slightly raised from the icon */
+    left: 50%;    /* Move left edge to the center of the button */
+    transform: translateX(-50%); /* Shift back by 50% of its own width to center perfectly */
+    
+    background: rgba(20,20,20,0.95);
+    border-radius: 6px;
+    padding: 4px;
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 120px;
+    max-width: 160px; /* Limit width for long filenames */
+    z-index: 200;
+    margin-bottom: 8px;
+    border: 1px solid rgba(255,255,255,0.1);
+    backdrop-filter: blur(5px);
+}
+
+.popup-menu.active {
+    display: flex;
+    animation: fadeUp 0.2s ease;
+}
+
+/* Updated Animation to include X-axis centering */
+@keyframes fadeUp { 
+    from { opacity: 0; transform: translate(-50%, 10px); } 
+    to { opacity: 1; transform: translate(-50%, 0); } 
+}
+
+
+.menu-opt { 
+    padding: 6px 10px; 
+    color: #ccc; 
+    cursor: pointer; 
+    font-size: 12px; 
+    border-radius: 4px; 
+    transition: background 0.2s; 
+}
+
+.menu-opt:hover { 
+    background: rgba(255,255,255,0.1); 
+    color: #fff; 
+}
+
+.menu-opt.selected { 
+    color: var(--bs-primary); 
+    font-weight: bold; 
+    background: rgba(var(--bs-primary-rgb), 0.1); 
+}
+
+::cue { 
+    background-color: rgba(0, 0, 0, 0.7); 
+    color: white; 
+    font-family: sans-serif; 
+}
+
+/* --- YouTube Loading Bar --- */
+.yt-thin-progress {
+    height: 4px;
+    width: 100%;
+    background-color: var(--bs-secondary-bg);
+    overflow: hidden;
+    position: relative;
+    border-radius: 2px;
+}
+
+.yt-line {
+    width: 40%;
+    height: 100%;
+    background: var(--bs-danger);
+    position: absolute;
+    animation: ytmove 1.5s infinite linear;
+}
+
+@keyframes ytmove {
+    0% { left: -40%; }
+    100% { left: 100%; }
+}
+
+@keyframes download-bounce {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(5px); }
+}
+
+@keyframes upload-bounce {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-5px); }
+}
+
+.bi-download-anim {
+    display: inline-block;
+    animation: download-bounce 1s infinite ease-in-out;
+}
+
+.bi-upload-anim {
+    display: inline-block;
+    animation: upload-bounce 1s infinite ease-in-out;
+}
+
+/* =========================================
+   SUBTITLE MENU STYLES
+   ========================================= */
+
+/* Header Row: Arrows and Icon */
+.sub-switcher-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.sub-nav-arrow {
+    background: transparent;
+    border: none;
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 10px;
+    padding: 2px 8px;
+    cursor: pointer;
+    transition: color 0.2s;
+}
+
+.sub-nav-arrow:hover {
+    color: #fff;
+}
+
+.sub-input-container {
+    flex-grow: 1;
+    text-align: center;
+    position: relative;
+    height: 24px; /* Fixed height to prevent jumping */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* File Upload Label Styling */
+.sub-icon-btn {
+    cursor: pointer;
+    font-size: 16px;
+    display: inline-block;
+    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.sub-icon-btn:hover {
+    transform: scale(1.1);
+}
+
+/* Sync Row: - 0.5 + */
+.sub-sync-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(0, 0, 0, 0.3);
+    border-radius: 4px;
+    padding: 4px 8px;
+    margin-bottom: 8px;
+}
+
+.sync-btn {
+    background: transparent;
+    border: none;
+    color: #fff;
+    font-size: 10px;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.sync-btn:hover {
+    color: var(--bs-primary);
+}
+
+.sync-val {
+    font-size: 10px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.7);
+    letter-spacing: 0.5px;
+}
+
+/* NEW: Subtitle Item Row Layout */
+.sub-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    gap: 6px;
+}
+
+/* NEW: Small Text for Subtitle Names (Truncated) */
+.sub-name-text {
+    font-size: 9.5px; /* Matches btn-text size */
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-grow: 1;
+    color: rgba(255, 255, 255, 0.8);
+    margin-left: 4px;
+}
+
+/* NEW: Delete Button in Sub Menu */
+.btn-sub-delete {
+    color: var(--bs-danger);
+    font-size: 10px;
+    opacity: 0.7;
+    transition: opacity 0.2s;
+}
+
+.btn-sub-delete:hover {
+    opacity: 1;
+}
+
+/* Center the 'Off' button in subtitle menu */
+.off-center {
+    text-align: center;
+    justify-content: center;
+    display: flex;
+    width: 100%;
+}
+/* Add to Section 3: PLAYER STYLES */
+.fa-sync-alt.sync-active {
+    animation: fa-spin 1s linear;
+}
+
+@keyframes fa-spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+/* --- New Sync Button Animation --- */
+.fa-sync-alt.sync-active {
+    animation: fa-spin 1s linear;
+}
+
+@keyframes fa-spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+/* --- Compact Subtitle Menu Styles --- */
+.popup-menu#subMenu {
+    min-width: 140px;
+    max-width: 180px;
+    padding: 6px;
+    background: rgba(15, 15, 15, 0.95); /* High contrast background */
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.1);
+}
+
+#subListContainer {
+    max-height: 120px; /* Force scroll for long lists */
+    overflow-y: auto;
+    padding-right: 4px; 
+}
+
+/* Scrollbar styling for webkit browsers */
+#subListContainer::-webkit-scrollbar {
+    width: 4px;
+}
+#subListContainer::-webkit-scrollbar-thumb {
+    background: rgba(255,255,255,0.2); 
+    border-radius: 2px;
+}
+
+.menu-opt.sub-item-row {
+    padding: 4px 6px; 
+    margin-bottom: 2px;
+}
+
+.sub-name-text {
+    font-size: 10px; 
+    font-weight: 400;
+    max-width: 110px; 
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sub-switcher-row {
+    padding-bottom: 4px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+}
+
+.sub-sync-row {
+    padding: 2px 6px;
+    margin-bottom: 6px;
+    background: rgba(255,255,255,0.05);
+    border-radius: 3px;
+}
+
+.sync-val {
+    font-size: 9px;
+    opacity: 0.8;
+}
+.badge.pointer-event:hover {
+    background-color: rgba(var(--bs-primary-rgb), 0.25) !important;
+    transform: scale(1.05);
+    transition: all 0.2s ease;
+}
+/* =========================================
+   2. NAVBAR & GLOBAL UI - BRANDING (MERGED)
+   ========================================= */
+
+.navbar-brand {
+    display: flex; 
+    align-items: center; 
+    gap: 0; 
+    padding: 0; 
+    margin-right: 1rem;
+    position: relative;
+    text-decoration: none;
+}
+
+/* Lightning Icon in a Compact Round Circle */
+.brand-icon-wrapper {
+    width: 30px; /* Reduced from 40px */
+    height: 30px;
+    background: linear-gradient(135deg, var(--bs-primary) 0%, var(--bs-info) 100%);
+    border-radius: 50%; 
+    display: flex; 
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem; /* Reduced from 1.3rem */
+    color: white; 
+    box-shadow: 0 0 6px rgba(var(--bs-primary-rgb), 0.3);
+    z-index: 5; 
+    position: relative;
+}
+
+.brand-text { 
+    display: flex; 
+    flex-direction: column; 
+    justify-content: center; 
+    line-height: 1;
+    padding-left: 8px; /* Adjusted spacing */
+    position: relative;
+}
+
+/* Background Decorative Line */
+.brand-text::before {
+    content: "";
+    position: absolute;
+    top: 4px; /* Adjusted for smaller text */
+    left: -15px; 
+    width: calc(100% + 20px); 
+    height: 1.5px; /* Thinner line */
+    background: linear-gradient(90deg, var(--bs-primary) 0%, var(--bs-info) 70%, transparent 100%);
+    z-index: 1; 
+}
+
+.brand-main {
+    font-size: 0.9rem; /* Compact size */
+    font-weight: 900; 
+    letter-spacing: 0.3px; 
+    text-transform: uppercase;
+    background: linear-gradient(135deg, var(--bs-primary) 0%, var(--bs-info) 100%);
+    -webkit-background-clip: text; 
+    -webkit-text-fill-color: transparent;
+    position: relative;
+    z-index: 2;
+}
+
+.brand-sub {
+    font-size: 0.45rem; /* Smaller sub-text */
+    font-weight: 600; 
+    letter-spacing: 1.5px; 
+    text-transform: uppercase;
+    opacity: 0.7; 
+    margin-top: 1px; 
+    color: var(--bs-body-color);
+}
+/* =========================================
+   1. LAYOUT & SIDEBAR STYLES
+   ========================================= */
+
+body {
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    transition: background-color 0.3s ease;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    padding-top: 56px;
+    font-size: 0.875rem; /* Reduced base size */
+}
+
+/* --- Sidebar Navigation Links --- */
+.sidebar-nav .nav-link {
+    font-weight: 400; /* Lighter weight for "App" feel */
+    color: var(--bs-body-color);
+    padding: 0.5rem 1.25rem; /* Compact padding */
+    font-size: 0.85rem; 
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: all 0.2s;
+    border-right: 3px solid transparent;
+}
+
+.sidebar-heading {
+    font-size: .65rem; /* Smaller utility headings */
+    letter-spacing: 0.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    opacity: 0.6;
+    padding: 1rem 1.5rem 0.5rem;
+}
+
+/* =========================================
+   2. NAVBAR & GLOBAL UI - BRANDING
+   ========================================= */
+
+.navbar-brand {
+    display: flex; 
+    align-items: center; 
+    gap: 0; 
+    padding: 0; 
+    margin-right: 1rem;
+    position: relative;
+    text-decoration: none;
+}
+
+.brand-icon-wrapper {
+    width: 28px; /* Further reduced */
+    height: 28px;
+    background: linear-gradient(135deg, var(--bs-primary) 0%, var(--bs-info) 100%);
+    border-radius: 50%; 
+    display: flex; 
+    align-items: center;
+    justify-content: center;
+    font-size: 0.9rem; 
+    color: white; 
+    z-index: 5; 
+}
+
+.brand-main {
+    font-size: 0.85rem; /* Compact native title */
+    font-weight: 800; 
+    letter-spacing: 0.2px; 
+    text-transform: uppercase;
+    background: linear-gradient(135deg, var(--bs-primary) 0%, var(--bs-info) 100%);
+    -webkit-background-clip: text; 
+    -webkit-text-fill-color: transparent;
+}
+
+.brand-sub {
+    font-size: 0.4rem; /* Tiny tagline */
+    font-weight: 600; 
+    letter-spacing: 1px; 
+    opacity: 0.6; 
+}
+
+/* --- Cards & Download Items --- */
+.card-header {
+    padding: 0.75rem 1rem;
+    font-size: 0.9rem;
+}
+
+.download-meta { 
+    font-size: 0.75rem; /* Smaller meta text */
+}
+
+/* =========================================
+   3. PLAYER STYLES (COMPACT)
+   ========================================= */
+
+.video-title {
+    font-size: clamp(10px, 1.2vw, 13px);
+}
+
+.btn-text {
+    font-size: 9px; /* Absolute small for tools */
+    letter-spacing: 0;
+}
+
+.duration-layer {
+    font-size: 10px;
+}
+
+.menu-opt { 
+    font-size: 11px;
+    padding: 4px 8px;
+}
+/* TV Remote Focus Styles */
+.item-focus-target:focus {
+    background-color: rgba(var(--bs-primary-rgb), 0.2) !important;
+    outline: 2px solid var(--bs-primary);
+    outline-offset: -2px;
+    box-shadow: 0 0 10px rgba(var(--bs-primary-rgb), 0.5);
+}
+
+/* Ensure buttons don't look like standard blue links */
+.btn-link.item-focus-target {
+    color: inherit;
+    text-decoration: none;
+}
+
+/* Optional: Make the scrollbar more visible for TV users */
+#savedFilesList::-webkit-scrollbar {
+    width: 8px;
+    display: block;
+}

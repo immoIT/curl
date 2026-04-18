@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row g-4">
+    
+    <div class="col-12">
+        <div class="row" id="toolsRow">
+            
+            <div class="col-lg-6" id="section-direct">
+                <div class="card h-100 shadow-sm border-0">
+                    <div class="card-header bg-transparent border-bottom">
+                        <i class="bi bi-link-45deg me-2 text-primary"></i>Direct URL Downloader
+                    </div>
+                    <div class="card-body">
+                        <form id="downloadForm">
+                            <div class="input-group mb-3">
+                                <span class="input-group-text bg-body-tertiary border-end-0"><i class="bi bi-link-45deg text-primary"></i></span>
+                                <input type="url" id="url" class="form-control border-start-0" placeholder="http://example.com/video.mp4" required oninput="debounceDirectUrl()">
+                                <button class="btn btn-outline-secondary" type="button" onclick="pasteText('url')" title="Paste from Clipboard"><i class="bi bi-clipboard"></i></button>
+                                <button type="submit" class="btn btn-primary"><i class="bi bi-download"></i></button>
+                            </div>
+
+                            <div class="mb-2" id="filenamePreviewWrapper" style="display:none;">
+                                <div class="d-flex align-items-center gap-2 p-2 bg-body-tertiary rounded" id="previewModeDisplay">
+                                    <i class="bi bi-file-earmark-text text-primary"></i>
+                                    <span id="filenamePreview" class="fw-medium text-break" style="font-size: 0.85rem;"></span>
+                                    <button type="button" class="btn btn-link p-0 text-secondary edit-icon-btn ms-auto" onclick="enableEditMode()" title="Rename"><i class="bi bi-pencil-square fs-6"></i></button>
+                                </div>
+                                <input type="text" id="customFilename" class="form-control form-control-sm mt-1" placeholder="filename.ext" style="display:none;">
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-lg-6 mt-3 mt-lg-0" id="section-drive">
+                <div class="card h-100 shadow-sm border-0">
+                    <div class="card-header bg-transparent border-bottom">
+                        <i class="bi bi-google me-2 text-success"></i>Google Drive Link Generator
+                    </div>
+                    <div class="card-body">
+                        <div class="input-group mb-2">
+                            <span class="input-group-text bg-body-tertiary border-end-0"><i class="bi bi-google text-success"></i></span>
+                            <input type="url" id="gdriveUrl" class="form-control border-start-0" placeholder="Paste Drive Share URL" oninput="debounceConvertGDrive()">
+                            <button class="btn btn-outline-secondary" type="button" onclick="pasteText('gdriveUrl')" title="Paste"><i class="bi bi-clipboard"></i></button>
+                            <button class="btn btn-success" type="button" onclick="validateAndConvert()" title="Convert Link"><i class="bi bi-arrow-repeat"></i></button>
+                        </div>
+                        
+                        <div id="gdriveResult" class="mt-2 p-2 rounded bg-body-tertiary border" style="display:none">
+                            <div class="d-flex justify-content-between align-items-center">
+                                <div class="overflow-hidden me-2 w-100">
+                                    <div id="gdriveFilenameDisplay" class="small text-break text-muted"></div>
+                                    <input type="hidden" id="hiddenDirectLink">
+                                </div>
+                                <button class="btn btn-sm btn-outline-primary" onclick="copyGDriveLink()"><i class="bi bi-clipboard"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-12 mt-3 d-none" id="section-youtube">
+                <div class="card h-100 shadow-sm border-0">
+                    <div class="card-header bg-transparent border-bottom">
+                        <i class="bi bi-youtube me-2 text-danger"></i>YouTube Downloader
+                    </div>
+                    <div class="card-body">
+                        <form id="ytSearchForm">
+                            <div class="input-group mb-3">
+                                <span class="input-group-text bg-body-tertiary border-end-0"><i class="bi bi-youtube text-danger"></i></span>
+                                <input type="url" id="ytUrl" class="form-control border-start-0" placeholder="Paste YouTube URL" required>
+                                <button class="btn btn-outline-secondary" type="button" onclick="pasteText('ytUrl')"><i class="bi bi-clipboard"></i></button>
+                                <button class="btn btn-danger" type="submit" id="ytFetchBtn" title="Fetch Info"><i class="bi bi-search"></i></button>
+                            </div>
+                        </form>
+
+                        <div id="ytLoading" class="text-center d-none py-4">
+                            <div class="spinner-border text-danger mb-2" role="status"></div>
+                            <p class="small text-muted mb-0">Fetching video formats...</p>
+                        </div>
+
+                        <div id="ytInfoArea" class="d-none mt-3">
+                            <div class="row">
+                                <div class="col-md-5 mb-3 mb-md-0">
+                                    <img id="ytThumb" src="" class="img-fluid rounded shadow-sm w-100" alt="Thumbnail">
+                                </div>
+                                <div class="col-md-7">
+                                    <h5 id="ytTitle" class="fw-bold mb-1"></h5>
+                                    <p class="text-muted small mb-3">Duration: <span id="ytDur"></span></p>
+                                    <h6 class="text-muted small text-uppercase fw-bold mb-2">Available Formats</h6>
+                                    <div id="ytQualities" class="list-group list-group-flush border rounded overflow-hidden"></div>
+                                    <div id="ytThinProgress" class="yt-thin-progress d-none mt-3">
+                                        <div class="yt-line"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="col-12 mt-3 d-none" id="section-torrent">
+                <div class="card h-100 shadow-sm border-0">
+                    <div class="card-header bg-transparent border-bottom">
+                        <i class="bi bi-magnet me-2 text-info"></i>Torrent Downloader
+                    </div>
+                    <div class="card-body">
+                        <form id="torrentForm">
+                            <div class="input-group mb-3">
+                                <span class="input-group-text bg-body-tertiary border-end-0"><i class="bi bi-magnet text-info"></i></span>
+                                <input type="text" id="torrentUrl" class="form-control border-start-0" placeholder="Paste Magnet Link" required>
+                                <button class="btn btn-outline-secondary" type="button" onclick="pasteText('torrentUrl')" title="Paste from Clipboard"><i class="bi bi-clipboard"></i></button>
+                                <button class="btn btn-info text-white" type="submit" title="Start Download"><i class="bi bi-download"></i></button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div> 
+    </div>
+
+        <div class="col-12 my-2 my-md-4" id="activeDownloadsSection">
+        <div class="card shadow-sm border-0">
+            <div class="card-header d-flex justify-content-between align-items-center bg-transparent border-bottom">
+                <span class="fw-bold"><i class="bi bi-list-task me-2 text-primary"></i>Active Tasks</span>
+                <span class="badge bg-primary rounded-pill" id="activeCount">0</span>
+            </div>
+            
+            <div class="card-body p-2">
+                <div id="activeDownloads">
+                    <div id="emptyState" class="text-center py-3 py-md-5 text-muted opacity-50 border rounded-3 border-dashed bg-body-tertiary">
+                        <i class="bi bi-cpu display-1"></i>
+                        <p class="mt-2 mt-md-3 mb-0">No active tasks running</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <div class="col-12">
+        <div class="card shadow-sm border-0">
+            <div class="card-header d-flex justify-content-between align-items-center bg-transparent border-bottom">
+                <span><i class="bi bi-folder-check me-2 text-primary"></i>Library</span>
+                <button class="btn btn-sm btn-link p-0 text-decoration-none" onclick="loadSavedFiles()"><i id="refreshIcon" class="bi bi-arrow-clockwise fs-5"></i></button>
+            </div>
+            <div class="card-body p-2">
+                <div id="savedFilesList" class="row g-2" style="max-height: 500px; overflow-y: auto;">
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
