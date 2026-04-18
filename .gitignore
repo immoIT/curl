@@ -1,3 +1,11 @@
+# Google OAuth / API secrets
 token.json
-generate-token.py
-README.md
+client_secrets.json
+
+# Variants / backups
+token*.json
+client_secret*.json
+
+# Environment files
+.env
+.env.*
