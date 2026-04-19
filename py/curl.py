@@ -912,7 +912,17 @@ def delete_file_route():
         return jsonify({'success': False, 'error': 'Drive service not available'}), 500
 
     target_file = next((f for f in download_history if f.get('gdrive_id') == file_id), None)
-    folder_id = target_file.get('folder_id') if target_file else None
+    
+    folder_id = None
+    if target_file:
+        folder_id = target_file.get('folder_id')
+    else:
+        try:
+            file_meta = service.files().get(fileId=file_id, fields="parents").execute()
+            folder_id = file_meta.get('parents', [None])[0]
+        except Exception:
+            pass
+
     root_downloads_id = get_or_create_downloads_folder()
 
     drive_success = delete_drive_file(file_id)
@@ -924,11 +934,12 @@ def delete_file_route():
             try:
                 query = f"'{folder_id}' in parents and trashed = false"
                 results = service.files().list(q=query, fields="files(id)").execute()
-                remaining_files = results.get('files', [])
+                
+                remaining_files = [f for f in results.get('files', []) if f['id'] != file_id]
 
                 if not remaining_files:
                     delete_drive_file(folder_id)
-                    download_history = [f for f in download_history if f.get('folder_id') != folder_id]
+                    download_history = [f for f in download_history if f.get('gdrive_id') != folder_id]
             except Exception as e:
                 print(f"Folder cleanup check failed: {e}")
 
@@ -936,9 +947,9 @@ def delete_file_route():
 
         try:
             filename = target_file.get('name', '') if target_file else ''
-            if folder_id:
-                local_file_path = os.path.join(DOWNLOAD_DIR, folder_id, filename)
+            if folder_id and folder_id != root_downloads_id:
                 local_folder_path = os.path.join(DOWNLOAD_DIR, folder_id)
+                local_file_path = os.path.join(local_folder_path, filename)
                 
                 if os.path.exists(local_file_path): 
                     os.remove(local_file_path)
