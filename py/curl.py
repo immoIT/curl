@@ -791,15 +791,12 @@ def list_files_route():
     if not root_folder_id: return jsonify({'files': []})
 
     try:
-        # Fetch all files to build the map
         results = service.files().list(
             q="trashed = false", 
             fields="files(id, name, mimeType, parents, size, webViewLink)"
         ).execute()
         all_items = results.get('files', [])
         item_map = {item['id']: item for item in all_items}
-        
-        # Map history for quick tag lookup
         history_map = {h['gdrive_id']: h for h in download_history}
     except Exception as e:
         print(f"API Error: {e}")
@@ -815,21 +812,23 @@ def list_files_route():
         is_folder = item.get('mimeType') == 'application/vnd.google-apps.folder'
         h_meta = history_map.get(item_id, {})
         
-        # Audio tags and Subs detection
         has_audio = h_meta.get('has_audio', False)
-        audio_langs = h_meta.get('audio_langs', [])
-        
-        # Dynamic audio tracks search in same folder
+        has_subs = False
         audio_langs_data = []
+        
         parent_search_id = item.get('parents', [None])[0] if not is_folder else item_id
+        
         if parent_search_id:
             for c_id, c_item in item_map.items():
-                c_name = c_item.get('name', '')
-                if parent_search_id in c_item.get('parents', []) and "audio-track-" in c_name:
-                    if not is_folder and item_id in c_name:
-                        match = re.search(r"audio-track-([a-z0-9]+)", c_name, re.I)
-                        lang_val = match.group(1).upper() if match else "AUDIO"
-                        audio_langs_data.append({"id": c_id, "lang": lang_val})
+                if parent_search_id in c_item.get('parents', []):
+                    c_name = c_item.get('name', '').lower()
+                    if "audio-track-" in c_name:
+                        if not is_folder and item_id in c_item.get('name', ''):
+                            match = re.search(r"audio-track-([a-z0-9]+)", c_name, re.I)
+                            lang_val = match.group(1).upper() if match else "AUDIO"
+                            audio_langs_data.append({"id": c_id, "lang": lang_val})
+                    if c_name.endswith(('.srt', '.vtt', '.ass')):
+                        has_subs = True
 
         node = {
             "name": item.get('name'),
@@ -837,27 +836,40 @@ def list_files_route():
             "size": int(item.get('size', 0)) if item.get('size') else 0,
             "is_folder": is_folder,
             "has_audio": has_audio or len(audio_langs_data) > 0,
+            "has_subs": has_subs,
             "audio_langs_data": audio_langs_data,
             "children": []
         }
         
         if is_folder:
+            child_items = []
             for child_id, child_item in item_map.items():
                 if item_id in child_item.get('parents', []):
                     if 'audio-track-' in child_item.get('name', ''): continue
                     child_node = build_tree(child_id, processed)
-                    if child_node: node["children"].append(child_node)
+                    if child_node: child_items.append(child_node)
+            
+            node["children"] = sorted(
+                child_items, 
+                key=lambda x: [int(c) if c.isdigit() else c.lower() for c in re.split('([0-9]+)', x['name'])]
+            )
+            
         return node
 
     visible_files = []
-    # Only show items inside the 'downloads' folder
     for item_id, item in item_map.items():
         if root_folder_id in item.get('parents', []):
             if "audio-track-" not in item.get('name', ''):
                 tree = build_tree(item_id)
                 if tree: visible_files.append(tree)
+    
+    visible_files = sorted(
+        visible_files, 
+        key=lambda x: [int(c) if c.isdigit() else c.lower() for c in re.split('([0-9]+)', x['name'])]
+    )
                     
     return jsonify({'files': visible_files})
+
 
 def add_to_history(file_res):
     global download_history
@@ -884,26 +896,30 @@ def delete_file_route():
     if not file_id:
         return jsonify({'success': False, 'error': 'No File ID provided'}), 400
 
-    # 1. Find the entry in local history
     target_file = next((f for f in download_history if f.get('gdrive_id') == file_id), None)
     
-    # 2. Perform Drive Deletion
-    # If the file has a folder_id, we delete the whole folder (for Torrents/YouTube)
-    # Otherwise, we delete the file_id itself.
     drive_success = False
     if target_file:
         folder_id = target_file.get('folder_id')
-        drive_success = delete_drive_file(folder_id if folder_id else file_id)
+        root_downloads_id = get_or_create_downloads_folder()
+
+        if folder_id and folder_id != root_downloads_id:
+            drive_success = delete_drive_file(folder_id)
+        else:
+            drive_success = delete_drive_file(file_id)
     else:
-        # Fallback: Try deleting the ID directly even if not in history
         drive_success = delete_drive_file(file_id)
 
-    # 3. Clean up History and Local Storage
     if target_file:
         try:
-            # Delete local audio extraction folder if it exists
-            folder_id = target_file.get('folder_id') or file_id
-            local_path = os.path.join(DOWNLOAD_DIR, folder_id)
+            folder_id_to_clean = target_file.get('folder_id')
+            root_downloads_id = get_or_create_downloads_folder()
+            
+            if folder_id_to_clean and folder_id_to_clean != root_downloads_id:
+                local_path = os.path.join(DOWNLOAD_DIR, folder_id_to_clean)
+            else:
+                local_path = os.path.join(DOWNLOAD_DIR, target_file.get('name', ''))
+
             if os.path.exists(local_path):
                 if os.path.isdir(local_path):
                     shutil.rmtree(local_path)
@@ -912,19 +928,18 @@ def delete_file_route():
         except Exception as e:
             print(f"Local cleanup error: {e}")
 
-        # Remove from history list
-        if target_file.get('folder_id'):
+        if target_file.get('folder_id') and target_file.get('folder_id') != root_downloads_id:
             download_history = [f for f in download_history if f.get('folder_id') != target_file['folder_id']]
         else:
             download_history = [f for f in download_history if f.get('gdrive_id') != file_id]
         
         sync_history_to_drive()
 
-    # Even if target_file wasn't found in list, if Drive deleted it, we call it a success
     if drive_success:
         return jsonify({'success': True})
     
-    return jsonify({'success': False, 'error': 'File not found or Drive deletion failed'})
+    return jsonify({'success': False, 'error': 'Drive deletion failed'})
+
 
 
 # ==========================================
@@ -1694,14 +1709,12 @@ def download_with_smart_filename(controller, socketio_instance):
                     last_upload_emit = now
 
             try:
-                # Force_new_folder is False here, so it drops directly into the 'downloads' folder.
-                drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback, force_new_folder=False)
+                drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback, force_new_folder=True)
                 
                 if drive_file:
                     parent_folder_id = drive_file.get('folder_id')
                     global download_history
                     
-                    # UPDATED History Format
                     new_entry = {
                         'name': filename, 
                         'size': total_size, 
@@ -1738,6 +1751,7 @@ def download_with_smart_filename(controller, socketio_instance):
         if not controller.is_paused and not controller.is_cancelled:
             if socketio_instance:
                 socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
+
 
 
 # ==========================================
