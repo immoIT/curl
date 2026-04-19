@@ -438,6 +438,7 @@ def upload_file_to_drive(filepath, filename, download_id, progress_callback=None
         parent_id = get_or_create_downloads_folder()
 
     try:
+        # UPDATED: Create a new unique folder per file if forced
         if force_new_folder:
             safe_name = os.path.splitext(filename)[0]
             folder_metadata = {
@@ -446,6 +447,7 @@ def upload_file_to_drive(filepath, filename, download_id, progress_callback=None
                 'parents': [parent_id]
             }
             folder = service.files().create(body=folder_metadata, fields='id').execute()
+            # File ab is naye folder ke andar upload hogi
             parent_id = folder.get('id')
             
         file_metadata = {'name': filename, 'parents': [parent_id]}
@@ -465,11 +467,14 @@ def upload_file_to_drive(filepath, filename, download_id, progress_callback=None
             service.permissions().create(fileId=response.get('id'), body={'type': 'anyone', 'role': 'reader'}).execute()
         except: pass
         
+        # Save the specific parent_id (folder ID) back to the response 
+        # so history records the correct local folder path
         response['folder_id'] = parent_id
         return response
     except Exception as e:
         print(f"Upload error: {e}")
         return None
+
 
 
 
@@ -1439,7 +1444,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
             return
 
         # ==========================================
-        # Phase 3: Direct Folder Upload (Nested) - UPDATED FOR 'downloads' folder
+        # Phase 3: Direct Folder Upload (Individual Folders)
         # ==========================================
         final_path = os.path.join(DOWNLOAD_DIR, detected_filename)
         
@@ -1452,25 +1457,13 @@ def torrent_download_task(download_id, magnet_url, socketio):
         file_list = []
         uploaded_items = []
         drive_main_item = None
-        main_folder_id = None
         
         # Get the root 'downloads' folder ID
         root_folder_id = get_or_create_downloads_folder()
 
         if is_folder:
-            service = get_gdrive_service()
-            if service:
-                # Create the torrent folder INSIDE the root 'downloads' folder
-                folder_metadata = {
-                    'name': detected_filename,
-                    'mimeType': 'application/vnd.google-apps.folder'
-                }
-                if root_folder_id:
-                    folder_metadata['parents'] = [root_folder_id]
-                    
-                drive_main_item = service.files().create(body=folder_metadata, fields='id, webViewLink').execute()
-                main_folder_id = drive_main_item.get('id')
-
+            # We NO LONGER create a main torrent folder here.
+            # We will generate individual folders for each file inside the loop.
             VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.3gp', '.wmv', '.ts')
             for root, dirs, files in os.walk(final_path):
                 for file in files:
@@ -1519,8 +1512,16 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         })
                         last_upload_emit = now
 
-                # Upload to the newly created folder (main_folder_id)
-                drive_file = upload_file_to_drive(file_path, file_name, download_id, folder_upload_callback, parent_id=main_folder_id, force_new_folder=False)
+                # UPDATED: We set parent_id to root_folder_id AND force_new_folder=True 
+                # to create a specific individual folder for EVERY file that uploads.
+                drive_file = upload_file_to_drive(
+                    file_path, 
+                    file_name, 
+                    download_id, 
+                    folder_upload_callback, 
+                    parent_id=root_folder_id, 
+                    force_new_folder=True
+                )
                 
                 if drive_file:
                     uploaded_items.append({
@@ -1529,7 +1530,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
                         "gdrive_id": drive_file.get("id"),
                         "gdrive_link": drive_file.get("webViewLink"),
-                        "folder_id": drive_file.get("folder_id"), # This will be main_folder_id
+                        "folder_id": drive_file.get("folder_id"), # This points to the new individual folder
                         "is_folder": False,
                         "storage": "drive",
                         "has_audio": False,
@@ -1553,11 +1554,18 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     })
                     last_upload_emit = now
 
-            # Single file upload directly to the root 'downloads' folder
-            drive_main_item = upload_file_to_drive(final_path, detected_filename, download_id, file_upload_callback, parent_id=root_folder_id, force_new_folder=False)
+            # UPDATED: Single files also get their own folder using force_new_folder=True
+            drive_main_item = upload_file_to_drive(
+                final_path, 
+                detected_filename, 
+                download_id, 
+                file_upload_callback, 
+                parent_id=root_folder_id, 
+                force_new_folder=True
+            )
 
         # ==========================================
-        # Finalization & Cleanup - UPDATED HISTORY SYNC
+        # Finalization & Cleanup
         # ==========================================
         if not controller.is_cancelled:
             global download_history
@@ -1614,6 +1622,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
         if os.path.exists(task_meta_dir):
             try: shutil.rmtree(task_meta_dir, ignore_errors=True)
             except: pass
+
 
 def download_with_smart_filename(controller, socketio_instance):
     download_id = controller.download_id
