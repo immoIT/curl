@@ -907,51 +907,54 @@ def delete_file_route():
     if not file_id:
         return jsonify({'success': False, 'error': 'No File ID provided'}), 400
 
+    service = get_gdrive_service()
+    if not service:
+        return jsonify({'success': False, 'error': 'Drive service not available'}), 500
+
     target_file = next((f for f in download_history if f.get('gdrive_id') == file_id), None)
-    
-    drive_success = False
-    if target_file:
-        folder_id = target_file.get('folder_id')
-        root_downloads_id = get_or_create_downloads_folder()
+    folder_id = target_file.get('folder_id') if target_file else None
+    root_downloads_id = get_or_create_downloads_folder()
 
+    drive_success = delete_drive_file(file_id)
+
+    if drive_success:
+        download_history = [f for f in download_history if f.get('gdrive_id') != file_id]
+        
         if folder_id and folder_id != root_downloads_id:
-            drive_success = delete_drive_file(folder_id)
-        else:
-            drive_success = delete_drive_file(file_id)
-    else:
-        drive_success = delete_drive_file(file_id)
+            try:
+                query = f"'{folder_id}' in parents and trashed = false"
+                results = service.files().list(q=query, fields="files(id)").execute()
+                remaining_files = results.get('files', [])
 
-    if target_file:
+                if not remaining_files:
+                    delete_drive_file(folder_id)
+                    download_history = [f for f in download_history if f.get('folder_id') != folder_id]
+            except Exception as e:
+                print(f"Folder cleanup check failed: {e}")
+
+        sync_history_to_drive()
+
         try:
-            folder_id_to_clean = target_file.get('folder_id')
-            root_downloads_id = get_or_create_downloads_folder()
-            
-            if folder_id_to_clean and folder_id_to_clean != root_downloads_id:
-                local_path = os.path.join(DOWNLOAD_DIR, folder_id_to_clean)
-            else:
-                local_path = os.path.join(DOWNLOAD_DIR, target_file.get('name', ''))
-
-            if os.path.exists(local_path):
-                if os.path.isdir(local_path):
-                    shutil.rmtree(local_path)
-                else:
+            filename = target_file.get('name', '') if target_file else ''
+            if folder_id:
+                local_file_path = os.path.join(DOWNLOAD_DIR, folder_id, filename)
+                local_folder_path = os.path.join(DOWNLOAD_DIR, folder_id)
+                
+                if os.path.exists(local_file_path): 
+                    os.remove(local_file_path)
+                
+                if os.path.exists(local_folder_path) and not os.listdir(local_folder_path):
+                    os.rmdir(local_folder_path)
+            elif filename:
+                local_path = os.path.join(DOWNLOAD_DIR, filename)
+                if os.path.exists(local_path): 
                     os.remove(local_path)
         except Exception as e:
             print(f"Local cleanup error: {e}")
 
-        if target_file.get('folder_id') and target_file.get('folder_id') != root_downloads_id:
-            download_history = [f for f in download_history if f.get('folder_id') != target_file['folder_id']]
-        else:
-            download_history = [f for f in download_history if f.get('gdrive_id') != file_id]
-        
-        sync_history_to_drive()
-
-    if drive_success:
         return jsonify({'success': True})
     
     return jsonify({'success': False, 'error': 'Drive deletion failed'})
-
-
 
 # ==========================================
 # 9. SUBTITLES & AUDIO
