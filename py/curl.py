@@ -1270,7 +1270,6 @@ class DownloadController:
         return self.final_filename
 
 def torrent_download_task(download_id, magnet_url, socketio):
-    # Utility function bytes ko format karne ke liye
     def format_bytes_val(size):
         if not size: return "0 B"
         power = 2**10
@@ -1281,7 +1280,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
             n += 1
         return f"{size:.2f} {power_labels[n]}B"
         
-    # Check if Aria2 is available
     if not ARIA2_AVAILABLE:
         if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Aria2 not installed"})
         active_downloads.pop(download_id, None)
@@ -1290,7 +1288,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
     controller = active_downloads.get(download_id)
     if not controller: return
     
-    # Task metadata ke liye temporary directory
     task_meta_dir = os.path.join(DOWNLOAD_DIR, f".meta_{download_id}")
     
     txt_path = None
@@ -1300,7 +1297,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
     try:
         magnet_url = magnet_url.strip().strip("'").strip('"')
         
-        # Purani meta directory ko clean karna
         if os.path.exists(task_meta_dir):
             shutil.rmtree(task_meta_dir)
         os.makedirs(task_meta_dir, exist_ok=True)
@@ -1310,14 +1306,12 @@ def torrent_download_task(download_id, magnet_url, socketio):
         # ==========================================
         cmd_meta = ["aria2c", "--bt-metadata-only=true", "--bt-save-metadata=true", "--dir=" + task_meta_dir, "--log-level=error", magnet_url]
         
-        # Agar task cancel ho gaya hai toh metadata directory delete karein
         if controller.is_cancelled: 
             shutil.rmtree(task_meta_dir, ignore_errors=True)
             active_downloads.pop(download_id, None)
             return
             
         try:
-            # Metadata fetch execute karein (90 sec timeout)
             subprocess.run(cmd_meta, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
         except subprocess.TimeoutError:
             if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Timeout fetching metadata."})
@@ -1330,7 +1324,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
             active_downloads.pop(download_id, None)
             return
 
-        # Torrent file dhoondna
         list_of_torrents = glob.glob(os.path.join(task_meta_dir, "*.torrent"))
         detected_filename = "Unknown Torrent"
         detected_size_str = "Unknown"
@@ -1338,7 +1331,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
         
         torrent_file_path = list_of_torrents[0] if list_of_torrents else None
         
-        # Agar torrent file mili toh usme se naam aur size extract karna
         if torrent_file_path:
             try:
                 info_output = subprocess.check_output(["aria2c", "--show-files", torrent_file_path], text=True)
@@ -1380,7 +1372,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
         # ==========================================
         source_arg = torrent_file_path
         
-        # Aria2c download command
         cmd_download = ["aria2c", "--dir=" + DOWNLOAD_DIR, "--seed-time=0", "--summary-interval=1", "--max-connection-per-server=16", "--file-allocation=none", "--continue=true", source_arg]
         
         process = subprocess.Popen(cmd_download, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
@@ -1395,7 +1386,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 return
 
             clean_line = line.strip()
-            # Aria2c ke progress output ko parse karna
             if clean_line.startswith("[#") and clean_line.endswith("]"):
                 try:
                     content = clean_line[1:-1]
@@ -1425,7 +1415,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         elif part.startswith("ETA:"):
                             eta = part.replace("ETA:", "")
 
-                    # Progress data ko socket ke through UI mein bhejna
                     status_data = {
                         "download_id": download_id, 
                         "filename": detected_filename, 
@@ -1446,7 +1435,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
 
         process.wait()
 
-        # Download complete hone ke baad meta directory delete karna
         shutil.rmtree(task_meta_dir, ignore_errors=True)
 
         if controller.is_cancelled:
@@ -1466,6 +1454,8 @@ def torrent_download_task(download_id, magnet_url, socketio):
         # ==========================================
         final_path = os.path.join(DOWNLOAD_DIR, detected_filename)
         
+        display_title = os.path.splitext(detected_filename)[0]
+        
         if not os.path.exists(final_path):
              if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "File missing after download"})
              active_downloads.pop(download_id, None)
@@ -1476,13 +1466,11 @@ def torrent_download_task(download_id, magnet_url, socketio):
         uploaded_items = []
         drive_main_item = None
         
-        # Root downloads folder ka ID fetch karna
         root_downloads_id = get_or_create_downloads_folder()
         service = get_gdrive_service()
 
         main_torrent_folder_id = root_downloads_id
         
-        # STEP A: Agar torrent multiple files wala hai (folder), toh pehle ek Main Torrent Folder banayein
         if is_folder:
             folder_metadata = {
                 'name': detected_filename,
@@ -1490,10 +1478,8 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 'parents': [root_downloads_id]
             }
             main_folder = service.files().create(body=folder_metadata, fields='id').execute()
-            # Naye banaye gaye main folder ka ID save karein
             main_torrent_folder_id = main_folder.get('id')
 
-        # STEP B: Local folder ke andar se sabhi video files ko dhoondna
         if is_folder:
             VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.3gp', '.wmv', '.ts')
             for root, dirs, files in os.walk(final_path):
@@ -1501,7 +1487,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     if file.lower().endswith(VIDEO_EXTENSIONS):
                         file_list.append(os.path.join(root, file))
             
-            # Agar videos na milein toh saari files le lijiye
             if not file_list:
                 for root, dirs, files in os.walk(final_path):
                     for file in files:
@@ -1511,9 +1496,8 @@ def torrent_download_task(download_id, magnet_url, socketio):
         else:
             actual_upload_size = os.path.getsize(final_path)
 
-        # Upload shuru hone ki information emit karein
         if socketio: socketio.emit("download_progress", {
-            "download_id": download_id, "filename": detected_filename, "phase": "uploading", "mode": "torrent", 
+            "download_id": download_id, "filename": display_title, "phase": "uploading", "mode": "torrent", 
             "percentage": 0, "speed": "Preparing Upload...", "eta": "--", "total_size": format_bytes_val(actual_upload_size)
         })
 
@@ -1522,13 +1506,10 @@ def torrent_download_task(download_id, magnet_url, socketio):
         last_upload_emit = 0
         
         if is_folder:
-            # Multi-file torrent loop
             for idx, file_path in enumerate(file_list):
                 if controller.is_cancelled: break
                 
                 file_name = os.path.basename(file_path)
-                # Display name ke liye file extension hata diya gaya hai taaki folder ka naam dikhe
-                folder_display_name = os.path.splitext(file_name)[0]
                 file_size = os.path.getsize(file_path)
                 
                 def folder_upload_callback(status):
@@ -1539,9 +1520,8 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         elapsed = now - upload_start_time
                         speed = current_total / max(elapsed, 0.1)
                         
-                        # UI mein filename parameter ke jagah folder_display_name (bina extension wala naam) bhej rahe hain
                         socketio.emit("download_progress", {
-                            "download_id": download_id, "filename": folder_display_name, "phase": "uploading", "mode": "torrent",
+                            "download_id": download_id, "filename": display_title, "phase": "uploading", "mode": "torrent",
                             "percentage": int((current_total / actual_upload_size) * 100) if actual_upload_size > 0 else 0,
                             "speed": format_speed(speed),
                             "eta": format_time((actual_upload_size - current_total) / speed if speed > 0 else 0),
@@ -1549,8 +1529,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         })
                         last_upload_emit = now
 
-                # STEP C: File ko Main Torrent Folder ke andar ek separate sub-folder mein upload karna
-                # (parent_id = main_torrent_folder_id aur force_new_folder = True)
                 drive_file = upload_file_to_drive(
                     file_path, 
                     file_name, 
@@ -1567,7 +1545,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
                         "gdrive_id": drive_file.get("id"),
                         "gdrive_link": drive_file.get("webViewLink"),
-                        # drive_file.get("folder_id") ab us specific sub-folder ko point karega
                         "folder_id": drive_file.get("folder_id"),
                         "is_folder": False,
                         "storage": "drive",
@@ -1577,9 +1554,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 
                 uploaded_accumulated += file_size
         else:
-            # Single file torrent case
-            # Isme bhi file extension hata kar UI par display karenge
-            folder_display_name = os.path.splitext(detected_filename)[0]
             def file_upload_callback(status):
                 nonlocal last_upload_emit
                 now = time.time()
@@ -1588,16 +1562,14 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     elapsed = now - upload_start_time
                     speed = u_bytes / max(elapsed, 0.1)
                     
-                    # Socket emit for single file
                     socketio.emit("download_progress", {
-                        "download_id": download_id, "filename": folder_display_name, "phase": "uploading", "mode": "torrent",
+                        "download_id": download_id, "filename": display_title, "phase": "uploading", "mode": "torrent",
                         "percentage": int(status.progress() * 100), "speed": format_speed(speed),
                         "eta": format_time((actual_upload_size - u_bytes) / speed if speed > 0 else 0),
                         "downloaded": format_bytes_val(u_bytes), "total_size": format_bytes_val(actual_upload_size)
                     })
                     last_upload_emit = now
 
-            # Single file sidha root_downloads_id ke andar ek naye folder mein jayegi
             drive_main_item = upload_file_to_drive(
                 final_path, 
                 detected_filename, 
@@ -1613,7 +1585,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
         if not controller.is_cancelled:
             global download_history
             
-            # History update logic
             if is_folder:
                 if uploaded_items:
                     download_history.extend(uploaded_items)
@@ -1635,14 +1606,13 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     download_history.append(new_entry)
                     sync_history_to_drive()
             
-            # Local files cleanup
             if os.path.exists(final_path):
                 if os.path.isdir(final_path): shutil.rmtree(final_path)
                 else: os.remove(final_path)
 
             if socketio:
                 socketio.emit('library_update')
-                socketio.emit("download_complete", {"download_id": download_id, "filename": os.path.splitext(detected_filename)[0]})
+                socketio.emit("download_complete", {"download_id": download_id, "filename": display_title})
         else:
             if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Upload failed or cancelled"})
             if os.path.exists(final_path):
@@ -1667,6 +1637,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
         if os.path.exists(task_meta_dir):
             try: shutil.rmtree(task_meta_dir, ignore_errors=True)
             except: pass
+
 
 def download_with_smart_filename(controller, socketio_instance):
     download_id = controller.download_id
