@@ -1160,12 +1160,10 @@ async function selectAudioTrack(trackObj, element) {
         audioBtn.innerHTML = `<span class="btn-text">${trackObj.label}</span>`;  
     }  
 
-    // Video aur Audio dono ko pause karein aur loader dikhayein
     setPlayerSyncing(true);  
     video.pause();
     externalAudio.pause();
     
-    // Purane listeners ko saaf karein
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
 
@@ -1184,25 +1182,24 @@ async function selectAudioTrack(trackObj, element) {
         video.muted = true; 
         externalAudio.load();  
 
-        // Jab audio playable ho jaye tabhi aage badhein
         externalAudio.oncanplaythrough = () => {
-            externalAudio.oncanplaythrough = null; // Ek hi baar trigger ho
+            externalAudio.oncanplaythrough = null; 
             
-            // Sync check
             externalAudio.currentTime = video.currentTime;
             externalAudio.playbackRate = video.playbackRate;
 
             setPlayerSyncing(false); 
+            showToast("Audio Synced Successfully", "success");
             
-            // Audio aur Video ko sath mein play karein
-            externalAudio.play();
-            video.play().then(() => {  
-                if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';  
-                showToast("Synced & Playing", "success");
-            }).catch(e => {
-                console.log("Auto-play blocked:", e);
-                showControls(); // Agar browser block kare toh controls dikhayein
-            });
+            setTimeout(() => {
+                externalAudio.play();
+                video.play().then(() => {  
+                    if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';  
+                }).catch(e => {
+                    console.log("Auto-play blocked:", e);
+                    showControls(); 
+                });
+            }, 1000);
         };
 
         externalAudio.onerror = () => {  
@@ -1272,8 +1269,6 @@ function manualSnapSync() {
     externalAudio.pause();
 
     snapSync(); 
-    
-    showToast("Syncing audio...", "primary");
 
     setTimeout(() => {
         ensureMediaReady();
@@ -1295,12 +1290,14 @@ function ensureMediaReady() {
                  showToast("Audio Synced Successfully", "success");
             }
 
-            if (video.wasPlayingBeforeSeek || !video.paused) {
-                if (externalAudio.src) externalAudio.play();
-                video.play().catch(e => console.log("Play interrupted:", e));
-            }
-            
-            video.wasPlayingBeforeSeek = false;
+            setTimeout(() => {
+                if (video.wasPlayingBeforeSeek || !video.paused) {
+                    if (externalAudio.src) externalAudio.play();
+                    video.play().catch(e => console.log("Play interrupted:", e));
+                }
+                
+                video.wasPlayingBeforeSeek = false;
+            }, 1000);
         }
     }, 200); 
 }
