@@ -1150,72 +1150,97 @@ async function loadExternalAudioTracks(driveId) {
 }
 
 async function selectAudioTrack(trackObj, element) {  
+    // Update UI styling for selected track in the dropdown menu
     if (element) {  
         document.querySelectorAll('#audioMenu .menu-opt').forEach(opt => opt.classList.remove('selected'));  
         element.classList.add('selected');  
     }  
 
+    // Update the button text to show current audio track label
     const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;  
-    if (audioBtn) {  
+    if (audioBtn) {
         audioBtn.innerHTML = `<span class="btn-text">${trackObj.label}</span>`;  
-    }  
+    }
 
+    // Lock the player and show buffering icon (Spinner)
     setPlayerSyncing(true);  
+    
+    // Force stop both video and external audio
     video.pause();
     externalAudio.pause();
     
+    // Remove previous event listeners to avoid memory leaks or duplicate triggers
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
 
+    // If the selected track is the default video track (no driveId)
     if (!trackObj.driveId) {  
         video.muted = false; 
-        setTimeout(() => {  
-            setPlayerSyncing(false); 
-            video.play().catch(e => console.log("Play error:", e));  
-        }, 500);  
+        setPlayerSyncing(false);
+        
+        // Resume video directly
+        video.play().then(() => {
+            if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>'; 
+        }).catch(e => {
+            console.log("Play error:", e);
+            showControls();
+        });
         return;  
     }  
 
     try {  
+        // Setup the external audio source
         let audioSrc = `/stream_drive/${trackObj.driveId}`;  
         externalAudio.src = audioSrc;  
-        video.muted = true; 
+        video.muted = true; // Mute video's internal audio
         externalAudio.load();  
 
+        // Wait until the audio track has loaded enough to play through
         externalAudio.oncanplaythrough = () => {
-            externalAudio.oncanplaythrough = null; 
+            externalAudio.oncanplaythrough = null; // Clear listener
             
+            // Synchronize timestamps and speed exactly
             externalAudio.currentTime = video.currentTime;
             externalAudio.playbackRate = video.playbackRate;
 
-            setPlayerSyncing(false); 
-            showToast("Audio Synced Successfully", "success");
-            
+            // Add an 800ms buffer delay to guarantee stability before playing
             setTimeout(() => {
+                setPlayerSyncing(false); 
+                showToast("Audio Synced Successfully", "success");
+                
+                // Start both streams simultaneously
                 externalAudio.play();
                 video.play().then(() => {  
-                    if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';  
+                    if (centerPlayBtn) {
+                        centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';  
+                    }
                 }).catch(e => {
                     console.log("Auto-play blocked:", e);
                     showControls(); 
                 });
-            }, 1000);
+            }, 800); 
         };
 
+        // Fallback if external audio fails to load
         externalAudio.onerror = () => {  
             showToast("Audio track failed to load. Reverting to default.", "danger");  
             video.muted = false;  
             setPlayerSyncing(false);  
-            video.play();  
+            video.play().then(() => {
+                if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+            }).catch(e => console.log(e));  
         };  
 
     } catch (err) {  
         console.error("Select Audio Error:", err);
         setPlayerSyncing(false);  
         video.muted = false;  
-        video.play();  
+        video.play().then(() => {
+            if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+        }).catch(e => console.log(e));  
     }  
 }
+
 
 
 
@@ -1389,16 +1414,25 @@ if (controls) {
 }
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null) {
+    // Set basic video and player modal states
     video.setAttribute('data-drive-id', driveId || '');
     const modalEl = document.getElementById('playerModal');
     playerModalInstance = new bootstrap.Modal(modalEl);
     playerModalInstance.show();
+    
+    // Show syncing indicator and hide UI controls initially
     setPlayerSyncing(true);
     hideControls(true);
     videoTitle.innerText = filename;
+    
+    // Determine the stream URL based on drive mode or local mode
     const streamUrl = driveId ? `/stream_drive/${driveId}` : `/stream/${encodeURIComponent(filename)}`;
+    
+    // Reset external audio completely so it doesn't overlap with previous plays
     externalAudio.pause();
     externalAudio.src = "";
+    
+    // Reset video properties for a fresh start
     video.muted = false;
     video.preload = "auto";
     video.setAttribute('playsinline', '');
@@ -1412,22 +1446,39 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     subOffset = 0;
     video.style.objectFit = 'contain';
     video.style.transform = '';
+    
+    // Reset overlays and rotations
     toggleOverlay(false);
     setRotationState(false);
     currentSpeedIdx = 0;
-    if (speedBtn) speedBtn.innerHTML = '<span class="btn-text">1X</span>';
+    
+    if (speedBtn) {
+        speedBtn.innerHTML = '<span class="btn-text">1X</span>';
+    }
+    
+    // Detect video resolution from filename for UI display
     let detectedRes = "SD";
     const resMatch = filename.match(/(2160p|4k|1440p|1080p|720p|480p|360p)/i);
     if (resMatch) {
         detectedRes = resMatch[0].toUpperCase() === '2160P' ? '4K' : resMatch[0].toUpperCase();
     }
-    if (qualityBtn) qualityBtn.innerHTML = `<span class="btn-text">${detectedRes}</span>`;
+    if (qualityBtn) {
+        qualityBtn.innerHTML = `<span class="btn-text">${detectedRes}</span>`;
+    }
+    
+    // Load the video source and FORCE PAUSE immediately
+    // Yeh fix ensure karta hai ki jab tak audio ready na ho video na chale
     video.src = streamUrl;
     video.load();
+    video.pause(); 
+    
     if (driveId) {
+        // Load external audio tracks and subtitles if it's a Drive file
+        // setPlayerSyncing is true here, so user sees buffering until audio is processed
         loadExternalAudioTracks(driveId);
         loadExistingSubs(driveId);
     } else {
+        // Reset audio button for direct files
         const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;
         if (audioBtn) {
             audioBtn.innerHTML = '<span class="btn-text">D</span>';
@@ -1438,19 +1489,25 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
             };
         }
     }
+    
     video.onloadeddata = () => {
+        // Keep syncing active until user interacts or audio forces it false
         setPlayerSyncing(true);
         hideControls(true);
     };
+    
     video.onerror = () => {
         setPlayerSyncing(false);
     };
+    
     if(audioId) {
+        // If specific audio track requested, load it after a delay
         setTimeout(() => {
             selectAudioTrack({driveId: audioId, label: audioLang}, null);
         }, 1500); 
     }
 }
+
 
 
 function closePlayer() {
