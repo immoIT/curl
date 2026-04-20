@@ -1050,7 +1050,8 @@ const closePlayerBtn = document.getElementById('closePlayerBtn');
 
 let playerModalInstance = null;
 let hideTimer;
-let controlHideTimer; 
+let controlHideTimer;
+let isHoveringControls = false;
 let isOverlay = false; 
 let isRotated = false;
 let zoomIdx = 0;
@@ -1264,7 +1265,8 @@ function manualSnapSync() {
     }
 
     setPlayerSyncing(true);
-    const wasPlaying = !video.paused;
+    
+    video.wasPlayingBeforeSeek = !video.paused;
     
     video.pause();
     externalAudio.pause();
@@ -1274,30 +1276,33 @@ function manualSnapSync() {
     showToast("Syncing audio...", "primary");
 
     setTimeout(() => {
-        ensureMediaReady(); 
-        
-        if (wasPlaying) {
-            video.play();
-            externalAudio.play();
-        }
-        
-        showToast("Audio Synced", "success");
+        ensureMediaReady();
     }, 500);
 }
 
 function ensureMediaReady() {
-    setPlayerSyncing(true);
+    setPlayerSyncing(true); 
+    
     const checkReady = setInterval(() => {
+        
         if (video.readyState >= 3 && (!externalAudio.src || externalAudio.readyState >= 3)) {
+            
             clearInterval(checkReady);
+            
             setPlayerSyncing(false);
+            
+            if (externalAudio.src && externalAudio.src !== window.location.href) {
+                 showToast("Audio Synced Successfully", "success");
+            }
+
             if (video.wasPlayingBeforeSeek || !video.paused) {
                 if (externalAudio.src) externalAudio.play();
                 video.play().catch(e => console.log("Play interrupted:", e));
             }
+            
             video.wasPlayingBeforeSeek = false;
         }
-    }, 100);
+    }, 200); 
 }
 
 video.addEventListener('play', () => {
@@ -1374,6 +1379,17 @@ video.addEventListener('canplay', () => {
         // Optional: Can be used to auto-hide loader if timer logic isn't strictly required
     }
 });
+
+if (controls) {
+    controls.addEventListener('mouseenter', () => { 
+        isHoveringControls = true; 
+    });
+    
+    controls.addEventListener('mouseleave', () => { 
+        isHoveringControls = false; 
+        showControls(5000); 
+    });
+}
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null) {
     video.setAttribute('data-drive-id', driveId || '');
@@ -1840,22 +1856,27 @@ function toggleSub(enable, el) {
 
 function showControls(delay) {
     const bufferingIcon = document.getElementById('bufferingIcon');
+    
     if (bufferingIcon && bufferingIcon.style.display === 'block') {
         return; 
     }
 
-    const autoHideTime = (typeof delay === 'number') ? delay : 3000;
+    const autoHideTime = (typeof delay === 'number') ? delay : 5000;
 
     controls.classList.remove('ui-hidden');
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
+    
+    wrapper.style.cursor = "default";
 
     clearTimeout(controlHideTimer);
 
     if (!video.paused) {
         controlHideTimer = setTimeout(() => {
-            hideControls();
+            if (!isHoveringControls) {
+                hideControls();
+            }
         }, autoHideTime);
     }
 }
