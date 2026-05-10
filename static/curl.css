@@ -1227,3 +1227,53 @@ body {
     width: 8px;
     display: block;
 }
+/* --- Download Items Sizing Fix --- */
+.download-item {
+    padding: 0.6rem 0.85rem; /* Padding thoda aur kam kiya */
+    margin-bottom: 0.6rem;
+}
+
+/* Filename text ko chota aur clean karne ke liye */
+.download-item .filename {
+    font-size: 0.85rem !important; /* Base font size ke barabar */
+    font-weight: 600;
+    line-height: 1.2;
+    max-width: 250px; /* Mobile par overlap na ho */
+}
+
+/* Status icon (download/upload arrow) ko chota karne ke liye */
+.download-item .status-text i {
+    font-size: 1.1rem !important; /* Pehle fs-4/fs-5 tha jo bada lag raha tha */
+}
+
+/* Progress bar ki height kam ki */
+.download-item .progress {
+    height: 0.4rem; 
+    margin: 0.5rem 0;
+}
+
+/* Meta Data (Size, Speed, ETA) ki sizing fix */
+.download-meta { 
+    font-size: 0.7rem !important; /* Chota aur professional look */
+    font-weight: 400;
+    opacity: 0.8;
+}
+
+/* Percentage text ko meta data ke saath align kiya */
+.download-meta .percent {
+    font-size: 0.75rem !important;
+    font-weight: 700;
+}
+
+/* Torrent Seeds/Peers info ko bhi chota kiya */
+.torrent-meta {
+    font-size: 0.7rem !important;
+    padding: 2px 6px !important;
+    margin-top: 5px !important;
+}
+
+/* Action buttons (Pause/Cancel) ko aur compact kiya */
+.download-btn-col .btn-sm {
+    padding: 0.1rem 0.4rem;
+    font-size: 0.75rem;
+}

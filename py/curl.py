@@ -1806,36 +1806,38 @@ def background_system_stats(socketio):
 def background_cleanup_task():
     while True:
         try:
-            # Check every hour
-            time.sleep(3600)  
+            time.sleep(86400)
             now = datetime.now()
             global download_history
             kept_files = []
-            files_deleted = 0
-            
-            # 31,536,000 seconds = 365 days
-            ONE_YEAR_SECONDS = 31536000 
+            files_deleted_count = 0
+            DAYS_LIMIT = 365
 
             for file_entry in download_history:
                 try:
-                    entry_date = datetime.strptime(file_entry['date'], "%Y-%m-%d %H:%M")
-                    age_seconds = (now - entry_date).total_seconds()
+                    date_str = file_entry.get('date', '')
+                    try:
+                        entry_date = datetime.strptime(date_str, "%Y-%m-%d %H:%M")
+                    except ValueError:
+                        entry_date = datetime.strptime(date_str, "%d-%m-%Y %H:%M")
                     
-                    # If file is older than 1 year, delete from Drive
-                    if age_seconds > ONE_YEAR_SECONDS: 
-                        if file_entry.get('gdrive_id'): 
+                    age = now - entry_date
+                    
+                    if age.days > DAYS_LIMIT:
+                        if file_entry.get('gdrive_id'):
                             delete_drive_file(file_entry['gdrive_id'])
-                        files_deleted += 1
-                    else: 
+                        files_deleted_count += 1
+                    else:
                         kept_files.append(file_entry)
-                except: 
+                except Exception:
                     kept_files.append(file_entry)
-            
-            if files_deleted > 0:
+
+            if files_deleted_count > 0:
                 download_history = kept_files
-                sync_history_to_drive() 
-        except Exception: 
-            time.sleep(60)
+                sync_history_to_drive()
+        except Exception:
+            time.sleep(300)
+
 
 
 # ==========================================
