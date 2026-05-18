@@ -1340,9 +1340,18 @@ video.addEventListener('pause', () => {
 
 video.addEventListener('ended', () => {
     console.log("Video finished. Auto-closing player...");
+    
+    // --- RESUME PLAYBACK LOGIC: Clear timestamp on end ---
+    const driveId = video.getAttribute('data-drive-id');
+    const filename = videoTitle.innerText;
+    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
+    localStorage.removeItem(storageKey);
+    // ----------------------------------------------------
+
     closePlayer();
     showToast("Playback completed", "info");
 });
+
 
 
 video.addEventListener('ratechange', () => {
@@ -1472,6 +1481,16 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     video.load();
     video.pause(); 
     
+    // --- RESUME PLAYBACK LOGIC (START) ---
+    // Agar Google Drive ID ya filename maujood hai toh check karein ki kya koi saved time hai
+    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
+    const savedTime = localStorage.getItem(storageKey);
+    
+    if (savedTime) {
+        video.currentTime = parseFloat(savedTime);
+    }
+    // --- RESUME PLAYBACK LOGIC (END) ---
+    
     if (driveId) {
         // Load external audio tracks and subtitles if it's a Drive file
         // setPlayerSyncing is true here, so user sees buffering until audio is processed
@@ -1507,8 +1526,6 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
         }, 1500); 
     }
 }
-
-
 
 function closePlayer() {
     video.pause();
@@ -1989,8 +2006,22 @@ video.addEventListener('timeupdate', () => {
         progressFill.style.width = pct + '%';
         document.getElementById('currTime').innerText = fmt(video.currentTime);
         document.getElementById('durTime').innerText = fmt(video.duration);
+        
+        // --- RESUME PLAYBACK LOGIC: Save current time ---
+        const driveId = video.getAttribute('data-drive-id');
+        const filename = videoTitle.innerText;
+        const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
+        
+        // Agar video khatam hone wali ho (99% se zyada), toh localStorage se hata dein taaki agli baar shuru se chale
+        if (pct > 99) {
+            localStorage.removeItem(storageKey);
+        } else if (video.currentTime > 5) { // Pehle 5 second ke baad hi save karna start karein
+            localStorage.setItem(storageKey, video.currentTime);
+        }
+        // ------------------------------------------------
     }
 });
+
 
 function fmt(s) { 
     if(isNaN(s) || s < 0) return "00:00"; 
