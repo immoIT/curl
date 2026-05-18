@@ -1803,43 +1803,6 @@ def background_system_stats(socketio):
             time.sleep(2) 
         except: time.sleep(5)
 
-def background_cleanup_task():
-    while True:
-        try:
-            time.sleep(86400)
-            now = datetime.now()
-            global download_history
-            kept_files = []
-            files_deleted_count = 0
-            DAYS_LIMIT = 365
-
-            for file_entry in download_history:
-                try:
-                    date_str = file_entry.get('date', '')
-                    try:
-                        entry_date = datetime.strptime(date_str, "%Y-%m-%d %H:%M")
-                    except ValueError:
-                        entry_date = datetime.strptime(date_str, "%d-%m-%Y %H:%M")
-                    
-                    age = now - entry_date
-                    
-                    if age.days > DAYS_LIMIT:
-                        if file_entry.get('gdrive_id'):
-                            delete_drive_file(file_entry['gdrive_id'])
-                        files_deleted_count += 1
-                    else:
-                        kept_files.append(file_entry)
-                except Exception:
-                    kept_files.append(file_entry)
-
-            if files_deleted_count > 0:
-                download_history = kept_files
-                sync_history_to_drive()
-        except Exception:
-            time.sleep(300)
-
-
-
 # ==========================================
 # 14. SOCKET EVENTS
 # ==========================================
@@ -1847,7 +1810,7 @@ def register_socket_events(socketio):
     global socketio_instance
     socketio_instance = socketio
     threading.Thread(target=background_system_stats, args=(socketio,), daemon=True).start()
-    threading.Thread(target=background_cleanup_task, daemon=True).start()
+    
     @socketio.on('connect')
     def handle_connect():
         if active_downloads:
@@ -1855,6 +1818,7 @@ def register_socket_events(socketio):
                 if not c.is_cancelled:
                     if c.last_status: emit('download_progress', c.last_status)
                     elif c.is_paused: emit('download_paused', {'download_id': did})
+                    
     @socketio.on('start_download')
     def handle_start(data):
         did = str(uuid.uuid4())
@@ -1871,12 +1835,14 @@ def register_socket_events(socketio):
                 'speed': '0 B/s', 'eta': '--', 'downloaded': 0, 'total_size': 0
             })
             threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
+            
     @socketio.on('pause_download')
     def handle_pause(data):
         if data['download_id'] in active_downloads:
             active_downloads[data['download_id']].is_paused = True
             active_downloads[data['download_id']].active_run_id = str(uuid.uuid4())
             emit('download_paused', {'download_id': data['download_id']})
+            
     @socketio.on('resume_download')
     def handle_resume(data):
         if data['download_id'] in active_downloads:
@@ -1885,6 +1851,7 @@ def register_socket_events(socketio):
             c.active_run_id = str(uuid.uuid4())
             if c.mode == 'torrent': pass 
             else: threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
+            
     @socketio.on('cancel_download')
     def handle_cancel(data):
         did = data['download_id']
