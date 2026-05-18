@@ -1529,6 +1529,14 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
 
 function closePlayer() {
     video.pause();
+    
+    // --- RESUME PLAYBACK LOGIC: Clear timestamp on explicit close ---
+    const driveId = video.getAttribute('data-drive-id');
+    const filename = videoTitle.innerText;
+    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
+    localStorage.removeItem(storageKey);
+    // ----------------------------------------------------
+    
     video.src = "";
     video.removeAttribute('data-drive-id'); 
     externalAudio.onerror = null; 
@@ -1537,6 +1545,7 @@ function closePlayer() {
     
     if (playerModalInstance) playerModalInstance.hide();
 }
+
 
 const speedValues = [1.0, 2.0, 4.0];
 let currentSpeedIdx = 0;
