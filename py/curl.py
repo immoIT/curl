@@ -159,7 +159,7 @@ def get_ydl_opts(is_download=False, res_id=None):
             "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title)s - %(format_note)s.%(ext)s"),
         })
     return opts
-
+    
 def get_file_metadata(file_id):
     try:
         service = get_gdrive_service()
@@ -795,6 +795,10 @@ def update_audio_tags_in_history(video_file_id, audio_langs_list):
 @curl_bp.route("/list_files", methods=["GET"])
 def list_files_route():
     global download_history
+    
+    # 1. Force a fresh fetch of the history file from Drive on every refresh
+    load_history_from_drive()
+
     service = get_gdrive_service()
     if not service: return jsonify({'files': []})
         
@@ -802,13 +806,43 @@ def list_files_route():
     if not root_folder_id: return jsonify({'files': []})
 
     try:
-        results = service.files().list(
-            q="trashed = false", 
-            fields="files(id, name, mimeType, parents, size, webViewLink)"
-        ).execute()
-        all_items = results.get('files', [])
+        all_items = []
+        # Queue system: Start searching from the main downloads folder
+        folders_to_query = [root_folder_id]
+        
+        # 2. Iteratively fetch contents of all nested folders
+        while folders_to_query:
+            # Chunking to avoid Google Drive's URL length limits for massive directory trees
+            batch = folders_to_query[:15]
+            folders_to_query = folders_to_query[15:]
+            
+            parent_queries = " or ".join([f"'{fid}' in parents" for fid in batch])
+            q_string = f"({parent_queries}) and trashed = false"
+            
+            page_token = None
+            while True:
+                results = service.files().list(
+                    q=q_string, 
+                    fields="nextPageToken, files(id, name, mimeType, parents, size, webViewLink)",
+                    pageToken=page_token,
+                    pageSize=1000
+                ).execute()
+                
+                items = results.get('files', [])
+                all_items.extend(items)
+                
+                # Check if we found MORE folders inside the current folders.
+                # If yes, add them to our queue to be searched in the next loop.
+                new_folders = [item['id'] for item in items if item.get('mimeType') == 'application/vnd.google-apps.folder']
+                folders_to_query.extend(new_folders)
+                
+                page_token = results.get('nextPageToken')
+                if not page_token:
+                    break
+                
         item_map = {item['id']: item for item in all_items}
         history_map = {h['gdrive_id']: h for h in download_history}
+        
     except Exception as e:
         print(f"API Error: {e}")
         return jsonify({'files': []})
@@ -880,6 +914,7 @@ def list_files_route():
     )
                     
     return jsonify({'files': visible_files})
+
 
 
 def add_to_history(file_res):
