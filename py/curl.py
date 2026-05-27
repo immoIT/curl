@@ -796,23 +796,23 @@ def update_audio_tags_in_history(video_file_id, audio_langs_list):
 def list_files_route():
     global download_history
     
-    # 1. Force a fresh fetch of the history file from Drive on every refresh
+    # URL se page number nikalna (default 1)
+    page = request.args.get('page', 1, type=int)
+    items_per_page = 5
+
     load_history_from_drive()
 
     service = get_gdrive_service()
-    if not service: return jsonify({'files': []})
+    if not service: return jsonify({'files': [], 'total_pages': 0})
         
     root_folder_id = get_or_create_downloads_folder()
-    if not root_folder_id: return jsonify({'files': []})
+    if not root_folder_id: return jsonify({'files': [], 'total_pages': 0})
 
     try:
         all_items = []
-        # Queue system: Start searching from the main downloads folder
         folders_to_query = [root_folder_id]
         
-        # 2. Iteratively fetch contents of all nested folders
         while folders_to_query:
-            # Chunking to avoid Google Drive's URL length limits for massive directory trees
             batch = folders_to_query[:15]
             folders_to_query = folders_to_query[15:]
             
@@ -831,8 +831,6 @@ def list_files_route():
                 items = results.get('files', [])
                 all_items.extend(items)
                 
-                # Check if we found MORE folders inside the current folders.
-                # If yes, add them to our queue to be searched in the next loop.
                 new_folders = [item['id'] for item in items if item.get('mimeType') == 'application/vnd.google-apps.folder']
                 folders_to_query.extend(new_folders)
                 
@@ -845,7 +843,7 @@ def list_files_route():
         
     except Exception as e:
         print(f"API Error: {e}")
-        return jsonify({'files': []})
+        return jsonify({'files': [], 'total_pages': 0})
 
     def build_tree(item_id, processed=None):
         if processed is None: processed = set()
@@ -912,8 +910,24 @@ def list_files_route():
         visible_files, 
         key=lambda x: [int(c) if c.isdigit() else c.lower() for c in re.split('([0-9]+)', x['name'])]
     )
+    
+    # Pagination Logic (5 items per page)
+    total_items = len(visible_files)
+    total_pages = (total_items + items_per_page - 1) // items_per_page if total_items > 0 else 1
+    
+    if page < 1: page = 1
+    if page > total_pages: page = total_pages
+    
+    start_idx = (page - 1) * items_per_page
+    end_idx = start_idx + items_per_page
+    paginated_files = visible_files[start_idx:end_idx]
                     
-    return jsonify({'files': visible_files})
+    return jsonify({
+        'files': paginated_files,
+        'page': page,
+        'total_pages': total_pages
+    })
+
 
 
 

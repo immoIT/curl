@@ -886,15 +886,22 @@ function toggleFolder(folderId) {
     }
 }
 
-function loadSavedFiles() {
+// Global variable to keep track of current page
+let currentLibraryPage = 1;
+
+function loadSavedFiles(page = currentLibraryPage) {
+    currentLibraryPage = page; // Update the active page
     const refreshIcon = document.getElementById('refreshIcon');
     if (refreshIcon) refreshIcon.classList.add('rotate-anim');
-    fetch('/list_files')
+    
+    // Fetch with page query parameter
+    fetch(`/list_files?page=${page}`)
     .then(r => r.json())
     .then(data => {
         const c = document.getElementById('savedFilesList');
         if (!c) return;
-        if (data.files.length === 0) {
+        
+        if (data.files.length === 0 && data.page === 1) {
             c.innerHTML = '<div class="text-center text-muted p-3 small">No active downloads finished yet.</div>';
         } else {
             const activeExtractions = new Set();
@@ -904,6 +911,7 @@ function loadSavedFiles() {
                     if (nameEl) activeExtractions.add(nameEl.innerText.trim());
                 }
             });
+            
             const generateHtml = (file, level = 0) => {
                 if (file.is_folder) {
                     const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
@@ -970,7 +978,26 @@ function loadSavedFiles() {
                     </div>`;
                 }
             };
-            c.innerHTML = data.files.map(f => generateHtml(f)).join('');
+            
+            // Render files
+            let html = data.files.map(f => generateHtml(f)).join('');
+            
+            // Append Pagination Controls
+            if (data.total_pages > 1) {
+                let paginationHtml = `
+                <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
+                    <button class="btn btn-sm btn-outline-primary" ${data.page <= 1 ? 'disabled' : ''} onclick="loadSavedFiles(${data.page - 1})">
+                        <i class="bi bi-chevron-left"></i> Prev
+                    </button>
+                    <span class="text-muted small fw-bold">Page ${data.page} of ${data.total_pages}</span>
+                    <button class="btn btn-sm btn-outline-primary" ${data.page >= data.total_pages ? 'disabled' : ''} onclick="loadSavedFiles(${data.page + 1})">
+                        Next <i class="bi bi-chevron-right"></i>
+                    </button>
+                </div>`;
+                html += paginationHtml;
+            }
+            
+            c.innerHTML = html;
         }
         setTimeout(() => { if(refreshIcon) refreshIcon.classList.remove('rotate-anim'); }, 500);
     })
@@ -978,6 +1005,7 @@ function loadSavedFiles() {
         setTimeout(() => { if(refreshIcon) refreshIcon.classList.remove('rotate-anim'); }, 500);
     });
 }
+
 
 
 
