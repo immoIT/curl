@@ -647,11 +647,29 @@ function deleteFile(fileId, filename) {
         btnClass: 'btn-danger',
         iconClass: 'bi-trash3 text-danger'
     }, () => {
-        const el = document.getElementById(`file-${fileId}`); 
-        if (el) {
-            el.style.transition = 'all 0.3s ease';
-            el.style.opacity = '0';
-            el.style.transform = 'scale(0.95)';
+        const innerEl = document.getElementById(`file-${fileId}`); 
+        let outerEl = innerEl;
+        
+        if (innerEl) {
+            const swipeParent = innerEl.closest('.swipe-container');
+            
+            // Agar yeh swipe wala folder hai
+            if (swipeParent) {
+                outerEl = swipeParent;
+                
+                // 1. Red background aur trash icon ko turant hide karein
+                const swipeBg = swipeParent.querySelector('.swipe-background');
+                if (swipeBg) swipeBg.style.display = 'none';
+                
+                // 2. Folder ko smoothly wapas uski original (0) position par slide karein
+                innerEl.style.transition = 'transform 0.3s ease';
+                innerEl.style.transform = 'translateX(0)';
+            }
+            
+            // 3. 300ms ka wait karein taaki folder apni jagah aa jaye, USKE BAAD red animation chalayen
+            setTimeout(() => {
+                innerEl.classList.add('deleting-item');
+            }, 300);
         }
 
         fetch('/delete_file', {
@@ -662,20 +680,20 @@ function deleteFile(fileId, filename) {
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                if (el) {
-                    setTimeout(() => el.remove(), 300);
-                }
-                loadSavedFiles(); 
+                // Animation (300ms snap + 500ms glow) complete hone ka wait karein, phir list reload karein
+                setTimeout(() => {
+                    if (outerEl) outerEl.remove();
+                    loadSavedFiles(); 
+                }, 800);
             } else {
                 showToast('Delete failed', 'danger');
-                if (el) {
-                    el.style.opacity = '1';
-                    el.style.transform = 'scale(1)';
-                }
+                if (innerEl) innerEl.classList.remove('deleting-item');
             }
         });
     });
 }
+
+
 
 // =========================================================
 // 6. INPUT UTILITIES & VALIDATION
@@ -890,14 +908,15 @@ function toggleFolder(folderId) {
 let currentLibraryPage = 1;
 
 function loadSavedFiles(page = currentLibraryPage) {
-    currentLibraryPage = page; // Update the active page
+    currentLibraryPage = page;
     const refreshIcon = document.getElementById('refreshIcon');
     if (refreshIcon) refreshIcon.classList.add('rotate-anim');
     
-    // Fetch with page query parameter
     fetch(`/list_files?page=${page}`)
     .then(r => r.json())
     .then(data => {
+        window.currentLibraryFiles = data.files; 
+
         const c = document.getElementById('savedFilesList');
         if (!c) return;
         
@@ -915,22 +934,49 @@ function loadSavedFiles(page = currentLibraryPage) {
             const generateHtml = (file, level = 0) => {
                 if (file.is_folder) {
                     const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
-                    return `
-                    <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
-                        <div class="card-body p-0 position-relative">
-                            <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')">
-                                <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2"></i>
-                                <div class="fw-bold flex-grow-1" style="font-size: 0.75rem;">
-                                    ${file.name} 
-                                    <span class="badge bg-secondary ms-2" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
-                                </div>
-                                <i class="bi bi-chevron-down ms-auto text-muted small"></i>
-                            </button>
-                            <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
-                                ${childrenHtml}
+                    
+                    // Root folder level ke liye swipe delete add kiya hai
+                    if (level === 0) {
+                        return `
+                        <div class="swipe-container root-folder-swipe mb-2" data-id="${file.gdrive_id}" data-name="${file.name.replace(/'/g, "\\'")}">
+                            <div class="swipe-background" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
+                                <i class="bi bi-trash3-fill"></i>
                             </div>
-                        </div>
-                    </div>`;
+                            <div class="swipe-content card m-0" id="file-${file.gdrive_id}">
+                                <div class="card-body p-0 position-relative">
+                                    <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')">
+                                        <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2"></i>
+                                        <div class="fw-bold flex-grow-1" style="font-size: 0.75rem;">
+                                            ${file.name} 
+                                            <span class="badge bg-secondary ms-2" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
+                                        </div>
+                                        <i class="bi bi-chevron-down ms-auto text-muted small"></i>
+                                    </button>
+                                    <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                        ${childrenHtml}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>`;
+                    } else {
+                        // Nested folders normally show honge bina swipe effect ke
+                        return `
+                        <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
+                            <div class="card-body p-0 position-relative">
+                                <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')">
+                                    <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2"></i>
+                                    <div class="fw-bold flex-grow-1" style="font-size: 0.75rem;">
+                                        ${file.name} 
+                                        <span class="badge bg-secondary ms-2" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
+                                    </div>
+                                    <i class="bi bi-chevron-down ms-auto text-muted small"></i>
+                                </button>
+                                <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                    ${childrenHtml}
+                                </div>
+                            </div>
+                        </div>`;
+                    }
                 } else {
                     const iconClass = getFileIcon(file.name);
                     const showPlay = isVideo(file.name);
@@ -979,25 +1025,24 @@ function loadSavedFiles(page = currentLibraryPage) {
                 }
             };
             
-            // Render files
             let html = data.files.map(f => generateHtml(f)).join('');
             
-            // Append Pagination Controls
             if (data.total_pages > 1) {
                 let paginationHtml = `
                 <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
                     <button class="btn btn-sm btn-outline-primary" ${data.page <= 1 ? 'disabled' : ''} onclick="loadSavedFiles(${data.page - 1})">
-                        <i class="bi bi-chevron-left"></i> Prev
+                        <i class="bi bi-chevron-left"></i>
                     </button>
                     <span class="text-muted small fw-bold">Page ${data.page} of ${data.total_pages}</span>
                     <button class="btn btn-sm btn-outline-primary" ${data.page >= data.total_pages ? 'disabled' : ''} onclick="loadSavedFiles(${data.page + 1})">
-                        Next <i class="bi bi-chevron-right"></i>
+                        <i class="bi bi-chevron-right"></i>
                     </button>
                 </div>`;
                 html += paginationHtml;
             }
             
             c.innerHTML = html;
+            attachSwipeListeners();
         }
         setTimeout(() => { if(refreshIcon) refreshIcon.classList.remove('rotate-anim'); }, 500);
     })
@@ -1005,8 +1050,6 @@ function loadSavedFiles(page = currentLibraryPage) {
         setTimeout(() => { if(refreshIcon) refreshIcon.classList.remove('rotate-anim'); }, 500);
     });
 }
-
-
 
 
 function extractAudio(fileId, filename) {
@@ -1133,14 +1176,27 @@ async function loadExternalAudioTracks(driveId) {
             });
         }
 
+        let trackToSelect = availableAudioTracks[0];
+        let elementToSelect = null;
+
+        if (window.preferredAudioLabel) {
+            const foundTrack = availableAudioTracks.find(t => t.label === window.preferredAudioLabel);
+            if (foundTrack) {
+                trackToSelect = foundTrack;
+            }
+        }
+
         menu.innerHTML = '';
         
-        availableAudioTracks.forEach((trackObj, index) => {
+        availableAudioTracks.forEach((trackObj) => {
             const div = document.createElement('div');
             div.className = 'menu-opt';
             div.innerText = trackObj.label;
             
-            if (index === 0) div.classList.add('selected');
+            if (trackObj.label === trackToSelect.label) {
+                div.classList.add('selected');
+                elementToSelect = div;
+            }
             
             div.onclick = () => {
                 selectAudioTrack(trackObj, div);
@@ -1153,7 +1209,7 @@ async function loadExternalAudioTracks(driveId) {
             audioBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); cycleAudio(); };
         }
         
-        selectAudioTrack(availableAudioTracks[0], null);
+        selectAudioTrack(trackToSelect, elementToSelect);
 
     } catch (err) {
         console.error("Audio Load Error:", err);
@@ -1178,35 +1234,30 @@ async function loadExternalAudioTracks(driveId) {
 }
 
 async function selectAudioTrack(trackObj, element) {  
-    // Update UI styling for selected track in the dropdown menu
+    window.preferredAudioLabel = trackObj.label;
+
     if (element) {  
         document.querySelectorAll('#audioMenu .menu-opt').forEach(opt => opt.classList.remove('selected'));  
         element.classList.add('selected');  
     }  
 
-    // Update the button text to show current audio track label
     const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;  
     if (audioBtn) {
         audioBtn.innerHTML = `<span class="btn-text">${trackObj.label}</span>`;  
     }
 
-    // Lock the player and show buffering icon (Spinner)
     setPlayerSyncing(true);  
     
-    // Force stop both video and external audio
     video.pause();
     externalAudio.pause();
     
-    // Remove previous event listeners to avoid memory leaks or duplicate triggers
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
 
-    // If the selected track is the default video track (no driveId)
     if (!trackObj.driveId) {  
         video.muted = false; 
         setPlayerSyncing(false);
         
-        // Resume video directly
         video.play().then(() => {
             if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>'; 
         }).catch(e => {
@@ -1217,26 +1268,21 @@ async function selectAudioTrack(trackObj, element) {
     }  
 
     try {  
-        // Setup the external audio source
         let audioSrc = `/stream_drive/${trackObj.driveId}`;  
         externalAudio.src = audioSrc;  
-        video.muted = true; // Mute video's internal audio
+        video.muted = true; 
         externalAudio.load();  
 
-        // Wait until the audio track has loaded enough to play through
         externalAudio.oncanplaythrough = () => {
-            externalAudio.oncanplaythrough = null; // Clear listener
+            externalAudio.oncanplaythrough = null; 
             
-            // Synchronize timestamps and speed exactly
             externalAudio.currentTime = video.currentTime;
             externalAudio.playbackRate = video.playbackRate;
 
-            // Add an 800ms buffer delay to guarantee stability before playing
             setTimeout(() => {
                 setPlayerSyncing(false); 
                 showToast("Audio Synced Successfully", "success");
                 
-                // Start both streams simultaneously
                 externalAudio.play();
                 video.play().then(() => {  
                     if (centerPlayBtn) {
@@ -1249,7 +1295,6 @@ async function selectAudioTrack(trackObj, element) {
             }, 800); 
         };
 
-        // Fallback if external audio fails to load
         externalAudio.onerror = () => {  
             showToast("Audio track failed to load. Reverting to default.", "danger");  
             video.muted = false;  
@@ -1269,14 +1314,17 @@ async function selectAudioTrack(trackObj, element) {
     }  
 }
 
-
-
-
 function cycleAudio() {
     if (availableAudioTracks.length <= 1) {
         showToast("No other audio tracks", "info");
         return;
     }
+    
+    const currentTrackIdx = availableAudioTracks.findIndex(t => t.label === window.preferredAudioLabel);
+    if (currentTrackIdx !== -1) {
+        currentAudioIdx = currentTrackIdx;
+    }
+
     currentAudioIdx = (currentAudioIdx + 1) % availableAudioTracks.length;
     const track = availableAudioTracks[currentAudioIdx];
 
@@ -1367,20 +1415,24 @@ video.addEventListener('pause', () => {
 });
 
 video.addEventListener('ended', () => {
-    console.log("Video finished. Auto-closing player...");
-    
-    // --- RESUME PLAYBACK LOGIC: Clear timestamp on end ---
     const driveId = video.getAttribute('data-drive-id');
     const filename = videoTitle.innerText;
     const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
     localStorage.removeItem(storageKey);
-    // ----------------------------------------------------
+
+    if (window.currentPlaylist && window.currentPlaylist.length > 0) {
+        const currentIndex = window.currentPlaylist.findIndex(v => v.gdrive_id === driveId);
+        if (currentIndex !== -1 && currentIndex + 1 < window.currentPlaylist.length) {
+            const nextVid = window.currentPlaylist[currentIndex + 1];
+            showToast(`Playing next episode: ${nextVid.name}`, "info");
+            openPlayer(nextVid.name, nextVid.gdrive_id);
+            return;
+        }
+    }
 
     closePlayer();
     showToast("Playback completed", "info");
 });
-
-
 
 video.addEventListener('ratechange', () => {
     externalAudio.playbackRate = video.playbackRate;
@@ -1451,84 +1503,133 @@ if (controls) {
 }
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null) {
-    // Set basic video and player modal states
+    setupPlayerControls();
+
+    if (window.currentLibraryFiles) {
+        window.currentPlaylist = buildPlaylistForVideo(window.currentLibraryFiles);
+    }
+
     video.setAttribute('data-drive-id', driveId || '');
+
     const modalEl = document.getElementById('playerModal');
     playerModalInstance = new bootstrap.Modal(modalEl);
     playerModalInstance.show();
-    
-    // Show syncing indicator and hide UI controls initially
+
     setPlayerSyncing(true);
     hideControls(true);
     videoTitle.innerText = filename;
-    
-    // Determine the stream URL based on drive mode or local mode
-    const streamUrl = driveId ? `/stream_drive/${driveId}` : `/stream/${encodeURIComponent(filename)}`;
-    
-    // Reset external audio completely so it doesn't overlap with previous plays
+
+    // FIX 3: Force fresh stream every time
+    const streamUrl = driveId
+        ? `/stream_drive/${driveId}?t=${Date.now()}`
+        : `/stream/${encodeURIComponent(filename)}?t=${Date.now()}`;
+
+    // Reset external audio completely
+    externalAudio.oncanplaythrough = null;
+    externalAudio.onerror = null;
     externalAudio.pause();
-    externalAudio.src = "";
-    
-    // Reset video properties for a fresh start
+    externalAudio.currentTime = 0;
+    externalAudio.removeAttribute('src');
+    externalAudio.load();
+
+    // FIX 1 + FIX 2: Hard reset video before loading new source
+    video.pause();
+    video.currentTime = 0;
+    video.removeAttribute('src');
+    video.load();
+
     video.muted = false;
     video.preload = "auto";
     video.setAttribute('playsinline', '');
+
     progressFill.style.width = '0%';
     document.getElementById('currTime').innerText = "00:00";
     document.getElementById('durTime').innerText = "00:00";
+
     video.playbackRate = 1.0;
     video.volume = 1.0;
+
     volSlider.value = 1.0;
+
     zoomIdx = 0;
     subOffset = 0;
+
     video.style.objectFit = 'contain';
     video.style.transform = '';
-    
-    // Reset overlays and rotations
+
     toggleOverlay(false);
     setRotationState(false);
+
     currentSpeedIdx = 0;
-    
+
     if (speedBtn) {
         speedBtn.innerHTML = '<span class="btn-text">1X</span>';
     }
-    
-    // Detect video resolution from filename for UI display
+
     let detectedRes = "SD";
-    const resMatch = filename.match(/(2160p|4k|1440p|1080p|720p|480p|360p)/i);
+
+    const resMatch = filename.match(
+        /(2160p|4k|1440p|1080p|720p|480p|360p)/i
+    );
+
     if (resMatch) {
-        detectedRes = resMatch[0].toUpperCase() === '2160P' ? '4K' : resMatch[0].toUpperCase();
+        detectedRes =
+            resMatch[0].toUpperCase() === '2160P'
+                ? '4K'
+                : resMatch[0].toUpperCase();
     }
+
     if (qualityBtn) {
-        qualityBtn.innerHTML = `<span class="btn-text">${detectedRes}</span>`;
+        qualityBtn.innerHTML =
+            `<span class="btn-text">${detectedRes}</span>`;
     }
-    
-    // Load the video source and FORCE PAUSE immediately
-    // Yeh fix ensure karta hai ki jab tak audio ready na ho video na chale
+
+    // Load fresh source
     video.src = streamUrl;
     video.load();
-    video.pause(); 
-    
-    // --- RESUME PLAYBACK LOGIC (START) ---
-    // Agar Google Drive ID ya filename maujood hai toh check karein ki kya koi saved time hai
-    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
+    video.pause();
+
+    const storageKey = driveId
+        ? `resume_${driveId}`
+        : `resume_${filename}`;
+
     const savedTime = localStorage.getItem(storageKey);
-    
+
     if (savedTime) {
-        video.currentTime = parseFloat(savedTime);
+        const resumeTime = parseFloat(savedTime);
+
+        const onMetaLoad = () => {
+            if (
+                resumeTime > 0 &&
+                resumeTime < video.duration
+            ) {
+                video.currentTime = resumeTime;
+            }
+
+            video.removeEventListener(
+                'loadedmetadata',
+                onMetaLoad
+            );
+        };
+
+        video.addEventListener(
+            'loadedmetadata',
+            onMetaLoad
+        );
     }
-    // --- RESUME PLAYBACK LOGIC (END) ---
-    
+
     if (driveId) {
-        // Load external audio tracks and subtitles if it's a Drive file
-        // setPlayerSyncing is true here, so user sees buffering until audio is processed
         loadExternalAudioTracks(driveId);
         loadExistingSubs(driveId);
     } else {
-        // Reset audio button for direct files
-        const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;
+        const audioBtn =
+            document.getElementById('audioMenu')
+                ?.previousElementSibling;
+
         if (audioBtn) {
-            audioBtn.innerHTML = '<span class="btn-text">D</span>';
+            audioBtn.innerHTML =
+                '<span class="btn-text">D</span>';
+
             audioBtn.onclick = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1536,46 +1637,110 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
             };
         }
     }
-    
+
     video.onloadeddata = () => {
-        // Keep syncing active until user interacts or audio forces it false
         setPlayerSyncing(true);
         hideControls(true);
     };
-    
+
     video.onerror = () => {
         setPlayerSyncing(false);
+        console.error("Video load failed");
     };
-    
-    if(audioId) {
-        // If specific audio track requested, load it after a delay
+
+    if (audioId) {
         setTimeout(() => {
-            selectAudioTrack({driveId: audioId, label: audioLang}, null);
-        }, 1500); 
+            selectAudioTrack(
+                {
+                    driveId: audioId,
+                    label: audioLang
+                },
+                null
+            );
+        }, 1500);
     }
 }
 
+
 function closePlayer() {
+    // 1. Video playback ko rokna (Pause)
     video.pause();
-    
-    // --- RESUME PLAYBACK LOGIC: Clear timestamp on explicit close ---
-    const driveId = video.getAttribute('data-drive-id');
-    const filename = videoTitle.innerText;
-    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
-    localStorage.removeItem(storageKey);
-    // ----------------------------------------------------
-    
-    video.src = "";
-    video.removeAttribute('data-drive-id'); 
-    externalAudio.onerror = null; 
+
+    // 2. Playback position ko shuru (0) par reset karna
+    try {
+        video.currentTime = 0;
+    } catch (e) {
+        console.warn("Failed to reset video currentTime:", e);
+    }
+
+    // 3. Video source attribute ko poori tarah clear karna taaki network stream ruk jaye
+    video.removeAttribute('src');
+    video.load();
+
+    // 4. Video element se active Google Drive file ID attribute ko remove karna
+    video.removeAttribute('data-drive-id');
+
+    // 5. External audio track ke event listeners aur playback ko clean karna
+    externalAudio.oncanplaythrough = null;
+    externalAudio.onerror = null;
     externalAudio.pause();
-    externalAudio.src = "";
-    
-    if (playerModalInstance) playerModalInstance.hide();
+
+    // 6. External audio ki position ko zero karna
+    try {
+        externalAudio.currentTime = 0;
+    } catch (e) {
+        console.warn("Failed to reset externalAudio currentTime:", e);
+    }
+
+    // 7. External audio ke source ko remove karna taaki cache memory clear ho sake
+    externalAudio.removeAttribute('src');
+    externalAudio.load();
+
+    // 8. Background sync loop interval ko clear karna agar chal raha ho
+    if (syncInterval) {
+        clearInterval(syncInterval);
+        syncInterval = null;
+    }
+
+    // 9. Audio track index aur list states ko initial state par lane ke liye reset karna
+    availableAudioTracks = [];
+    currentAudioIdx = 0;
+
+    // 10. UI buffering loader aur transparency states ko theek karna
+    setPlayerSyncing(false);
+
+    // 11. Custom progress bar aur timer displays ko zero par clear karna
+    progressFill.style.width = '0%';
+    document.getElementById('currTime').innerText = '00:00';
+    document.getElementById('durTime').innerText = '00:00';
+
+    // 12. Video load aur error handlers ko unlink (null) karna
+    video.onloadeddata = null;
+    video.onerror = null;
+
+    // 13. Bootstrap Modal window instance ko officially hide/close karna
+    if (playerModalInstance) {
+        playerModalInstance.hide();
+    }
+
+    // =================================================================
+    // 14. FORCED RESET FOR BLACK SCREEN / BACKDROP FREEZE ISSUE
+    // =================================================================
+    // Bootstrap Modal fade-out transition duration (~300ms) ke baad chalega.
+    // Yeh script transparent backdrop aur blur filter ke kaaran phase animation 
+    // mein freeze huye un-cleared DOM layers ko forcibly clear karegi.
+    setTimeout(() => {
+        // Sabhi bache huye active dark backdrop background elements ko remove karna
+        document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+        
+        // HTML body se modal block class aur scrolling layout limitations ko hatana
+        document.body.classList.remove('modal-open');
+        document.body.style.overflow = '';
+        document.body.style.paddingRight = '';
+    }, 300); 
 }
 
-
-const speedValues = [1.0, 2.0, 4.0];
+const speedValues = [1.0, 2.0, 4.0, 8.0];
 let currentSpeedIdx = 0;
 
 function cycleSpeed() {
@@ -1585,6 +1750,155 @@ function cycleSpeed() {
     if (externalAudio.src) externalAudio.playbackRate = newRate;
     if (speedBtn) speedBtn.innerHTML = `<span class="btn-text">${newRate}X</span>`;
 }
+
+function buildPlaylistForVideo(files) {
+    let playlist = [];
+    if (!files) return playlist;
+    for (let f of files) {
+        if (f.is_folder) {
+            // Recursively pull all videos from folders
+            playlist = playlist.concat(buildPlaylistForVideo(f.children));
+        } else if (isVideo(f.name)) {
+            playlist.push(f);
+        }
+    }
+    return playlist;
+}
+
+function playNextVideo() {
+    // =================================================================
+    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
+    // =================================================================
+    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
+    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
+    if (controls.classList.contains('ui-hidden')) {
+        return;
+    }
+
+    // Check karein ki playlist exist karti hai aur usme kam se kam ek video file hai ya nahi
+    if (!window.currentPlaylist || window.currentPlaylist.length === 0) {
+        return;
+    }
+
+    // Current chalne wali video ki Google Drive ID nikalna
+    const currentDriveId = video.getAttribute('data-drive-id');
+
+    // Playlist array mein se current video ka index number dhoondna (Find Index)
+    const currentIndex = window.currentPlaylist.findIndex(v => v.gdrive_id === currentDriveId);
+    
+    // Agar current video index playlist mein sahi mila (-1 nahi hai) 
+    // aur playlist mein aage abhi aur videos baaki hain (currentIndex + 1 < length)
+    if (currentIndex !== -1 && currentIndex + 1 < window.currentPlaylist.length) {
+        // Agli video ka metadata array se fetch karna
+        const nextVid = window.currentPlaylist[currentIndex + 1];
+        
+        // Naye video ko player mein stream karne ke liye openPlayer function ko call karna
+        openPlayer(nextVid.name, nextVid.gdrive_id);
+    } else {
+        // Agar aage koi video nahi hai toh screen par toast notification show karna
+        showToast("You've reached the end of the loaded videos", "info");
+    }
+}
+
+function playPrevVideo() {
+    // =================================================================
+    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
+    // =================================================================
+    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
+    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
+    if (controls.classList.contains('ui-hidden')) {
+        return;
+    }
+
+    // Check karein ki playlist exist karti hai aur usme kam se kam ek video file hai ya nahi
+    if (!window.currentPlaylist || window.currentPlaylist.length === 0) {
+        return;
+    }
+
+    // Current chalne wali video ki Google Drive ID nikalna
+    const currentDriveId = video.getAttribute('data-drive-id');
+
+    // Playlist array mein se current video ka index number dhoondna (Find Index)
+    const currentIndex = window.currentPlaylist.findIndex(v => v.gdrive_id === currentDriveId);
+    
+    // Agar current video ka index zero se bada hai, iska matlab peeche playlist mein videos maujood hain
+    if (currentIndex > 0) {
+        // Picchli (Previous) video ka metadata array se fetch karna
+        const prevVid = window.currentPlaylist[currentIndex - 1];
+        
+        // Picchli video ko player mein stream karne ke liye openPlayer function ko call karna
+        openPlayer(prevVid.name, prevVid.gdrive_id);
+    } else {
+        // Agar picche koi video nahi hai (pehli hi video chal rahi hai) toh toast notification show karna
+        showToast("This is the first video", "info");
+    }
+}
+
+function setupPlayerControls() {
+    if (centerPlayBtn && !document.getElementById('centerControlsWrapper')) {
+        const controlsContainer = centerPlayBtn.parentNode;
+        
+        const centerWrapper = document.createElement('div');
+        centerWrapper.id = 'centerControlsWrapper';
+        centerWrapper.className = 'position-absolute top-50 start-50 translate-middle d-flex align-items-center justify-content-center gap-4 gap-md-5';
+        centerWrapper.style.zIndex = '1050';
+        centerWrapper.style.width = '100%';
+        centerWrapper.style.pointerEvents = 'none'; 
+        
+        controlsContainer.insertBefore(centerWrapper, centerPlayBtn);
+        centerWrapper.appendChild(centerPlayBtn);
+        
+        centerPlayBtn.classList.remove('position-absolute', 'top-50', 'start-50', 'translate-middle');
+        centerPlayBtn.style.position = 'static';
+        centerPlayBtn.style.transform = 'none';
+        centerPlayBtn.style.pointerEvents = 'auto'; 
+        
+        const prevBtn = document.createElement('button');
+        prevBtn.id = 'prevVideoBtn';
+        prevBtn.className = 'btn text-white border-0 bg-transparent custom-ctrl-btn';
+        prevBtn.style.pointerEvents = 'auto';
+        prevBtn.innerHTML = '<i class="bi bi-skip-backward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
+        prevBtn.onclick = (e) => { e.stopPropagation(); playPrevVideo(); };
+        centerWrapper.insertBefore(prevBtn, centerPlayBtn);
+        
+        const nextBtn = document.createElement('button');
+        nextBtn.id = 'nextVideoBtn';
+        nextBtn.className = 'btn text-white border-0 bg-transparent custom-ctrl-btn';
+        nextBtn.style.pointerEvents = 'auto';
+        nextBtn.innerHTML = '<i class="bi bi-skip-forward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
+        nextBtn.onclick = (e) => { e.stopPropagation(); playNextVideo(); };
+        centerWrapper.appendChild(nextBtn);
+
+        if (!document.getElementById('customCtrlStyles')) {
+            const style = document.createElement('style');
+            style.id = 'customCtrlStyles';
+            style.innerHTML = `
+                .custom-ctrl-btn { transition: transform 0.2s ease, opacity 0.2s ease; opacity: 0.85; }
+                .custom-ctrl-btn:hover { transform: scale(1.15); opacity: 1; }
+                #centerControlsWrapper.ui-hidden { opacity: 0; pointer-events: none; transition: opacity 0.3s ease; }
+            `;
+            document.head.appendChild(style);
+        }
+
+        const observer = new MutationObserver((mutations) => {
+            mutations.forEach((mutation) => {
+                if (mutation.attributeName === 'class') {
+                    if (centerPlayBtn.classList.contains('ui-hidden')) {
+                        centerWrapper.classList.add('ui-hidden');
+                    } else {
+                        centerWrapper.classList.remove('ui-hidden');
+                    }
+                }
+            });
+        });
+        observer.observe(centerPlayBtn, { attributes: true });
+
+        if (centerPlayBtn.classList.contains('ui-hidden')) {
+            centerWrapper.classList.add('ui-hidden');
+        }
+    }
+}
+
 
 function togglePlayPause() {
     if (video.paused) { 
@@ -2274,3 +2588,71 @@ function enableEditMode() {
         customInput.focus();
     }
 }
+// =========================================================
+// 10. SWIPE TO DELETE LOGIC (TOUCH EVENTS)
+// =========================================================
+
+function attachSwipeListeners() {
+    const swipeContainers = document.querySelectorAll('.root-folder-swipe');
+    
+    swipeContainers.forEach(container => {
+        const content = container.querySelector('.swipe-content');
+        
+        let startX = 0;
+        let currentX = 0;
+        let isDragging = false;
+        let isOpen = false; // Yeh check karega ki delete menu khula hai ya nahi
+        const swipeThreshold = -60; // Thoda kam kiya taaki easily open ho jaye
+        const maxSwipe = -80; // Kitna bahar niklega (trash icon dikhane ke liye)
+        
+        content.addEventListener('touchstart', (e) => {
+            startX = e.touches[0].clientX;
+            isDragging = true;
+            content.style.transition = 'none'; 
+            // Yahan se 'is-swiping' hata diya taaki click par blink na ho
+        }, { passive: true });
+        
+        content.addEventListener('touchmove', (e) => {
+            if (!isDragging) return;
+            currentX = e.touches[0].clientX - startX;
+            
+            // Sirf tab red background show karo jab user sach mein horizontally move kare
+            if (Math.abs(currentX) > 10) {
+                container.classList.add('is-swiping'); 
+            }
+            
+            // Agar pehle se open hai, toh math thoda adjust karna padega
+            let newX = isOpen ? maxSwipe + currentX : currentX;
+            
+            if (newX < 0) {
+                content.style.transform = `translateX(${Math.max(newX, maxSwipe)}px)`;
+            }
+        }, { passive: true });
+        
+        content.addEventListener('touchend', () => {
+            isDragging = false;
+            content.style.transition = 'transform 0.3s ease';
+            
+            let finalX = isOpen ? maxSwipe + currentX : currentX;
+            
+            if (finalX < swipeThreshold) {
+                // Swipe kaafi hua, delete menu open kardo aur open hi rakho
+                content.style.transform = `translateX(${maxSwipe}px)`; 
+                isOpen = true;
+                container.classList.add('is-swiping'); // Background visible rakho
+            } else {
+                // Swipe chota tha (ya right swipe tha), wapas band kardo
+                content.style.transform = 'translateX(0)';
+                isOpen = false;
+                // Animation poora hone ke baad background color hata do
+                setTimeout(() => {
+                    if (!isOpen) container.classList.remove('is-swiping');
+                }, 300);
+            }
+            currentX = 0;
+        });
+    });
+}
+
+
+

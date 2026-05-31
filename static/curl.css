@@ -1277,3 +1277,82 @@ body {
     padding: 0.1rem 0.4rem;
     font-size: 0.75rem;
 }
+/* =========================================
+   SWIPE-TO-DELETE STYLES (ROOT FOLDERS)
+   ========================================= */
+
+.swipe-container {
+    position: relative;
+    overflow: hidden;
+    border-radius: 0.75rem; 
+    margin-bottom: 0.6rem; 
+    background: transparent; 
+    border: none; 
+}
+
+.swipe-background {
+    position: absolute;
+    top: 0; 
+    right: 0; 
+    bottom: 0; 
+    left: 0;
+    background-color: var(--bs-danger);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 1.5rem;
+    color: white;
+    font-size: 1.25rem;
+    z-index: 1;
+    opacity: 0; 
+    transition: opacity 0.2s ease;
+    cursor: pointer; /* Clickable banaya gaya hai */
+}
+
+.swipe-container.is-swiping .swipe-background {
+    opacity: 1; 
+}
+
+.swipe-content {
+    position: relative;
+    z-index: 2;
+    background: var(--bs-body-bg);
+    transition: transform 0.2s ease-out;
+    width: 100%;
+    margin: 0 !important; 
+    border-radius: inherit !important;
+    border: 1px solid rgba(0,0,0,0.08) !important; 
+}
+
+[data-bs-theme="dark"] .swipe-content {
+    background: var(--bs-tertiary-bg);
+    border-color: rgba(255,255,255,0.08) !important;
+}
+/* =========================================
+   DELETE BORDER ANIMATION (PERFECT SNAP & GLOW)
+   ========================================= */
+
+.deleting-item {
+    pointer-events: none !important;
+    /* Animation 0.5s ki speed se chalegi */
+    animation: folderRedGlow 0.5s ease forwards !important;
+}
+
+@keyframes folderRedGlow {
+    0% { 
+        border: 1px solid rgba(0,0,0,0.08); 
+        box-shadow: 0 0 0 transparent;
+    }
+    40% { 
+        border: 1.5px solid var(--bs-danger) !important;
+        box-shadow: 0 0 15px rgba(220, 53, 69, 0.6);
+        opacity: 1;
+        transform: scale(1);
+    }
+    100% { 
+        border: 1.5px solid var(--bs-danger) !important;
+        box-shadow: 0 0 15px rgba(220, 53, 69, 0.6);
+        opacity: 0;
+        transform: scale(0.9);
+    }
+}
