@@ -1862,12 +1862,32 @@ def register_socket_events(socketio):
     
     @socketio.on('connect')
     def handle_connect():
+        pass
+
+    @socketio.on('request_active_downloads')
+    def handle_request_active_downloads():
         if active_downloads:
             for did, c in active_downloads.items():
                 if not c.is_cancelled:
-                    if c.last_status: emit('download_progress', c.last_status)
-                    elif c.is_paused: emit('download_paused', {'download_id': did})
+                    status = c.last_status
+                    if not status:
+                        status = {
+                            "download_id": did,
+                            "filename": getattr(c, 'final_filename', None) or "Paused...",
+                            "phase": "downloading",
+                            "mode": getattr(c, 'mode', 'direct'),
+                            "percentage": 0,
+                            "speed": "Paused",
+                            "eta": "--",
+                            "downloaded": 0,
+                            "total_size": 0
+                        }
                     
+                    emit('download_progress', status)
+                    
+                    if getattr(c, 'is_paused', False):
+                        emit('download_paused', {'download_id': did, 'silent': True})
+
     @socketio.on('start_download')
     def handle_start(data):
         did = str(uuid.uuid4())
@@ -1884,36 +1904,32 @@ def register_socket_events(socketio):
                 'speed': '0 B/s', 'eta': '--', 'downloaded': 0, 'total_size': 0
             })
             threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
-            
+
     @socketio.on('pause_download')
     def handle_pause(data):
-        if data['download_id'] in active_downloads:
-            active_downloads[data['download_id']].is_paused = True
-            active_downloads[data['download_id']].active_run_id = str(uuid.uuid4())
-            emit('download_paused', {'download_id': data['download_id']})
-            
+        did = data.get('download_id')
+        if did in active_downloads:
+            active_downloads[did].is_paused = True
+            emit('download_paused', {'download_id': did, 'silent': False})
+
     @socketio.on('resume_download')
     def handle_resume(data):
-        if data['download_id'] in active_downloads:
-            c = active_downloads[data['download_id']]
-            c.is_paused = False
-            c.active_run_id = str(uuid.uuid4())
-            if c.mode == 'torrent': pass 
-            else: threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
-            
-    @socketio.on('cancel_download')
-    def handle_cancel(data):
-        did = data['download_id']
+        did = data.get('download_id')
         if did in active_downloads:
             c = active_downloads[did]
-            c.is_cancelled = True
-            if hasattr(c, 'process') and c.process: c.process.terminate()
-            if c.is_paused:
-                if c.final_filename:
-                    try: 
-                        p = os.path.join(DOWNLOAD_DIR, c.final_filename)
-                        if os.path.exists(p): 
-                            if os.path.isdir(p): shutil.rmtree(p)
-                            else: os.remove(p)
-                    except: pass
-                active_downloads.pop(did, None)
+            c.is_paused = False
+            c.active_run_id = str(uuid.uuid4())
+            if c.mode == 'torrent':
+                threading.Thread(target=torrent_download_task, args=(did, c.url, socketio), daemon=True).start()
+            else:
+                threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
+
+    @socketio.on('cancel_download')
+    def handle_cancel(data):
+        did = data.get('download_id')
+        if did in active_downloads:
+            active_downloads[did].is_cancelled = True
+
+
+
+

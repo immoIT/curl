@@ -115,7 +115,10 @@ socket.on('connect', () => {
     const ac = document.getElementById('activeCount');
     if(ac) ac.innerText = 0;
     loadSavedFiles();
+    socket.emit('request_active_downloads');
 });
+
+
 
 socket.on('disconnect', () => {
     const status = document.getElementById('connectionStatus');
@@ -140,9 +143,7 @@ if(document.getElementById('downloadForm')) {
         const url = document.getElementById('url').value.trim();
         const custom = document.getElementById('customFilename').value.trim();
         const mode = custom ? 'custom' : 'original';
-        
         if(!url) return showToast('Please enter a URL', 'danger');
-        
         showActiveDownloads();
         socket.emit('start_download', {
             url: url,
@@ -151,12 +152,15 @@ if(document.getElementById('downloadForm')) {
             mode: 'direct'
         });
         showToast('Download started', 'primary');
-        
+        if (typeof directUrlDebounceTimer !== 'undefined') {
+            clearTimeout(directUrlDebounceTimer);
+        }
         document.getElementById('url').value = '';
         document.getElementById('customFilename').value = '';
         document.getElementById('filenamePreviewWrapper').style.display = 'none';
     });
 }
+
 
 if(document.getElementById('torrentForm')) {
     document.getElementById('torrentForm').addEventListener('submit', (e) => {
@@ -357,6 +361,14 @@ function updateDownloadUI(data) {
         }
     } else {
         el.classList.remove('paused', 'error');
+        const rb = el.querySelector('.btn-resume');
+        const pb = el.querySelector('.btn-pause');
+        if (rb && rb.style.display !== 'none') {
+            rb.style.display = 'none';
+            if (pb && !data.download_id.startsWith('yt_') && !data.download_id.startsWith('ext_')) {
+                pb.style.display = 'inline-block';
+            }
+        }
     }
 
     const bar = el.querySelector('.progress-bar');
@@ -467,6 +479,7 @@ function updateDownloadUI(data) {
     }
 }
 
+
 // =========================================================
 // 5. TASK CONTROL & FILE OPERATIONS
 // =========================================================
@@ -529,9 +542,14 @@ function handlePaused(data) {
         el.querySelector('.progress-bar').classList.remove('progress-bar-animated');
         el.querySelector('.btn-pause').style.display = 'none';
         el.querySelector('.btn-resume').style.display = 'inline-block';
-        showToast('Download paused', 'warning');
+        
+        // Refresh reconnect par toast spam rokne ke liye silent check
+        if (!data.silent) {
+            showToast('Download paused', 'warning');
+        }
     }
 }
+
 
 function handleError(data) {
      if(cancelledIds.has(data.download_id)) return;
@@ -577,8 +595,23 @@ function pauseDownload(id) {
 }
 
 function resumeDownload(id) { 
+    const el = document.getElementById(`download-${id}`);
+    if (el) {
+        el.classList.remove('paused');
+        el.querySelector('.btn-resume').style.display = 'none';
+        
+        if (!id.startsWith('yt_') && !id.startsWith('ext_')) {
+            el.querySelector('.btn-pause').style.display = 'inline-block';
+        }
+        
+        const statusText = el.querySelector('.status-text');
+        if (statusText) {
+            statusText.innerHTML = '<span class="text-primary fs-5"><i class="bi bi-arrow-down-circle bi-download-anim"></i></span>';
+        }
+    }
     socket.emit('resume_download', {download_id: id}); 
 }
+
 
 function cancelDownload(id) { 
     const el = document.getElementById(`download-${id}`);
@@ -727,18 +760,17 @@ async function pasteText(id) {
 }
 
 function detectFilename() {
-    const url = document.getElementById('url').value;
+    const inputUrlEl = document.getElementById('url');
+    const url = inputUrlEl.value.trim();
     const wrapper = document.getElementById('filenamePreviewWrapper');
     const preview = document.getElementById('filenamePreview');
     const displayMode = document.getElementById('previewModeDisplay');
     const input = document.getElementById('customFilename');
-
     if(!url) {
         if(wrapper) wrapper.style.display = 'none';
         preview.innerText = '';
         return;
     }
-    
     fetch('/detect_filename', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -746,16 +778,17 @@ function detectFilename() {
     })
     .then(r => r.json())
     .then(data => {
+        if(inputUrlEl.value.trim() === '') return;
         if(data.success) {
             preview.innerText = data.filename;
             wrapper.style.display = 'block';
-            
             displayMode.style.display = 'flex';
             input.style.display = 'none';
             input.value = '';
         }
     });
 }
+
 
 let directUrlDebounceTimer;
 function debounceDirectUrl(immediate = false) {
@@ -2606,6 +2639,16 @@ function attachSwipeListeners() {
         const maxSwipe = -80; // Kitna bahar niklega (trash icon dikhane ke liye)
         
         content.addEventListener('touchstart', (e) => {
+            // NEW LOGIC: Check if the folder is open before allowing the swipe
+            const folderId = container.getAttribute('data-id');
+            const childrenDiv = document.getElementById(`children-${folderId}`);
+            
+            // Agar folder open hai (children- div display ho raha hai), disable swipe
+            if (childrenDiv && !childrenDiv.classList.contains('d-none')) {
+                isDragging = false;
+                return;
+            }
+
             startX = e.touches[0].clientX;
             isDragging = true;
             content.style.transition = 'none'; 
@@ -2630,6 +2673,7 @@ function attachSwipeListeners() {
         }, { passive: true });
         
         content.addEventListener('touchend', () => {
+            if (!isDragging) return; // Prevent touchend execution if swipe was disabled
             isDragging = false;
             content.style.transition = 'transform 0.3s ease';
             
@@ -2653,6 +2697,7 @@ function attachSwipeListeners() {
         });
     });
 }
+
 
 
 
