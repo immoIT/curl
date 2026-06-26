@@ -945,10 +945,17 @@ function loadSavedFiles(page = currentLibraryPage) {
     const refreshIcon = document.getElementById('refreshIcon');
     if (refreshIcon) refreshIcon.classList.add('rotate-anim');
     
-    fetch(`/list_files?page=${page}`)
+        fetch(`/list_files?page=${page}`)
     .then(r => r.json())
     .then(data => {
+        // --- ADDED SORTING LOGIC ---
+        if (currentSortOrder === 'uploaded') {
+            data.files = [...data.files].reverse();
+        }
+        // ---------------------------
+        
         window.currentLibraryFiles = data.files; 
+
 
         const c = document.getElementById('savedFilesList');
         if (!c) return;
@@ -964,11 +971,11 @@ function loadSavedFiles(page = currentLibraryPage) {
                 }
             });
             
-            const generateHtml = (file, level = 0) => {
+                        const generateHtml = (file, level = 0) => {
                 if (file.is_folder) {
                     const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
                     
-                    // Root folder level ke liye swipe delete add kiya hai
+                    // Root folder level
                     if (level === 0) {
                         return `
                         <div class="swipe-container root-folder-swipe mb-2" data-id="${file.gdrive_id}" data-name="${file.name.replace(/'/g, "\\'")}">
@@ -977,13 +984,15 @@ function loadSavedFiles(page = currentLibraryPage) {
                             </div>
                             <div class="swipe-content card m-0" id="file-${file.gdrive_id}">
                                 <div class="card-body p-0 position-relative">
-                                    <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')">
-                                        <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2"></i>
-                                        <div class="fw-bold flex-grow-1" style="font-size: 0.75rem;">
-                                            ${file.name} 
-                                            <span class="badge bg-secondary ms-2" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
+                                    <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                        <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
+                                        
+                                        <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
+                                            <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
+                                            <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
                                         </div>
-                                        <i class="bi bi-chevron-down ms-auto text-muted small"></i>
+                                        
+                                        <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
                                     </button>
                                     <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
                                         ${childrenHtml}
@@ -992,17 +1001,19 @@ function loadSavedFiles(page = currentLibraryPage) {
                             </div>
                         </div>`;
                     } else {
-                        // Nested folders normally show honge bina swipe effect ke
+                        // Nested folders
                         return `
                         <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
                             <div class="card-body p-0 position-relative">
-                                <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')">
-                                    <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2"></i>
-                                    <div class="fw-bold flex-grow-1" style="font-size: 0.75rem;">
-                                        ${file.name} 
-                                        <span class="badge bg-secondary ms-2" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
+                                <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                    <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
+                                    
+                                    <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
+                                        <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
+                                        <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
                                     </div>
-                                    <i class="bi bi-chevron-down ms-auto text-muted small"></i>
+                                    
+                                    <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
                                 </button>
                                 <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
                                     ${childrenHtml}
@@ -1040,13 +1051,15 @@ function loadSavedFiles(page = currentLibraryPage) {
                     }
                     return `
                     <div class="p-1 d-flex align-items-center border-bottom border-light" id="file-${file.gdrive_id}" style="margin-left: ${level * 10}px;">
-                        <span class="me-2" style="font-size: 1.1rem;"><i class="bi ${iconClass}"></i></span>
-                        <div class="w-100 overflow-hidden">
-                            <div class="fw-bold text-break lh-1" style="font-size: 0.75rem;">${file.name}</div>
+                        <span class="me-2 flex-shrink-0" style="font-size: 1.1rem;"><i class="bi ${iconClass}"></i></span>
+                        <div class="w-100 overflow-hidden" style="min-width: 0;">
+                            
+                            <div class="fw-bold text-truncate lh-1" style="font-size: 0.75rem;" title="${file.name}">${file.name}</div>
+                            
                             ${langTags}
                             <div class="d-flex align-items-center justify-content-between mt-1">
-                                <span class="text-muted" style="font-size: 0.65rem;">${formatBytes(file.size)}</span>
-                                <div class="d-flex gap-1 flex-wrap">
+                                <span class="text-muted flex-shrink-0" style="font-size: 0.65rem;">${formatBytes(file.size)}</span>
+                                <div class="d-flex gap-1 flex-wrap justify-content-end flex-grow-1 ms-2">
                                     ${extractBtn}
                                     ${downloadBtn}
                                     ${playBtn}
@@ -1057,6 +1070,7 @@ function loadSavedFiles(page = currentLibraryPage) {
                     </div>`;
                 }
             };
+
             
             let html = data.files.map(f => generateHtml(f)).join('');
             
@@ -1537,6 +1551,7 @@ if (controls) {
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null) {
     setupPlayerControls();
+    syncLastPlayedTracking(filename, driveId);
 
     if (window.currentLibraryFiles) {
         window.currentPlaylist = buildPlaylistForVideo(window.currentLibraryFiles);
@@ -2697,6 +2712,54 @@ function attachSwipeListeners() {
         });
     });
 }
+
+let currentSortOrder = 'default';
+
+function toggleLibrarySort() {
+    const btn = document.getElementById('sortToggleBtn');
+    if (!btn) return;
+    
+    if (currentSortOrder === 'default') {
+        currentSortOrder = 'uploaded';
+        btn.innerHTML = '<i class="bi bi-arrow-up fs-6"></i>';
+    } else {
+        currentSortOrder = 'default';
+        btn.innerHTML = 'Sort <i class="bi bi-arrow-down fs-6"></i>';
+    }
+    loadSavedFiles(currentLibraryPage);
+}
+
+
+function syncLastPlayedTracking(filename, driveId) {
+    if (!filename) return;
+    localStorage.setItem('bolt_last_played_title', filename);
+    if (driveId) localStorage.setItem('bolt_last_played_id', driveId);
+    else localStorage.removeItem('bolt_last_played_id');
+    renderLastPlayedSidebar();
+}
+
+function renderLastPlayedSidebar() {
+    const section = document.getElementById('lastPlayedSidebarSection');
+    const titleEl = document.getElementById('lastPlayedVideoTitle');
+    const wrapper = document.getElementById('lastPlayedActionWrapper');
+    
+    const savedTitle = localStorage.getItem('bolt_last_played_title');
+    const savedId = localStorage.getItem('bolt_last_played_id');
+    
+    if (!savedTitle || !section || !titleEl || !wrapper) return;
+    
+    titleEl.innerText = savedTitle;
+    section.classList.remove('d-none');
+    
+    wrapper.onclick = (e) => {
+        e.preventDefault();
+        openPlayer(savedTitle, savedId);
+    };
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    renderLastPlayedSidebar();
+});
 
 
 

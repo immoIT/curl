@@ -113,16 +113,28 @@
                         </li>
                     </ul>
 
-                    <h6 class="sidebar-heading d-flex justify-content-between align-items-center px-3 mt-4 mb-1 text-body-secondary text-uppercase">
-                        <span>Shortcuts</span>
-                    </h6>
-                    <ul class="nav flex-column mb-auto">
-                        <li class="nav-item">
-                            <a class="nav-link" href="#" onclick="document.getElementById('savedFilesList') ? document.getElementById('savedFilesList').scrollIntoView({behavior: 'smooth'}) : window.location.href='{{ url_for('curl.index') }}#savedFilesList'">
-                                <i class="bi bi-folder-check"></i> Library
-                            </a>
-                        </li>
-                    </ul>
+       
+<h6 class="sidebar-heading d-flex justify-content-between align-items-center px-3 mt-4 mb-1 text-body-secondary text-uppercase">
+    <span>Shortcuts</span>
+</h6>
+<ul class="nav flex-column mb-auto">
+    <li class="nav-item">
+        <a class="nav-link" href="#" onclick="document.getElementById('savedFilesList') ? document.getElementById('savedFilesList').scrollIntoView({behavior: 'smooth'}) : window.location.href='{{ url_for('curl.index') }}#savedFilesList'">
+            <i class="bi bi-folder-check"></i> Library
+        </a>
+    </li>
+    <li class="nav-item px-3 mt-2 d-none" id="lastPlayedSidebarSection" style="width: 100%;">
+        <div class="p-2 rounded bg-body-secondary border d-flex align-items-center gap-2 shadow-sm animate-slide-in w-100" style="cursor: pointer; position: relative; min-width: 0; table-layout: fixed;" id="lastPlayedActionWrapper">
+            <div class="text-primary fs-5 flex-shrink-0"><i class="bi bi-play-circle-fill"></i></div>
+            <div class="overflow-hidden flex-grow-1" style="min-width: 0; max-width: calc(100% - 30px);">
+                <div class="text-muted text-uppercase fw-bold" style="font-size: 0.55rem; letter-spacing: 0.5px;">Last Played</div>
+                <div class="text-truncate fw-medium text-body d-block" style="font-size: 0.75rem; line-height: 1.2; width: 100%; max-width: 100%;" id="lastPlayedVideoTitle">—</div>
+            </div>
+        </div>
+    </li>
+</ul>
+
+
                 </div>
             </div>
 
