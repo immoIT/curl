@@ -1361,6 +1361,7 @@ async function selectAudioTrack(trackObj, element) {
     }  
 }
 
+
 function cycleAudio() {
     if (availableAudioTracks.length <= 1) {
         showToast("No other audio tracks", "info");
@@ -1551,7 +1552,17 @@ if (controls) {
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null) {
     setupPlayerControls();
-    syncLastPlayedTracking(filename, driveId);
+    
+    // Last Played tracking
+    syncLastPlayedTracking(filename, driveId, audioId, audioLang);
+
+    // --- NAYA FIX: Player ko shuru me hi preferred language bata do ---
+    if (audioLang) {
+        window.preferredAudioLabel = audioLang;
+    } else {
+        window.preferredAudioLabel = null; // Agar normal video hai toh reset karo
+    }
+    // ------------------------------------------------------------------
 
     if (window.currentLibraryFiles) {
         window.currentPlaylist = buildPlaylistForVideo(window.currentLibraryFiles);
@@ -1567,12 +1578,10 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     hideControls(true);
     videoTitle.innerText = filename;
 
-    // FIX 3: Force fresh stream every time
     const streamUrl = driveId
         ? `/stream_drive/${driveId}?t=${Date.now()}`
         : `/stream/${encodeURIComponent(filename)}?t=${Date.now()}`;
 
-    // Reset external audio completely
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
     externalAudio.pause();
@@ -1580,7 +1589,6 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     externalAudio.removeAttribute('src');
     externalAudio.load();
 
-    // FIX 1 + FIX 2: Hard reset video before loading new source
     video.pause();
     video.currentTime = 0;
     video.removeAttribute('src');
@@ -1596,9 +1604,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
 
     video.playbackRate = 1.0;
     video.volume = 1.0;
-
     volSlider.value = 1.0;
-
     zoomIdx = 0;
     subOffset = 0;
 
@@ -1609,75 +1615,41 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     setRotationState(false);
 
     currentSpeedIdx = 0;
-
-    if (speedBtn) {
-        speedBtn.innerHTML = '<span class="btn-text">1X</span>';
-    }
+    if (speedBtn) speedBtn.innerHTML = '<span class="btn-text">1X</span>';
 
     let detectedRes = "SD";
-
-    const resMatch = filename.match(
-        /(2160p|4k|1440p|1080p|720p|480p|360p)/i
-    );
-
+    const resMatch = filename.match(/(2160p|4k|1440p|1080p|720p|480p|360p)/i);
     if (resMatch) {
-        detectedRes =
-            resMatch[0].toUpperCase() === '2160P'
-                ? '4K'
-                : resMatch[0].toUpperCase();
+        detectedRes = resMatch[0].toUpperCase() === '2160P' ? '4K' : resMatch[0].toUpperCase();
     }
+    if (qualityBtn) qualityBtn.innerHTML = `<span class="btn-text">${detectedRes}</span>`;
 
-    if (qualityBtn) {
-        qualityBtn.innerHTML =
-            `<span class="btn-text">${detectedRes}</span>`;
-    }
-
-    // Load fresh source
     video.src = streamUrl;
     video.load();
     video.pause();
 
-    const storageKey = driveId
-        ? `resume_${driveId}`
-        : `resume_${filename}`;
-
+    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
     const savedTime = localStorage.getItem(storageKey);
 
     if (savedTime) {
         const resumeTime = parseFloat(savedTime);
-
         const onMetaLoad = () => {
-            if (
-                resumeTime > 0 &&
-                resumeTime < video.duration
-            ) {
+            if (resumeTime > 0 && resumeTime < video.duration) {
                 video.currentTime = resumeTime;
             }
-
-            video.removeEventListener(
-                'loadedmetadata',
-                onMetaLoad
-            );
+            video.removeEventListener('loadedmetadata', onMetaLoad);
         };
-
-        video.addEventListener(
-            'loadedmetadata',
-            onMetaLoad
-        );
+        video.addEventListener('loadedmetadata', onMetaLoad);
     }
 
     if (driveId) {
+        // Ab loadExternalAudioTracks automatically window.preferredAudioLabel ko pick kar lega
         loadExternalAudioTracks(driveId);
         loadExistingSubs(driveId);
     } else {
-        const audioBtn =
-            document.getElementById('audioMenu')
-                ?.previousElementSibling;
-
+        const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;
         if (audioBtn) {
-            audioBtn.innerHTML =
-                '<span class="btn-text">D</span>';
-
+            audioBtn.innerHTML = '<span class="btn-text">D</span>';
             audioBtn.onclick = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1696,18 +1668,9 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
         console.error("Video load failed");
     };
 
-    if (audioId) {
-        setTimeout(() => {
-            selectAudioTrack(
-                {
-                    driveId: audioId,
-                    label: audioLang
-                },
-                null
-            );
-        }, 1500);
-    }
+    // YAHAN SE PURANA setTimeout WALA CODE HATA DIYA GAYA HAI
 }
+
 
 
 function closePlayer() {
@@ -2730,11 +2693,26 @@ function toggleLibrarySort() {
 }
 
 
-function syncLastPlayedTracking(filename, driveId) {
+function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = null) {
     if (!filename) return;
+    
+    const prevDriveId = localStorage.getItem('bolt_last_played_id');
+
     localStorage.setItem('bolt_last_played_title', filename);
     if (driveId) localStorage.setItem('bolt_last_played_id', driveId);
     else localStorage.removeItem('bolt_last_played_id');
+
+    // Agar library se direct koi bhasha (audio tag) click hui hai, usko save karo
+    if (audioId) {
+        localStorage.setItem('bolt_last_played_audio_id', audioId);
+        localStorage.setItem('bolt_last_played_audio_lang', audioLang);
+    } 
+    // Agar nayi video start ki hai bina audio tag ke, toh purani video ki audio details clear kardo
+    else if (driveId !== prevDriveId) {
+        localStorage.removeItem('bolt_last_played_audio_id');
+        localStorage.removeItem('bolt_last_played_audio_lang');
+    }
+
     renderLastPlayedSidebar();
 }
 
@@ -2745,6 +2723,8 @@ function renderLastPlayedSidebar() {
     
     const savedTitle = localStorage.getItem('bolt_last_played_title');
     const savedId = localStorage.getItem('bolt_last_played_id');
+    const savedAudioId = localStorage.getItem('bolt_last_played_audio_id') || null;
+    const savedAudioLang = localStorage.getItem('bolt_last_played_audio_lang') || null;
     
     if (!savedTitle || !section || !titleEl || !wrapper) return;
     
@@ -2753,7 +2733,7 @@ function renderLastPlayedSidebar() {
     
     wrapper.onclick = (e) => {
         e.preventDefault();
-        openPlayer(savedTitle, savedId);
+        openPlayer(savedTitle, savedId, savedAudioId, savedAudioLang);
     };
 }
 
