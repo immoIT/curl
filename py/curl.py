@@ -873,16 +873,17 @@ def list_files_route():
                     if c_name.endswith(('.srt', '.vtt', '.ass')):
                         has_subs = True
 
-        node = {
+                node = {
             "name": item.get('name'),
             "gdrive_id": item.get('id'),
             "size": int(item.get('size', 0)) if item.get('size') else 0,
             "is_folder": is_folder,
-            "has_audio": has_audio or len(audio_langs_data) > 0,
+            "has_audio": len(audio_langs_data) > 0,
             "has_subs": has_subs,
             "audio_langs_data": audio_langs_data,
             "children": []
         }
+
         
         if is_folder:
             child_items = []
