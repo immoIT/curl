@@ -796,8 +796,9 @@ def update_audio_tags_in_history(video_file_id, audio_langs_list):
 def list_files_route():
     global download_history
     
-    # URL se page number nikalna (default 1)
+    # 1. Accept page AND sort parameters
     page = request.args.get('page', 1, type=int)
+    sort_order = request.args.get('sort', 'default') 
     items_per_page = 5
 
     load_history_from_drive()
@@ -821,9 +822,10 @@ def list_files_route():
             
             page_token = None
             while True:
+                # 2. Add createdTime to the Google Drive query
                 results = service.files().list(
                     q=q_string, 
-                    fields="nextPageToken, files(id, name, mimeType, parents, size, webViewLink)",
+                    fields="nextPageToken, files(id, name, mimeType, parents, size, webViewLink, createdTime)",
                     pageToken=page_token,
                     pageSize=1000
                 ).execute()
@@ -873,7 +875,8 @@ def list_files_route():
                     if c_name.endswith(('.srt', '.vtt', '.ass')):
                         has_subs = True
 
-                node = {
+        # 3. Save createdTime in the node dictionary
+        node = {
             "name": item.get('name'),
             "gdrive_id": item.get('id'),
             "size": int(item.get('size', 0)) if item.get('size') else 0,
@@ -881,9 +884,9 @@ def list_files_route():
             "has_audio": len(audio_langs_data) > 0,
             "has_subs": has_subs,
             "audio_langs_data": audio_langs_data,
+            "createdTime": item.get('createdTime', ''),
             "children": []
         }
-
         
         if is_folder:
             child_items = []
@@ -893,10 +896,11 @@ def list_files_route():
                     child_node = build_tree(child_id, processed)
                     if child_node: child_items.append(child_node)
             
-            node["children"] = sorted(
-                child_items, 
-                key=lambda x: [int(c) if c.isdigit() else c.lower() for c in re.split('([0-9]+)', x['name'])]
-            )
+            # 4. Sort children based on the requested sort_order with Folders First
+            if sort_order == 'uploaded':
+                node["children"] = sorted(child_items, key=lambda x: (x.get('is_folder', False), x.get('createdTime', '')), reverse=True)
+            else:
+                node["children"] = sorted(child_items, key=lambda x: (not x.get('is_folder', False), x.get('name', '').lower()))
             
         return node
 
@@ -907,12 +911,13 @@ def list_files_route():
                 tree = build_tree(item_id)
                 if tree: visible_files.append(tree)
     
-    visible_files = sorted(
-        visible_files, 
-        key=lambda x: [int(c) if c.isdigit() else c.lower() for c in re.split('([0-9]+)', x['name'])]
-    )
+    # 5. Sort all ROOT files before pagination with Folders First
+    if sort_order == 'uploaded':
+        visible_files = sorted(visible_files, key=lambda x: (x.get('is_folder', False), x.get('createdTime', '')), reverse=True)
+    else:
+        visible_files = sorted(visible_files, key=lambda x: (not x.get('is_folder', False), x.get('name', '').lower()))
     
-    # Pagination Logic (5 items per page)
+    # 6. Pagination Logic (Apply AFTER sorting the entire visible_files list)
     total_items = len(visible_files)
     total_pages = (total_items + items_per_page - 1) // items_per_page if total_items > 0 else 1
     
@@ -928,9 +933,6 @@ def list_files_route():
         'page': page,
         'total_pages': total_pages
     })
-
-
-
 
 def add_to_history(file_res):
     global download_history

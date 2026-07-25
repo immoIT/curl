@@ -726,6 +726,39 @@ function deleteFile(fileId, filename) {
     });
 }
 
+function confirmDeleteAudio(fileId, lang, parentName) {
+    showConfirm({
+        title: 'Delete Audio Track?',
+        message: `Permanently delete the "${lang}" audio track for "${parentName}"?`,
+        btnText: 'Delete Track',
+        btnClass: 'btn-danger',
+        iconClass: 'bi-trash3 text-danger'
+    }, () => {
+        
+        showToast(`Deleting ${lang} track...`, 'info');
+
+        fetch('/delete_file', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file_id: fileId })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                showToast(`Audio track "${lang}" deleted successfully.`, 'success');
+                loadSavedFiles(); 
+            } else {
+                showToast('Failed to delete audio track.', 'danger');
+            }
+        })
+        .catch(err => {
+            console.error(err);
+            showToast('Network error while deleting.', 'danger');
+        });
+    });
+}
+
+
 
 
 // =========================================================
@@ -945,17 +978,12 @@ function loadSavedFiles(page = currentLibraryPage) {
     const refreshIcon = document.getElementById('refreshIcon');
     if (refreshIcon) refreshIcon.classList.add('rotate-anim');
     
-        fetch(`/list_files?page=${page}`)
+    // Yahan frontend se backend ko pass kiya ja raha hai ki kaunsi sorting karni hai
+    fetch(`/list_files?page=${page}&sort=${currentSortOrder}`)
     .then(r => r.json())
     .then(data => {
-        // --- ADDED SORTING LOGIC ---
-        if (currentSortOrder === 'uploaded') {
-            data.files = [...data.files].reverse();
-        }
-        // ---------------------------
         
         window.currentLibraryFiles = data.files; 
-
 
         const c = document.getElementById('savedFilesList');
         if (!c) return;
@@ -971,7 +999,7 @@ function loadSavedFiles(page = currentLibraryPage) {
                 }
             });
             
-                        const generateHtml = (file, level = 0) => {
+            const generateHtml = (file, level = 0) => {
                 if (file.is_folder) {
                     const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
                     
@@ -1028,9 +1056,26 @@ function loadSavedFiles(page = currentLibraryPage) {
                     let langTags = '';
                     if (langs.length > 0 || file.has_subs) {
                         langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">`;
+                        
+                        // Transparent overlap close icon logic for Audio badges
                         if (langs.length > 0) {
-                            langTags += langs.map(l => `<span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" style="font-size:0.65rem; cursor:pointer;" onclick="event.stopPropagation(); openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}', '${l.id}', '${l.lang}');"><i class="bi bi-music-note me-1"></i>${l.lang}</span>`).join('');
+                            langTags += langs.map(l => `
+                                <div class="position-relative d-inline-block me-2 mb-1 mt-1">
+                                    <span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" 
+                                          style="font-size:0.65rem; cursor:pointer;" 
+                                          onclick="event.stopPropagation(); openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}', '${l.id}', '${l.lang}');">
+                                        <i class="bi bi-music-note me-1"></i>${l.lang}
+                                    </span>
+                                    <button type="button" class="btn btn-sm text-danger position-absolute top-0 start-100 translate-middle p-0 border-0 bg-transparent lh-1" 
+                                            style="font-size: 0.75rem; z-index: 2; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center;" 
+                                            onclick="event.stopPropagation(); confirmDeleteAudio('${l.id}', '${l.lang}', '${file.name.replace(/'/g, "\\'")}');" 
+                                            title="Delete Audio Track">
+                                        <i class="bi bi-x-circle-fill" style="margin-top: -1px;"></i>
+                                    </button>
+                                </div>
+                            `).join('');
                         }
+
                         if (file.has_subs) {
                             langTags += `<span class="badge bg-info border border-info bg-opacity-10 text-info" style="font-size:0.65rem;"><i class="bi bi-chat-left-text me-1"></i>SUBS</span>`;
                         }
@@ -1097,6 +1142,8 @@ function loadSavedFiles(page = currentLibraryPage) {
         setTimeout(() => { if(refreshIcon) refreshIcon.classList.remove('rotate-anim'); }, 500);
     });
 }
+
+
 
 
 function extractAudio(fileId, filename) {
@@ -2676,7 +2723,8 @@ function attachSwipeListeners() {
     });
 }
 
-let currentSortOrder = 'default';
+// Set default sorting to 'uploaded'
+let currentSortOrder = 'uploaded';
 
 function toggleLibrarySort() {
     const btn = document.getElementById('sortToggleBtn');
@@ -2684,13 +2732,17 @@ function toggleLibrarySort() {
     
     if (currentSortOrder === 'default') {
         currentSortOrder = 'uploaded';
-        btn.innerHTML = '<i class="bi bi-arrow-up fs-6"></i>';
+        btn.innerHTML = '<i class="bi bi-clock-history fs-6" title="Sorted by Latest"></i>';
     } else {
         currentSortOrder = 'default';
-        btn.innerHTML = 'Sort <i class="bi bi-arrow-down fs-6"></i>';
+        btn.innerHTML = '<i class="bi bi-sort-alpha-down fs-6" title="Sorted by Name"></i>';
     }
-    loadSavedFiles(currentLibraryPage);
+    
+    // JAB BHI SORTING CHANGE HOGI, HAMESHA PAGE 1 DIKHAO
+    loadSavedFiles(1); 
 }
+
+
 
 
 function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = null) {
