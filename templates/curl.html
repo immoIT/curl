@@ -58,6 +58,29 @@
                     </div>
                 </div>
             </div>
+            
+            <div class="col-lg-6 mt-3" id="section-extractor">
+    <div class="card h-100 shadow-sm border-0">
+        <div class="card-header bg-transparent border-bottom">
+            <i class="bi bi-globe me-2 text-warning"></i>Webpage Media Extractor
+        </div>
+        <div class="card-body">
+            <div class="input-group mb-2">
+                <span class="input-group-text bg-body-tertiary border-end-0"><i class="bi bi-link text-warning"></i></span>
+                <input type="url" id="pageInput" class="form-control border-start-0" placeholder="Paste webpage URL (http://...)">
+                <button class="btn btn-outline-secondary" type="button" onclick="pasteText('pageInput')" title="Paste"><i class="bi bi-clipboard"></i></button>
+                <button class="btn btn-warning text-dark" type="button" onclick="extractFromPage()" id="extractPageBtn" title="Scan Page"><i class="bi bi-magic"></i></button>
+            </div>
+
+            <div id="pageExtractResult" class="mt-3" style="display:none">
+                <h6 class="text-muted small text-uppercase fw-bold mb-2">Found Media Links</h6>
+                <div id="extractedLinksList" class="list-group list-group-flush border rounded overflow-hidden" style="max-height: 180px; overflow-y: auto;">
+                    </div>
+            </div>
+        </div>
+    </div>
+</div>
+
 
             <div class="col-12 mt-3 d-none" id="section-youtube">
                 <div class="card h-100 shadow-sm border-0">

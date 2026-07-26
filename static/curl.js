@@ -2789,6 +2789,75 @@ function renderLastPlayedSidebar() {
     };
 }
 
+function extractFromPage() {
+    const url = document.getElementById('pageInput').value.trim();
+    const resultDiv = document.getElementById('pageExtractResult');
+    const listDiv = document.getElementById('extractedLinksList');
+    const btn = document.getElementById('extractPageBtn');
+
+    if (!url || !url.startsWith('http')) {
+        resultDiv.style.display = 'none';
+        return showToast('Please enter a valid webpage URL', 'warning');
+    }
+
+    const originalIcon = btn.innerHTML;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span>';
+    btn.disabled = true;
+
+    fetch('/extract_page', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: url })
+    })
+    .then(r => r.json())
+    .then(data => {
+        btn.innerHTML = originalIcon;
+        btn.disabled = false;
+
+        if (data.success && data.links.length > 0) {
+            listDiv.innerHTML = '';
+            data.links.forEach(link => {
+                const item = document.createElement('div');
+                item.className = 'list-group-item list-group-item-action d-flex justify-content-between align-items-center p-2';
+                item.innerHTML = `
+                    <div class="text-truncate me-2 small fw-medium" style="max-width: 75%; font-size: 0.8rem;" title="${link}">${link}</div>
+                    <div class="btn-group flex-shrink-0">
+                        <button class="btn btn-sm btn-outline-secondary py-0" onclick="copyExtractedLink('${link}')" title="Copy"><i class="bi bi-clipboard"></i></button>
+                        <button class="btn btn-sm btn-outline-success py-0" onclick="sendExtractedToDirect('${link}')" title="Send to Downloader"><i class="bi bi-download"></i></button>
+                    </div>
+                `;
+                listDiv.appendChild(item);
+            });
+            resultDiv.style.display = 'block';
+            showToast(`Found ${data.links.length} media link(s)!`, 'success');
+        } else {
+            resultDiv.style.display = 'none';
+            showToast(data.error || 'No media or iframe links found on this page.', 'danger');
+            
+            const inputEl = document.getElementById('pageInput');
+            inputEl.classList.add('shake-invalid');
+            setTimeout(() => inputEl.classList.remove('shake-invalid'), 400);
+        }
+    })
+    .catch(err => {
+        btn.innerHTML = originalIcon;
+        btn.disabled = false;
+        showToast('Network error while scanning page', 'danger');
+    });
+}
+
+function copyExtractedLink(text) {
+    navigator.clipboard.writeText(text).then(() => showToast('Link Copied!', 'success'));
+}
+
+function sendExtractedToDirect(link) {
+    document.getElementById('url').value = link;
+    switchView('dashboard');
+    debounceDirectUrl(true);
+    showToast('Sent to Direct Downloader', 'info');
+}
+
+
 document.addEventListener('DOMContentLoaded', () => {
     renderLastPlayedSidebar();
 });

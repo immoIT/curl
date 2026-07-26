@@ -1253,6 +1253,41 @@ def stream_drive_content(file_id, as_attachment=False):
         content_type=content_type
     )
 
+@curl_bp.route("/extract_page", methods=["POST"])
+def extract_page_route():
+    data = request.get_json()
+    url = data.get('url')
+    
+    if not url:
+        return jsonify({'success': False, 'error': 'No URL provided'})
+
+    try:
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        r = requests.get(url, headers=headers, timeout=10)
+        html = r.text
+
+        links = set()
+        
+        # Regex to find iframes
+        for match in re.finditer(r'<iframe[^>]+src=["\']([^"\']+)["\']', html, re.I):
+            found_url = match.group(1)
+            if not found_url.startswith('javascript:'):
+                links.add(requests.compat.urljoin(url, found_url))
+                
+        # Regex to find direct <video> or <source> tags
+        for match in re.finditer(r'<(?:video|source)[^>]+src=["\']([^"\']+)["\']', html, re.I):
+            found_url = match.group(1)
+            links.add(requests.compat.urljoin(url, found_url))
+            
+        # Regex to find direct .mp4, .mkv, .webm links inside standard <a> tags
+        for match in re.finditer(r'href=["\']([^"\']+\.(?:mp4|mkv|webm|avi|m3u8))["\']', html, re.I):
+            found_url = match.group(1)
+            links.add(requests.compat.urljoin(url, found_url))
+
+        return jsonify({'success': True, 'links': list(links)})
+        
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
 
 
 @curl_bp.route('/stream/<filename>')
