@@ -1296,7 +1296,7 @@ body {
     font-size: 0.75rem;
 }
 /* =========================================
-   SWIPE-TO-DELETE STYLES (ROOT FOLDERS)
+   SWIPE-TO-DELETE & SWIPE-TO-LOCK STYLES
    ========================================= */
 
 .swipe-container {
@@ -1308,12 +1308,13 @@ body {
     border: none; 
 }
 
+/* DELETE BACKGROUND (Right Side Only) */
 .swipe-background {
     position: absolute;
     top: 0; 
     right: 0; 
     bottom: 0; 
-    left: 0;
+    width: 50%; /* Restricts to the right half so it never overlaps the lock */
     background-color: var(--bs-danger);
     display: flex;
     align-items: center;
@@ -1324,13 +1325,38 @@ body {
     z-index: 1;
     opacity: 0; 
     transition: opacity 0.2s ease;
-    cursor: pointer; /* Clickable banaya gaya hai */
+    cursor: pointer;
 }
 
 .swipe-container.is-swiping .swipe-background {
     opacity: 1; 
 }
 
+/* LOCK BACKGROUND (Left Side Only) */
+.swipe-background-lock {
+    position: absolute;
+    top: 0; 
+    left: 0; 
+    bottom: 0; 
+    width: 50%; /* Restricts to the left half so it never overlaps the delete */
+    background-color: var(--bs-warning);
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding-left: 1.5rem;
+    color: white;
+    font-size: 1.25rem;
+    z-index: 1;
+    opacity: 0; 
+    transition: opacity 0.2s ease;
+    cursor: pointer;
+}
+
+.swipe-container.is-swiping-right .swipe-background-lock {
+    opacity: 1; 
+}
+
+/* FRONT SWIPE CONTENT */
 .swipe-content {
     position: relative;
     z-index: 2;
@@ -1346,13 +1372,18 @@ body {
     background: var(--bs-tertiary-bg);
     border-color: rgba(255,255,255,0.08) !important;
 }
+
+/* Hides locked folders when the library is locked */
+.locked-item-hidden {
+    display: none !important;
+}
+
 /* =========================================
    DELETE BORDER ANIMATION (PERFECT SNAP & GLOW)
    ========================================= */
 
 .deleting-item {
     pointer-events: none !important;
-    /* Animation 0.5s ki speed se chalegi */
     animation: folderRedGlow 0.5s ease forwards !important;
 }
 

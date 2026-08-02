@@ -971,6 +971,9 @@ function toggleFolder(folderId) {
 }
 
 // Global variable to keep track of current page
+let isLibraryLocked = true;
+let lockedFolders = JSON.parse(localStorage.getItem('bolt_locked_folders')) || [];
+let captchaExpectedAnswer = 0;
 let currentLibraryPage = 1;
 
 function loadSavedFiles(page = currentLibraryPage) {
@@ -978,13 +981,13 @@ function loadSavedFiles(page = currentLibraryPage) {
     const refreshIcon = document.getElementById('refreshIcon');
     if (refreshIcon) refreshIcon.classList.add('rotate-anim');
     
-    // Yahan frontend se backend ko pass kiya ja raha hai ki kaunsi sorting karni hai
-    fetch(`/list_files?page=${page}&sort=${currentSortOrder}`)
+    // NEW: Agar Library Locked hai, toh backend ko batao kaunse folders nikalne hain
+    const lockedData = isLibraryLocked ? JSON.stringify(lockedFolders) : '[]';
+    
+    fetch(`/list_files?page=${page}&sort=${currentSortOrder}&locked=${encodeURIComponent(lockedData)}`)
     .then(r => r.json())
     .then(data => {
-        
         window.currentLibraryFiles = data.files; 
-
         const c = document.getElementById('savedFilesList');
         if (!c) return;
         
@@ -1003,10 +1006,15 @@ function loadSavedFiles(page = currentLibraryPage) {
                 if (file.is_folder) {
                     const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
                     
-                    // Root folder level
                     if (level === 0) {
+                        const isFolderLocked = lockedFolders.includes(file.gdrive_id);
+                        const hideClass = (isFolderLocked && isLibraryLocked) ? 'locked-item-hidden' : '';
+
                         return `
-                        <div class="swipe-container root-folder-swipe mb-2" data-id="${file.gdrive_id}" data-name="${file.name.replace(/'/g, "\\'")}">
+                        <div class="swipe-container root-folder-swipe mb-2 ${hideClass}" data-id="${file.gdrive_id}" data-name="${file.name.replace(/'/g, "\\'")}">
+                            <div class="swipe-background-lock" onclick="toggleFolderLock('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
+                                <i class="bi ${isFolderLocked ? 'bi-unlock-fill' : 'bi-lock-fill'}"></i>
+                            </div>
                             <div class="swipe-background" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
                                 <i class="bi bi-trash3-fill"></i>
                             </div>
@@ -1014,12 +1022,10 @@ function loadSavedFiles(page = currentLibraryPage) {
                                 <div class="card-body p-0 position-relative">
                                     <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
                                         <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
-                                        
                                         <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
                                             <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
                                             <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
                                         </div>
-                                        
                                         <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
                                     </button>
                                     <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
@@ -1029,18 +1035,15 @@ function loadSavedFiles(page = currentLibraryPage) {
                             </div>
                         </div>`;
                     } else {
-                        // Nested folders
                         return `
                         <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
                             <div class="card-body p-0 position-relative">
                                 <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
                                     <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
-                                    
                                     <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
                                         <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
                                         <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
                                     </div>
-                                    
                                     <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
                                 </button>
                                 <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
@@ -1056,8 +1059,6 @@ function loadSavedFiles(page = currentLibraryPage) {
                     let langTags = '';
                     if (langs.length > 0 || file.has_subs) {
                         langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">`;
-                        
-                        // Transparent overlap close icon logic for Audio badges
                         if (langs.length > 0) {
                             langTags += langs.map(l => `
                                 <div class="position-relative d-inline-block me-2 mb-1 mt-1">
@@ -1068,39 +1069,35 @@ function loadSavedFiles(page = currentLibraryPage) {
                                     </span>
                                     <button type="button" class="btn btn-sm text-danger position-absolute top-0 start-100 translate-middle p-0 border-0 bg-transparent lh-1" 
                                             style="font-size: 0.75rem; z-index: 2; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center;" 
-                                            onclick="event.stopPropagation(); confirmDeleteAudio('${l.id}', '${l.lang}', '${file.name.replace(/'/g, "\\'")}');" 
-                                            title="Delete Audio Track">
+                                            onclick="event.stopPropagation(); confirmDeleteAudio('${l.id}', '${l.lang}', '${file.name.replace(/'/g, "\\'")}');">
                                         <i class="bi bi-x-circle-fill" style="margin-top: -1px;"></i>
                                     </button>
                                 </div>
                             `).join('');
                         }
-
                         if (file.has_subs) {
                             langTags += `<span class="badge bg-info border border-info bg-opacity-10 text-info" style="font-size:0.65rem;"><i class="bi bi-chat-left-text me-1"></i>SUBS</span>`;
                         }
                         langTags += `</div>`;
                     }
-                    const downloadBtn = file.gdrive_id ? `<a href="/download_drive/${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem;" title="Download"><i class="bi bi-cloud-download"></i></a>` : '';
-                    const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')" title="Play Video"><i class="bi bi-play-circle-fill"></i></button>` : '';
+                    const downloadBtn = file.gdrive_id ? `<a href="/download_drive/${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem;"><i class="bi bi-cloud-download"></i></a>` : '';
+                    const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')"><i class="bi bi-play-circle-fill"></i></button>` : '';
                     let extractBtn = '';
                     if (showPlay) {
                         const isExtracting = Array.from(activeExtractions).some(extName => extName.includes(file.name));
                         if (isExtracting) {
                             extractBtn = `<button class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" disabled><div class="spinner-border spinner-border-sm text-secondary" role="status"></div></button>`;
                         } else if (file.has_audio) {
-                            extractBtn = `<button class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem; cursor: default;" title="Audio Extracted"><i class="bi bi-check-circle-fill"></i></button>`;
+                            extractBtn = `<button class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem; cursor: default;"><i class="bi bi-check-circle-fill"></i></button>`;
                         } else {
-                            extractBtn = `<button id="extract-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractAudio('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')" title="Extract Audio"><i class="bi bi-music-note-list"></i></button>`;
+                            extractBtn = `<button id="extract-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractAudio('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-music-note-list"></i></button>`;
                         }
                     }
                     return `
                     <div class="p-1 d-flex align-items-center border-bottom border-light" id="file-${file.gdrive_id}" style="margin-left: ${level * 10}px;">
                         <span class="me-2 flex-shrink-0" style="font-size: 1.1rem;"><i class="bi ${iconClass}"></i></span>
                         <div class="w-100 overflow-hidden" style="min-width: 0;">
-                            
                             <div class="fw-bold text-truncate lh-1" style="font-size: 0.75rem;" title="${file.name}">${file.name}</div>
-                            
                             ${langTags}
                             <div class="d-flex align-items-center justify-content-between mt-1">
                                 <span class="text-muted flex-shrink-0" style="font-size: 0.65rem;">${formatBytes(file.size)}</span>
@@ -1115,7 +1112,6 @@ function loadSavedFiles(page = currentLibraryPage) {
                     </div>`;
                 }
             };
-
             
             let html = data.files.map(f => generateHtml(f)).join('');
             
@@ -1143,8 +1139,160 @@ function loadSavedFiles(page = currentLibraryPage) {
     });
 }
 
+function attachSwipeListeners() {
+    document.querySelectorAll('.root-folder-swipe').forEach(container => {
+        const content = container.querySelector('.swipe-content');
 
+        let startX = 0;
+        let currentX = 0;
+        let isDragging = false;
 
+        const maxSwipe = 80;
+        const swipeThreshold = 60;
+
+        content.addEventListener('touchstart', (e) => {
+            const folderId = container.dataset.id;
+            const children = document.getElementById(`children-${folderId}`);
+
+            // Disable swipe when folder is expanded
+            if (children && !children.classList.contains('d-none')) {
+                isDragging = false;
+                return;
+            }
+
+            startX = e.touches[0].clientX;
+            currentX = 0;
+            isDragging = true;
+            content.style.transition = 'none';
+        }, { passive: true });
+
+        content.addEventListener('touchmove', (e) => {
+            if (!isDragging) return;
+
+            currentX = e.touches[0].clientX - startX;
+
+            let translate = Math.max(-maxSwipe, Math.min(currentX, maxSwipe));
+            content.style.transform = `translateX(${translate}px)`;
+
+            if (translate < -10) {
+                container.classList.add('is-swiping');
+                container.classList.remove('is-swiping-right');
+            } else if (translate > 10) {
+                container.classList.add('is-swiping-right');
+                container.classList.remove('is-swiping');
+            } else {
+                container.classList.remove('is-swiping', 'is-swiping-right');
+            }
+        }, { passive: true });
+
+        content.addEventListener('touchend', () => {
+            if (!isDragging) return;
+
+            isDragging = false;
+            content.style.transition = 'transform .25s ease';
+
+            if (currentX <= -swipeThreshold) {
+                content.style.transform = `translateX(-${maxSwipe}px)`;
+                container.classList.add('is-swiping');
+                container.classList.remove('is-swiping-right');
+            } else if (currentX >= swipeThreshold) {
+                content.style.transform = `translateX(${maxSwipe}px)`;
+                container.classList.add('is-swiping-right');
+                container.classList.remove('is-swiping');
+            } else {
+                content.style.transform = 'translateX(0)';
+                setTimeout(() => {
+                    container.classList.remove('is-swiping', 'is-swiping-right');
+                }, 250);
+            }
+        });
+    });
+}
+
+function toggleFolderLock(folderId, folderName) {
+    const item = document.getElementById(`file-${folderId}`);
+    const container = document.querySelector(`.swipe-container[data-id="${folderId}"]`);
+    
+    if (item) {
+        item.style.transition = 'transform 0.3s ease';
+        item.style.transform = 'translateX(0)';
+    }
+    if (container) {
+        container.classList.remove('is-swiping', 'is-swiping-right');
+    }
+
+    const isCurrentlyLocked = lockedFolders.includes(folderId);
+    const actionText = isCurrentlyLocked ? 'Unlock' : 'Lock';
+    const iconClass = isCurrentlyLocked ? 'bi-unlock-fill text-warning' : 'bi-lock-fill text-warning';
+
+    showConfirm({
+        title: `${actionText} Folder?`,
+        message: `Are you sure you want to ${actionText.toLowerCase()} "${folderName}"?`,
+        btnText: actionText,
+        btnClass: 'btn-warning',
+        iconClass: iconClass
+    }, () => {
+        if (isCurrentlyLocked) {
+            lockedFolders = lockedFolders.filter(id => id !== folderId);
+            showToast('Folder unlocked', 'success');
+        } else {
+            lockedFolders.push(folderId);
+            showToast('Folder locked', 'warning');
+        }
+        
+        localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
+        setTimeout(() => loadSavedFiles(), 300);
+    });
+}
+
+function triggerUnlockCaptcha() {
+    if (!isLibraryLocked) {
+        isLibraryLocked = true;
+        updateGlobalLockUI();
+        loadSavedFiles();
+        showToast('Folders locked securely.', 'info');
+        return;
+    }
+    
+    const num1 = Math.floor(Math.random() * 10) + 1;
+    const num2 = Math.floor(Math.random() * 10) + 1;
+    captchaExpectedAnswer = num1 + num2;
+    
+    document.getElementById('captchaQuestion').innerText = `${num1} + ${num2} = ?`;
+    document.getElementById('captchaAnswer').value = '';
+    
+    const captchaModal = new bootstrap.Modal(document.getElementById('captchaModal'));
+    captchaModal.show();
+}
+
+function verifyCaptcha() {
+    const userAnswer = parseInt(document.getElementById('captchaAnswer').value, 10);
+    
+    if (userAnswer === captchaExpectedAnswer) {
+        isLibraryLocked = false;
+        
+        const modalEl = document.getElementById('captchaModal');
+        bootstrap.Modal.getInstance(modalEl).hide();
+        
+        updateGlobalLockUI();
+        loadSavedFiles();
+        showToast('Locked folders revealed!', 'success');
+    } else {
+        const inputEl = document.getElementById('captchaAnswer');
+        inputEl.classList.add('shake-invalid');
+        setTimeout(() => inputEl.classList.remove('shake-invalid'), 400);
+        showToast('Incorrect answer. Try again.', 'danger');
+    }
+}
+
+function updateGlobalLockUI() {
+    const icon = document.getElementById('globalLockIcon');
+    if (isLibraryLocked) {
+        icon.className = 'bi bi-lock-fill fs-6 text-danger';
+    } else {
+        icon.className = 'bi bi-unlock-fill fs-6 text-success';
+    }
+}
 
 function extractAudio(fileId, filename) {
     const btn = document.getElementById(`extract-btn-${fileId}`);
@@ -2650,79 +2798,6 @@ function enableEditMode() {
 // 10. SWIPE TO DELETE LOGIC (TOUCH EVENTS)
 // =========================================================
 
-function attachSwipeListeners() {
-    const swipeContainers = document.querySelectorAll('.root-folder-swipe');
-    
-    swipeContainers.forEach(container => {
-        const content = container.querySelector('.swipe-content');
-        
-        let startX = 0;
-        let currentX = 0;
-        let isDragging = false;
-        let isOpen = false; // Yeh check karega ki delete menu khula hai ya nahi
-        const swipeThreshold = -60; // Thoda kam kiya taaki easily open ho jaye
-        const maxSwipe = -80; // Kitna bahar niklega (trash icon dikhane ke liye)
-        
-        content.addEventListener('touchstart', (e) => {
-            // NEW LOGIC: Check if the folder is open before allowing the swipe
-            const folderId = container.getAttribute('data-id');
-            const childrenDiv = document.getElementById(`children-${folderId}`);
-            
-            // Agar folder open hai (children- div display ho raha hai), disable swipe
-            if (childrenDiv && !childrenDiv.classList.contains('d-none')) {
-                isDragging = false;
-                return;
-            }
-
-            startX = e.touches[0].clientX;
-            isDragging = true;
-            content.style.transition = 'none'; 
-            // Yahan se 'is-swiping' hata diya taaki click par blink na ho
-        }, { passive: true });
-        
-        content.addEventListener('touchmove', (e) => {
-            if (!isDragging) return;
-            currentX = e.touches[0].clientX - startX;
-            
-            // Sirf tab red background show karo jab user sach mein horizontally move kare
-            if (Math.abs(currentX) > 10) {
-                container.classList.add('is-swiping'); 
-            }
-            
-            // Agar pehle se open hai, toh math thoda adjust karna padega
-            let newX = isOpen ? maxSwipe + currentX : currentX;
-            
-            if (newX < 0) {
-                content.style.transform = `translateX(${Math.max(newX, maxSwipe)}px)`;
-            }
-        }, { passive: true });
-        
-        content.addEventListener('touchend', () => {
-            if (!isDragging) return; // Prevent touchend execution if swipe was disabled
-            isDragging = false;
-            content.style.transition = 'transform 0.3s ease';
-            
-            let finalX = isOpen ? maxSwipe + currentX : currentX;
-            
-            if (finalX < swipeThreshold) {
-                // Swipe kaafi hua, delete menu open kardo aur open hi rakho
-                content.style.transform = `translateX(${maxSwipe}px)`; 
-                isOpen = true;
-                container.classList.add('is-swiping'); // Background visible rakho
-            } else {
-                // Swipe chota tha (ya right swipe tha), wapas band kardo
-                content.style.transform = 'translateX(0)';
-                isOpen = false;
-                // Animation poora hone ke baad background color hata do
-                setTimeout(() => {
-                    if (!isOpen) container.classList.remove('is-swiping');
-                }, 300);
-            }
-            currentX = 0;
-        });
-    });
-}
-
 // Set default sorting to 'uploaded'
 let currentSortOrder = 'uploaded';
 
@@ -2788,75 +2863,6 @@ function renderLastPlayedSidebar() {
         openPlayer(savedTitle, savedId, savedAudioId, savedAudioLang);
     };
 }
-
-function extractFromPage() {
-    const url = document.getElementById('pageInput').value.trim();
-    const resultDiv = document.getElementById('pageExtractResult');
-    const listDiv = document.getElementById('extractedLinksList');
-    const btn = document.getElementById('extractPageBtn');
-
-    if (!url || !url.startsWith('http')) {
-        resultDiv.style.display = 'none';
-        return showToast('Please enter a valid webpage URL', 'warning');
-    }
-
-    const originalIcon = btn.innerHTML;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span>';
-    btn.disabled = true;
-
-    fetch('/extract_page', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url })
-    })
-    .then(r => r.json())
-    .then(data => {
-        btn.innerHTML = originalIcon;
-        btn.disabled = false;
-
-        if (data.success && data.links.length > 0) {
-            listDiv.innerHTML = '';
-            data.links.forEach(link => {
-                const item = document.createElement('div');
-                item.className = 'list-group-item list-group-item-action d-flex justify-content-between align-items-center p-2';
-                item.innerHTML = `
-                    <div class="text-truncate me-2 small fw-medium" style="max-width: 75%; font-size: 0.8rem;" title="${link}">${link}</div>
-                    <div class="btn-group flex-shrink-0">
-                        <button class="btn btn-sm btn-outline-secondary py-0" onclick="copyExtractedLink('${link}')" title="Copy"><i class="bi bi-clipboard"></i></button>
-                        <button class="btn btn-sm btn-outline-success py-0" onclick="sendExtractedToDirect('${link}')" title="Send to Downloader"><i class="bi bi-download"></i></button>
-                    </div>
-                `;
-                listDiv.appendChild(item);
-            });
-            resultDiv.style.display = 'block';
-            showToast(`Found ${data.links.length} media link(s)!`, 'success');
-        } else {
-            resultDiv.style.display = 'none';
-            showToast(data.error || 'No media or iframe links found on this page.', 'danger');
-            
-            const inputEl = document.getElementById('pageInput');
-            inputEl.classList.add('shake-invalid');
-            setTimeout(() => inputEl.classList.remove('shake-invalid'), 400);
-        }
-    })
-    .catch(err => {
-        btn.innerHTML = originalIcon;
-        btn.disabled = false;
-        showToast('Network error while scanning page', 'danger');
-    });
-}
-
-function copyExtractedLink(text) {
-    navigator.clipboard.writeText(text).then(() => showToast('Link Copied!', 'success'));
-}
-
-function sendExtractedToDirect(link) {
-    document.getElementById('url').value = link;
-    switchView('dashboard');
-    debounceDirectUrl(true);
-    showToast('Sent to Direct Downloader', 'info');
-}
-
 
 document.addEventListener('DOMContentLoaded', () => {
     renderLastPlayedSidebar();

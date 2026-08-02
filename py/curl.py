@@ -796,10 +796,16 @@ def update_audio_tags_in_history(video_file_id, audio_langs_list):
 def list_files_route():
     global download_history
     
-    # 1. Accept page AND sort parameters
+    # 1. Accept page, sort AND locked parameters
     page = request.args.get('page', 1, type=int)
     sort_order = request.args.get('sort', 'default') 
+    locked_param = request.args.get('locked', '[]')
     items_per_page = 5
+    
+    try:
+        locked_folders = json.loads(locked_param)
+    except:
+        locked_folders = []
 
     load_history_from_drive()
 
@@ -908,6 +914,10 @@ def list_files_route():
     for item_id, item in item_map.items():
         if root_folder_id in item.get('parents', []):
             if "audio-track-" not in item.get('name', ''):
+                # NEW: Backend par hi locked folders ko skip kar dein agar wo hidden hain
+                if item_id in locked_folders:
+                    continue
+                    
                 tree = build_tree(item_id)
                 if tree: visible_files.append(tree)
     
@@ -933,6 +943,7 @@ def list_files_route():
         'page': page,
         'total_pages': total_pages
     })
+
 
 def add_to_history(file_res):
     global download_history
@@ -1252,43 +1263,6 @@ def stream_drive_content(file_id, as_attachment=False):
         headers=response_headers, 
         content_type=content_type
     )
-
-@curl_bp.route("/extract_page", methods=["POST"])
-def extract_page_route():
-    data = request.get_json()
-    url = data.get('url')
-    
-    if not url:
-        return jsonify({'success': False, 'error': 'No URL provided'})
-
-    try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-        r = requests.get(url, headers=headers, timeout=10)
-        html = r.text
-
-        links = set()
-        
-        # Regex to find iframes
-        for match in re.finditer(r'<iframe[^>]+src=["\']([^"\']+)["\']', html, re.I):
-            found_url = match.group(1)
-            if not found_url.startswith('javascript:'):
-                links.add(requests.compat.urljoin(url, found_url))
-                
-        # Regex to find direct <video> or <source> tags
-        for match in re.finditer(r'<(?:video|source)[^>]+src=["\']([^"\']+)["\']', html, re.I):
-            found_url = match.group(1)
-            links.add(requests.compat.urljoin(url, found_url))
-            
-        # Regex to find direct .mp4, .mkv, .webm links inside standard <a> tags
-        for match in re.finditer(r'href=["\']([^"\']+\.(?:mp4|mkv|webm|avi|m3u8))["\']', html, re.I):
-            found_url = match.group(1)
-            links.add(requests.compat.urljoin(url, found_url))
-
-        return jsonify({'success': True, 'links': list(links)})
-        
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)})
-
 
 @curl_bp.route('/stream/<filename>')
 def stream_file(filename):
