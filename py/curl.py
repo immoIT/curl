@@ -1318,6 +1318,160 @@ def extract_audio_manual():
     download_id = f"ext_{uuid.uuid4().hex[:6]}"
     threading.Thread(target=extraction_task, args=(download_id, file_id, filename, socketio_instance, convert_hq), daemon=True).start()
     return jsonify({'success': True, 'download_id': download_id})
+    
+@curl_bp.route("/extract_zip_manual", methods=["POST"])
+def extract_zip_manual():
+    data = request.get_json()
+    file_id = data.get('file_id')
+    filename = data.get('filename')
+    
+    if not file_id or not filename:
+        return jsonify({'success': False, 'error': 'Missing file ID or name'})
+    
+    download_id = f"zip_{uuid.uuid4().hex[:6]}"
+    threading.Thread(target=zip_extraction_task, args=(download_id, file_id, filename, socketio_instance), daemon=True).start()
+    return jsonify({'success': True, 'download_id': download_id})
+
+def zip_extraction_task(download_id, file_id, filename, socketio):
+    controller = DownloadController(download_id, f"drive://{file_id}", mode='extract')
+    active_downloads[download_id] = controller
+    
+    service = get_gdrive_service()
+    local_dir = os.path.join(DOWNLOAD_DIR, f"temp_{download_id}")
+    
+    try:
+        # 1. Fetch metadata to find the parent folder
+        file_meta = service.files().get(fileId=file_id, fields='parents, size').execute()
+        parents = file_meta.get('parents', [])
+        parent_id = parents[0] if parents else get_or_create_downloads_folder()
+        zip_size = int(file_meta.get('size', 0))
+        
+        creds = get_credentials()
+        headers = {"Authorization": f"Bearer {creds.token}"}
+        drive_url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+        
+        os.makedirs(local_dir, exist_ok=True)
+        local_zip_path = os.path.join(local_dir, filename)
+        
+        # 2. Download the ZIP file from Drive to local temporary storage
+        if socketio: socketio.emit("download_progress", {
+            "download_id": download_id, "filename": f"Downloading {filename}", "phase": "downloading",
+            "percentage": 0, "speed": "--", "eta": "--", "downloaded": 0, "total_size": format_bytes_val(zip_size)
+        })
+        
+        response = requests.get(drive_url, headers=headers, stream=True)
+        response.raise_for_status()
+        downloaded = 0
+        start_time = time.time()
+        last_emit = 0
+        
+        with open(local_zip_path, 'wb') as f:
+            for chunk in response.iter_content(chunk_size=1024*1024):
+                if controller.is_cancelled: return
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    now = time.time()
+                    if now - last_emit >= 0.5:
+                        speed = downloaded / max(now - start_time, 0.1)
+                        if socketio: socketio.emit("download_progress", {
+                            "download_id": download_id, "filename": f"Downloading {filename}", "phase": "downloading",
+                            "percentage": (downloaded / zip_size * 100) if zip_size else 0, "speed": format_speed(speed),
+                            "eta": format_time((zip_size - downloaded) / speed if speed > 0 else 0),
+                            "downloaded": format_bytes_val(downloaded), "total_size": format_bytes_val(zip_size)
+                        })
+                        last_emit = now
+        
+        # 3. Extract the ZIP contents locally
+        if socketio: socketio.emit("download_progress", {
+            "download_id": download_id, "filename": f"Extracting {filename}", "phase": "unzipping",
+            "percentage": 100, "speed": "--", "eta": "--", "downloaded": format_bytes_val(zip_size), "total_size": format_bytes_val(zip_size)
+        })
+        
+        extract_dir = os.path.join(local_dir, "extracted")
+        os.makedirs(extract_dir, exist_ok=True)
+        
+        with zipfile.ZipFile(local_zip_path, 'r') as zip_ref:
+            zip_ref.extractall(extract_dir)
+            
+        extracted_files = []
+        for root, dirs, files in os.walk(extract_dir):
+            for f in files:
+                extracted_files.append(os.path.join(root, f))
+                
+        if not extracted_files:
+            raise Exception("Zip file is empty or corrupted")
+            
+        # 4. Create a new folder in Google Drive named after the Zip file
+        folder_name = os.path.splitext(filename)[0]
+        folder_metadata = {'name': folder_name, 'mimeType': 'application/vnd.google-apps.folder', 'parents': [parent_id]}
+        new_folder = service.files().create(body=folder_metadata, fields='id').execute()
+        new_folder_id = new_folder.get('id')
+        
+        # 5. Upload Extracted Files to the new folder
+        total_extracted_size = sum(os.path.getsize(f) for f in extracted_files)
+        uploaded_accumulated = 0
+        upload_start_time = time.time()
+        last_upload_emit = 0
+        uploaded_items = []
+        
+        for file_path in extracted_files:
+            if controller.is_cancelled: break
+            file_name = os.path.basename(file_path)
+            file_size = os.path.getsize(file_path)
+            
+            def folder_upload_callback(status):
+                nonlocal last_upload_emit
+                now = time.time()
+                if now - last_upload_emit >= 0.5:
+                    current_total = uploaded_accumulated + status.resumable_progress
+                    elapsed = now - upload_start_time
+                    speed = current_total / max(elapsed, 0.1)
+                    if socketio: socketio.emit("download_progress", {
+                        "download_id": download_id, "filename": f"Uploading {file_name}", "phase": "uploading",
+                        "percentage": int((current_total / total_extracted_size) * 100) if total_extracted_size > 0 else 0,
+                        "speed": format_speed(speed), "eta": format_time((total_extracted_size - current_total) / speed if speed > 0 else 0),
+                        "downloaded": format_bytes_val(current_total), "total_size": format_bytes_val(total_extracted_size)
+                    })
+                    last_upload_emit = now
+                    
+            drive_file = upload_file_to_drive(file_path, file_name, download_id, folder_upload_callback, parent_id=new_folder_id, force_new_folder=False)
+            
+            if drive_file:
+                uploaded_items.append({
+                    "name": file_name, "size": file_size, "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "gdrive_id": drive_file.get("id"), "gdrive_link": drive_file.get("webViewLink"),
+                    "folder_id": new_folder_id, "is_folder": False, "storage": "drive", "has_audio": False, "audio_langs": []
+                })
+            uploaded_accumulated += file_size
+            
+        # 6. Cleanup Local Files and Drive Cleanup (Delete Original Zip)
+        if not controller.is_cancelled:
+            global download_history
+            download_history.append({
+                "name": folder_name, "size": total_extracted_size, "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "gdrive_id": new_folder_id, "gdrive_link": "", "folder_id": parent_id,
+                "is_folder": True, "storage": "drive", "has_audio": False, "audio_langs": []
+            })
+            download_history.extend(uploaded_items)
+            
+            # Delete original zip file
+            delete_drive_file(file_id)
+            download_history = [f for f in download_history if f.get('gdrive_id') != file_id]
+            sync_history_to_drive()
+            
+            if socketio:
+                socketio.emit('library_update')
+                socketio.emit("download_complete", {"download_id": download_id, "filename": filename})
+                
+        active_downloads.pop(download_id, None)
+        
+    except Exception as e:
+        if socketio: socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
+        active_downloads.pop(download_id, None)
+    finally:
+        shutil.rmtree(local_dir, ignore_errors=True)
+
 
 # ==========================================
 # 12. DOWNLOAD CONTROLLER & TASKS

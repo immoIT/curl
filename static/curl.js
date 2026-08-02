@@ -336,6 +336,7 @@ function updateDownloadUI(data) {
         data.mode === 'torrent' ||
         data.download_id.startsWith('tor_') ||
         data.download_id.startsWith('ext_') ||
+        data.download_id.startsWith('zip_') ||
         (data.download_id.startsWith('yt_') && data.phase === 'uploading')
     ) {
         hideYtLine();
@@ -355,7 +356,7 @@ function updateDownloadUI(data) {
         const ac = document.getElementById('activeCount');
         if (ac) ac.innerText = activeDownloadCount;
 
-        if (data.download_id.startsWith('yt_') || data.download_id.startsWith('ext_')) {
+        if (data.download_id.startsWith('yt_') || data.download_id.startsWith('ext_') || data.download_id.startsWith('zip_')) {
             const pb = el.querySelector('.btn-pause');
             if (pb) pb.style.display = 'none';
         }
@@ -365,7 +366,7 @@ function updateDownloadUI(data) {
         const pb = el.querySelector('.btn-pause');
         if (rb && rb.style.display !== 'none') {
             rb.style.display = 'none';
-            if (pb && !data.download_id.startsWith('yt_') && !data.download_id.startsWith('ext_')) {
+            if (pb && !data.download_id.startsWith('yt_') && !data.download_id.startsWith('ext_') && !data.download_id.startsWith('zip_')) {
                 pb.style.display = 'inline-block';
             }
         }
@@ -440,7 +441,11 @@ function updateDownloadUI(data) {
         if (metaIcon)
             metaIcon.className = 'bi bi-hdd-fill me-1';
     }
-
+    else if (data.phase === 'unzipping') {
+        if (bar) bar.className = 'progress-bar bg-warning progress-bar-striped progress-bar-animated';
+        if (statusText) statusText.innerHTML = '<span class="text-warning fs-5"><i class="fas fa-file-archive fa-beat-fade"></i></span>';
+        if (metaIcon) metaIcon.className = 'fas fa-file-archive me-1 text-warning';
+    }
     else if (data.phase === 'uploading') {
         if (bar)
             bar.className =
@@ -453,7 +458,6 @@ function updateDownloadUI(data) {
         if (metaIcon)
             metaIcon.className = 'bi bi-hdd-fill me-1';
     }
-
     else if (data.phase === 'zipping') {
         if (bar)
             bar.className =
@@ -466,7 +470,6 @@ function updateDownloadUI(data) {
         if (metaIcon)
             metaIcon.className = 'bi bi-archive-fill me-1 text-warning';
     }
-
     else {
         if (bar) bar.className = 'progress-bar bg-primary';
 
@@ -478,7 +481,6 @@ function updateDownloadUI(data) {
             metaIcon.className = 'bi bi-hdd-fill me-1';
     }
 }
-
 
 // =========================================================
 // 5. TASK CONTROL & FILE OPERATIONS
@@ -981,7 +983,6 @@ function loadSavedFiles(page = currentLibraryPage) {
     const refreshIcon = document.getElementById('refreshIcon');
     if (refreshIcon) refreshIcon.classList.add('rotate-anim');
     
-    // NEW: Agar Library Locked hai, toh backend ko batao kaunse folders nikalne hain
     const lockedData = isLibraryLocked ? JSON.stringify(lockedFolders) : '[]';
     
     fetch(`/list_files?page=${page}&sort=${currentSortOrder}&locked=${encodeURIComponent(lockedData)}`)
@@ -996,7 +997,7 @@ function loadSavedFiles(page = currentLibraryPage) {
         } else {
             const activeExtractions = new Set();
             document.querySelectorAll('.download-item').forEach(item => {
-                if (item.getAttribute('data-phase') === 'extracting') {
+                if (item.getAttribute('data-phase') === 'extracting' || item.getAttribute('data-phase') === 'unzipping') {
                     const nameEl = item.querySelector('.filename');
                     if (nameEl) activeExtractions.add(nameEl.innerText.trim());
                 }
@@ -1082,9 +1083,11 @@ function loadSavedFiles(page = currentLibraryPage) {
                     }
                     const downloadBtn = file.gdrive_id ? `<a href="/download_drive/${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem;"><i class="bi bi-cloud-download"></i></a>` : '';
                     const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')"><i class="bi bi-play-circle-fill"></i></button>` : '';
+                    
                     let extractBtn = '';
+                    const isExtracting = Array.from(activeExtractions).some(extName => extName.includes(file.name));
+
                     if (showPlay) {
-                        const isExtracting = Array.from(activeExtractions).some(extName => extName.includes(file.name));
                         if (isExtracting) {
                             extractBtn = `<button class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" disabled><div class="spinner-border spinner-border-sm text-secondary" role="status"></div></button>`;
                         } else if (file.has_audio) {
@@ -1092,7 +1095,14 @@ function loadSavedFiles(page = currentLibraryPage) {
                         } else {
                             extractBtn = `<button id="extract-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractAudio('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-music-note-list"></i></button>`;
                         }
+                    } else if (file.name.toLowerCase().endsWith('.zip')) {
+                        if (isExtracting) {
+                            extractBtn = `<button class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" disabled><div class="spinner-border spinner-border-sm text-secondary" role="status"></div></button>`;
+                        } else {
+                            extractBtn = `<button id="extract-zip-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractZip('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')" title="Extract Zip"><i class="fas fa-file-archive"></i></button>`;
+                        }
                     }
+                    
                     return `
                     <div class="p-1 d-flex align-items-center border-bottom border-light" id="file-${file.gdrive_id}" style="margin-left: ${level * 10}px;">
                         <span class="me-2 flex-shrink-0" style="font-size: 1.1rem;"><i class="bi ${iconClass}"></i></span>
@@ -1339,6 +1349,51 @@ function extractAudio(fileId, filename) {
         }
     });
 }
+
+function extractZip(fileId, filename) {
+    const btn = document.getElementById(`extract-zip-btn-${fileId}`);
+    
+    if(btn) {
+        btn.innerHTML = '<div class="spinner-border spinner-border-sm text-secondary" role="status"></div>';
+        btn.disabled = true;
+    }
+
+    showToast(`Queued extraction for ${filename}...`, 'info');
+
+    fetch('/extract_zip_manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+            file_id: fileId,
+            filename: filename
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            showToast('Zip extraction task started!', 'success');
+            
+            // Switch to dashboard to show the extraction progress
+            switchView('dashboard');
+            showActiveDownloads();
+            
+        } else {
+            showToast('Failed to start: ' + data.error, 'danger');
+            if(btn) {
+                btn.innerHTML = '<i class="fas fa-file-archive"></i>';
+                btn.disabled = false;
+            }
+        }
+    })
+    .catch(err => {
+        showToast('Network error', 'danger');
+        if(btn) {
+            btn.innerHTML = '<i class="fas fa-file-archive"></i>';
+            btn.disabled = false;
+        }
+    });
+}
+
 
 // =========================================================
 // 8. MEDIA PLAYER CONTROLLER
