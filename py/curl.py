@@ -1319,158 +1319,394 @@ def extract_audio_manual():
     threading.Thread(target=extraction_task, args=(download_id, file_id, filename, socketio_instance, convert_hq), daemon=True).start()
     return jsonify({'success': True, 'download_id': download_id})
     
-@curl_bp.route("/extract_zip_manual", methods=["POST"])
-def extract_zip_manual():
-    data = request.get_json()
-    file_id = data.get('file_id')
-    filename = data.get('filename')
-    
-    if not file_id or not filename:
-        return jsonify({'success': False, 'error': 'Missing file ID or name'})
-    
-    download_id = f"zip_{uuid.uuid4().hex[:6]}"
-    threading.Thread(target=zip_extraction_task, args=(download_id, file_id, filename, socketio_instance), daemon=True).start()
-    return jsonify({'success': True, 'download_id': download_id})
+def safe_zip_name(name: str) -> str:
+    name = (name or "").strip()
+    name = re.sub(r'[<>:"/\|?*\x00-]', "_", name)
+    name = re.sub(r"\s+", " ", name).strip()
+    return name or "download"
 
-def zip_extraction_task(download_id, file_id, filename, socketio):
-    controller = DownloadController(download_id, f"drive://{file_id}", mode='extract')
-    active_downloads[download_id] = controller
-    
-    service = get_gdrive_service()
-    local_dir = os.path.join(DOWNLOAD_DIR, f"temp_{download_id}")
-    
+
+def extract_all_zips(zip_path: str, extract_root: str) -> list:
+    """
+    Recursively extract a ZIP and any nested ZIPs.
+    Returns a list of all non‑ZIP file paths (flat).
+    """
+    print(f"[EXTRACT] Starting recursive extraction of {zip_path} into {extract_root}")
+    all_files = []
+
+    def extract_one(zip_path, current_root):
+        nonlocal all_files
+        print(f"[EXTRACT] Extracting {zip_path} into {current_root}")
+        with zipfile.ZipFile(zip_path, 'r') as zf:
+            # Extract all entries
+            zf.extractall(current_root)
+
+        # Walk the extracted folder
+        for root, dirs, files in os.walk(current_root):
+            for file in files:
+                full_path = os.path.join(root, file)
+                # If it's a ZIP, recursively extract it into a subfolder
+                if file.lower().endswith('.zip'):
+                    print(f"[EXTRACT] Found nested ZIP: {full_path}")
+                    # Create a new extraction folder inside the current root
+                    nested_root = os.path.join(current_root, f"_extracted_{os.path.splitext(file)[0]}")
+                    os.makedirs(nested_root, exist_ok=True)
+                    # Recursively extract the nested ZIP
+                    extract_one(full_path, nested_root)
+                    # Remove the nested ZIP after extraction (optional)
+                    # os.remove(full_path)
+                else:
+                    all_files.append(full_path)
+
+    extract_one(zip_path, extract_root)
+    print(f"[EXTRACT] Finished. Found {len(all_files)} non‑ZIP files.")
+    return all_files
+
+
+def ensure_drive_folder(service, root_parent_id: str, relative_folder_path: str, cache: dict):
+    """Create nested Drive folders for a relative path and return the final folder id."""
+    if not relative_folder_path or relative_folder_path in ('.', os.sep):
+        return root_parent_id
+
+    current_parent = root_parent_id
+    current_key = ''
+    parts = [p for p in relative_folder_path.split(os.sep) if p and p not in ('.', '..')]
+
+    for part in parts:
+        current_key = os.path.join(current_key, part) if current_key else part
+        if current_key in cache:
+            current_parent = cache[current_key]
+            continue
+
+        safe_part = part.replace("'", "\'")
+        query = (
+            f"name='{safe_part}' and mimeType='application/vnd.google-apps.folder' and "
+            f"'{current_parent}' in parents and trashed=false"
+        )
+        results = service.files().list(q=query, fields='files(id, name)').execute()
+        items = results.get('files', [])
+
+        if items:
+            folder_id = items[0]['id']
+        else:
+            meta = {
+                'name': part,
+                'mimeType': 'application/vnd.google-apps.folder',
+                'parents': [current_parent]
+            }
+            folder_id = service.files().create(body=meta, fields='id').execute()['id']
+
+        cache[current_key] = folder_id
+        current_parent = folder_id
+
+    return current_parent
+
+
+def zip_extraction_url_task(controller, socketio=None):
+    download_id = controller.download_id
+    url = controller.url
+
+    zip_path = None
+    extract_root = None
+
+    print(f"[ZIP] Starting task for download_id={download_id}, url={url}")
+
     try:
-        # 1. Fetch metadata to find the parent folder
-        file_meta = service.files().get(fileId=file_id, fields='parents, size').execute()
-        parents = file_meta.get('parents', [])
-        parent_id = parents[0] if parents else get_or_create_downloads_folder()
-        zip_size = int(file_meta.get('size', 0))
-        
-        creds = get_credentials()
-        headers = {"Authorization": f"Bearer {creds.token}"}
-        drive_url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
-        
-        os.makedirs(local_dir, exist_ok=True)
-        local_zip_path = os.path.join(local_dir, filename)
-        
-        # 2. Download the ZIP file from Drive to local temporary storage
-        if socketio: socketio.emit("download_progress", {
-            "download_id": download_id, "filename": f"Downloading {filename}", "phase": "downloading",
-            "percentage": 0, "speed": "--", "eta": "--", "downloaded": 0, "total_size": format_bytes_val(zip_size)
-        })
-        
-        response = requests.get(drive_url, headers=headers, stream=True)
-        response.raise_for_status()
-        downloaded = 0
-        start_time = time.time()
-        last_emit = 0
-        
-        with open(local_zip_path, 'wb') as f:
-            for chunk in response.iter_content(chunk_size=1024*1024):
-                if controller.is_cancelled: return
-                if chunk:
+        controller.determine_filename()
+        filename = controller.final_filename or 'download.zip'
+        if not filename.lower().endswith('.zip'):
+            filename += '.zip'
+        print(f"[ZIP] Final filename: {filename}")
+
+        main_folder_name = safe_zip_name(os.path.splitext(filename)[0])
+        print(f"[ZIP] Main folder name: {main_folder_name}")
+
+        zip_path = os.path.join(DOWNLOAD_DIR, filename)
+        extract_root = os.path.join(DOWNLOAD_DIR, f'extracted_{download_id}')
+        os.makedirs(extract_root, exist_ok=True)
+        print(f"[ZIP] zip_path = {zip_path}")
+        print(f"[ZIP] extract_root = {extract_root}")
+
+        # --- DOWNLOAD (unchanged) ---
+        if socketio:
+            socketio.emit('download_progress', {
+                'download_id': download_id,
+                'filename': filename,
+                'phase': 'downloading',
+                'percentage': 0,
+                'speed': '--',
+                'eta': '--',
+                'downloaded': 0,
+                'total_size': 0,
+            })
+
+        print(f"[ZIP] Downloading from {url} ...")
+        with controller.session.get(url, stream=True, timeout=30) as r:
+            r.raise_for_status()
+            total_size = int(r.headers.get('content-length', 0))
+            downloaded = 0
+            start_time = time.time()
+            last_emit = 0
+
+            with open(zip_path, 'wb') as f:
+                for chunk in r.iter_content(chunk_size=1024 * 1024):
+                    if controller.is_cancelled:
+                        print("[ZIP] Download cancelled by user")
+                        return
+                    if not chunk:
+                        continue
                     f.write(chunk)
                     downloaded += len(chunk)
+
                     now = time.time()
                     if now - last_emit >= 0.5:
                         speed = downloaded / max(now - start_time, 0.1)
-                        if socketio: socketio.emit("download_progress", {
-                            "download_id": download_id, "filename": f"Downloading {filename}", "phase": "downloading",
-                            "percentage": (downloaded / zip_size * 100) if zip_size else 0, "speed": format_speed(speed),
-                            "eta": format_time((zip_size - downloaded) / speed if speed > 0 else 0),
-                            "downloaded": format_bytes_val(downloaded), "total_size": format_bytes_val(zip_size)
-                        })
+                        pct = (downloaded / total_size * 100) if total_size else 0
+                        if socketio:
+                            socketio.emit('download_progress', {
+                                'download_id': download_id,
+                                'filename': filename,
+                                'phase': 'downloading',
+                                'percentage': pct,
+                                'speed': format_speed(speed),
+                                'eta': format_time((total_size - downloaded) / speed if speed > 0 and total_size else 0),
+                                'downloaded': downloaded,
+                                'total_size': total_size,
+                            })
                         last_emit = now
-        
-        # 3. Extract the ZIP contents locally
-        if socketio: socketio.emit("download_progress", {
-            "download_id": download_id, "filename": f"Extracting {filename}", "phase": "unzipping",
-            "percentage": 100, "speed": "--", "eta": "--", "downloaded": format_bytes_val(zip_size), "total_size": format_bytes_val(zip_size)
-        })
-        
-        extract_dir = os.path.join(local_dir, "extracted")
-        os.makedirs(extract_dir, exist_ok=True)
-        
-        with zipfile.ZipFile(local_zip_path, 'r') as zip_ref:
-            zip_ref.extractall(extract_dir)
-            
-        extracted_files = []
-        for root, dirs, files in os.walk(extract_dir):
-            for f in files:
-                extracted_files.append(os.path.join(root, f))
-                
-        if not extracted_files:
-            raise Exception("Zip file is empty or corrupted")
-            
-        # 4. Create a new folder in Google Drive named after the Zip file
-        folder_name = os.path.splitext(filename)[0]
-        folder_metadata = {'name': folder_name, 'mimeType': 'application/vnd.google-apps.folder', 'parents': [parent_id]}
-        new_folder = service.files().create(body=folder_metadata, fields='id').execute()
-        new_folder_id = new_folder.get('id')
-        
-        # 5. Upload Extracted Files to the new folder
-        total_extracted_size = sum(os.path.getsize(f) for f in extracted_files)
-        uploaded_accumulated = 0
+
+        print(f"[ZIP] Download finished. Downloaded {downloaded} bytes, expected {total_size}")
+
+        if controller.is_cancelled:
+            print("[ZIP] Cancelled after download")
+            return
+
+        # --- Validate ZIP ---
+        if not os.path.exists(zip_path) or os.path.getsize(zip_path) == 0:
+            raise Exception('Downloaded ZIP file not found or empty')
+        if not zipfile.is_zipfile(zip_path):
+            raise Exception('Downloaded file is not a valid ZIP archive')
+        print(f"[ZIP] ZIP file validated. Size: {os.path.getsize(zip_path)} bytes")
+
+        if socketio:
+            socketio.emit('download_progress', {
+                'download_id': download_id,
+                'filename': main_folder_name,
+                'phase': 'unzipping',
+                'percentage': 0,
+                'speed': 'Extracting...',
+                'eta': '--'
+            })
+
+        # --- Recursive Extraction (uses extract_all_zips from earlier) ---
+        print("[ZIP] Starting recursive extraction ...")
+        extracted_paths = extract_all_zips(zip_path, extract_root)
+        print(f"[ZIP] Extraction returned {len(extracted_paths)} non‑ZIP files")
+        for idx, p in enumerate(extracted_paths):
+            print(f"[ZIP]   File #{idx+1}: {p} (size: {os.path.getsize(p)} bytes)")
+
+        if not extracted_paths:
+            raise Exception('No files found after recursive extraction')
+
+        # --- Group files by basename (without extension) ---
+        from collections import defaultdict
+        groups = defaultdict(list)
+        video_basenames = set()
+        video_exts = tuple(ext.lower() for ext in VIDEO_EXTENSIONS)
+
+        for path in extracted_paths:
+            basename = os.path.splitext(os.path.basename(path))[0]
+            groups[basename].append(path)
+            if path.lower().endswith(video_exts):
+                video_basenames.add(basename)
+
+        print(f"[ZIP] Found {len(video_basenames)} video basenames: {video_basenames}")
+        print(f"[ZIP] Total groups: {len(groups)}")
+
+        # --- Google Drive service ---
+        service = get_gdrive_service()
+        if not service:
+            raise Exception('Google Drive service unavailable')
+        print("[ZIP] Google Drive service obtained")
+
+        root_parent_id = get_or_create_downloads_folder()
+        if not root_parent_id:
+            raise Exception('Could not get/create root downloads folder')
+        print(f"[ZIP] Root folder ID: {root_parent_id}")
+
+        # --- Create main folder (always) ---
+        main_folder_meta = {
+            'name': main_folder_name,
+            'mimeType': 'application/vnd.google-apps.folder',
+            'parents': [root_parent_id]
+        }
+        main_folder_id = service.files().create(body=main_folder_meta, fields='id').execute()['id']
+        print(f"[ZIP] Created main folder with ID: {main_folder_id}")
+
+        # --- Determine upload plan ---
+        # If there is only one group (i.e., one basename), we upload that group directly into main folder.
+        # If there are multiple groups, but only one video, still upload all files to main folder.
+        # If there are multiple video basenames, create subfolders for each video basename.
+        upload_plan = []  # list of (folder_id_for_this_group, list_of_files)
+
+        if len(video_basenames) <= 1:
+            # All files go into main folder
+            upload_plan.append((main_folder_id, extracted_paths))
+            print("[ZIP] Single video or no video: all files go to main folder")
+        else:
+            # Multiple videos: each video basename gets its own subfolder
+            for vbase in video_basenames:
+                # Create subfolder inside main folder
+                subfolder_meta = {
+                    'name': vbase,
+                    'mimeType': 'application/vnd.google-apps.folder',
+                    'parents': [main_folder_id]
+                }
+                subfolder_id = service.files().create(body=subfolder_meta, fields='id').execute()['id']
+                print(f"[ZIP] Created subfolder for '{vbase}' with ID: {subfolder_id}")
+                upload_plan.append((subfolder_id, groups[vbase]))
+
+            # Any remaining files that are not associated with a video basename
+            # (i.e., groups that don't have a video) go to main folder
+            non_video_groups = [g for g in groups if g not in video_basenames]
+            if non_video_groups:
+                remaining_files = []
+                for g in non_video_groups:
+                    remaining_files.extend(groups[g])
+                upload_plan.append((main_folder_id, remaining_files))
+                print(f"[ZIP] Non‑video files ({len(remaining_files)}) will be uploaded to main folder")
+
+        # --- Upload all planned groups ---
+        uploaded_items = []
+        total_upload_size = sum(os.path.getsize(p) for p in extracted_paths)
+        uploaded_done = 0
         upload_start_time = time.time()
         last_upload_emit = 0
-        uploaded_items = []
-        
-        for file_path in extracted_files:
-            if controller.is_cancelled: break
-            file_name = os.path.basename(file_path)
-            file_size = os.path.getsize(file_path)
-            
-            def folder_upload_callback(status):
-                nonlocal last_upload_emit
-                now = time.time()
-                if now - last_upload_emit >= 0.5:
-                    current_total = uploaded_accumulated + status.resumable_progress
-                    elapsed = now - upload_start_time
-                    speed = current_total / max(elapsed, 0.1)
-                    if socketio: socketio.emit("download_progress", {
-                        "download_id": download_id, "filename": f"Uploading {file_name}", "phase": "uploading",
-                        "percentage": int((current_total / total_extracted_size) * 100) if total_extracted_size > 0 else 0,
-                        "speed": format_speed(speed), "eta": format_time((total_extracted_size - current_total) / speed if speed > 0 else 0),
-                        "downloaded": format_bytes_val(current_total), "total_size": format_bytes_val(total_extracted_size)
-                    })
+        folder_cache = {}  # not used here because we create folders upfront; but keep for consistency
+
+        print(f"[ZIP] Total upload size: {total_upload_size} bytes")
+
+        # We'll just iterate through each group in upload_plan
+        for target_folder_id, file_list in upload_plan:
+            for local_file in file_list:
+                if controller.is_cancelled:
+                    print("[ZIP] Upload cancelled")
+                    break
+
+                file_name = os.path.basename(local_file)
+                file_size = os.path.getsize(local_file)
+                print(f"[ZIP] Uploading {file_name} (size: {file_size}) to folder {target_folder_id}")
+
+                def upload_callback(status):
+                    nonlocal last_upload_emit
+                    now = time.time()
+                    if now - last_upload_emit < 0.5:
+                        return
+                    current_total = uploaded_done + getattr(status, 'resumable_progress', 0)
+                    speed = current_total / max(now - upload_start_time, 0.1)
+                    pct = int((current_total / total_upload_size) * 100) if total_upload_size else 0
+                    if socketio:
+                        socketio.emit('download_progress', {
+                            'download_id': download_id,
+                            'filename': main_folder_name,
+                            'phase': 'uploading',
+                            'percentage': pct,
+                            'speed': format_speed(speed),
+                            'eta': format_time((total_upload_size - current_total) / speed if speed > 0 and total_upload_size else 0),
+                            'downloaded': current_total,
+                            'total_size': total_upload_size,
+                        })
                     last_upload_emit = now
-                    
-            drive_file = upload_file_to_drive(file_path, file_name, download_id, folder_upload_callback, parent_id=new_folder_id, force_new_folder=False)
-            
-            if drive_file:
-                uploaded_items.append({
-                    "name": file_name, "size": file_size, "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                    "gdrive_id": drive_file.get("id"), "gdrive_link": drive_file.get("webViewLink"),
-                    "folder_id": new_folder_id, "is_folder": False, "storage": "drive", "has_audio": False, "audio_langs": []
-                })
-            uploaded_accumulated += file_size
-            
-        # 6. Cleanup Local Files and Drive Cleanup (Delete Original Zip)
-        if not controller.is_cancelled:
-            global download_history
-            download_history.append({
-                "name": folder_name, "size": total_extracted_size, "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                "gdrive_id": new_folder_id, "gdrive_link": "", "folder_id": parent_id,
-                "is_folder": True, "storage": "drive", "has_audio": False, "audio_langs": []
+
+                drive_res = upload_file_to_drive(
+                    local_file,
+                    file_name,
+                    download_id,
+                    progress_callback=upload_callback,
+                    parent_id=target_folder_id,
+                    force_new_folder=False   # folder already exists
+                )
+
+                if drive_res:
+                    print(f"[ZIP] Uploaded {file_name} -> Drive ID: {drive_res.get('id')}")
+                    uploaded_items.append({
+                        'name': file_name,
+                        'size': file_size,
+                        'date': datetime.now().strftime('%Y-%m-%d %H:%M'),
+                        'gdrive_id': drive_res.get('id'),
+                        'gdrive_link': drive_res.get('webViewLink', ''),
+                        'folder_id': target_folder_id,
+                        'is_folder': False,
+                        'storage': 'drive',
+                        'has_audio': False,
+                        'audio_langs': [],
+                    })
+                else:
+                    print(f"[ZIP] Upload failed for {file_name}")
+
+                uploaded_done += file_size
+
+        if controller.is_cancelled:
+            print("[ZIP] Upload cancelled; exiting")
+            return
+
+        # --- Update history ---
+        # Add the main folder (as a folder entry)
+        download_history.append({
+            'name': main_folder_name,
+            'size': total_upload_size,
+            'date': datetime.now().strftime('%Y-%m-%d %H:%M'),
+            'gdrive_id': main_folder_id,
+            'gdrive_link': '',
+            'folder_id': root_parent_id,
+            'is_folder': True,
+            'storage': 'drive',
+            'has_audio': False,
+            'audio_langs': [],
+            'source': 'zip'
+        })
+        print(f"[ZIP] Added main folder to history: {main_folder_name}")
+
+        # Add all uploaded files
+        download_history.extend(uploaded_items)
+        sync_history_to_drive()
+        print(f"[ZIP] History updated with {len(uploaded_items)} files")
+
+        if socketio:
+            socketio.emit('library_update')
+            socketio.emit('download_complete', {
+                'download_id': download_id,
+                'filename': main_folder_name
             })
-            download_history.extend(uploaded_items)
-            
-            # Delete original zip file
-            delete_drive_file(file_id)
-            download_history = [f for f in download_history if f.get('gdrive_id') != file_id]
-            sync_history_to_drive()
-            
-            if socketio:
-                socketio.emit('library_update')
-                socketio.emit("download_complete", {"download_id": download_id, "filename": filename})
-                
-        active_downloads.pop(download_id, None)
-        
+            print("[ZIP] Completed successfully")
+
+    except zipfile.BadZipFile as e:
+        print(f"[ZIP] BadZipFile exception: {e}")
+        if socketio and not getattr(controller, 'is_cancelled', False):
+            socketio.emit('download_error', {
+                'download_id': download_id,
+                'error': 'Invalid ZIP file'
+            })
     except Exception as e:
-        if socketio: socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
-        active_downloads.pop(download_id, None)
+        print(f"[ZIP] General exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        if socketio and not getattr(controller, 'is_cancelled', False):
+            socketio.emit('download_error', {
+                'download_id': download_id,
+                'error': str(e)
+            })
     finally:
-        shutil.rmtree(local_dir, ignore_errors=True)
+        # Cleanup (uncomment to delete temp files)
+        # try:
+        #     if zip_path and os.path.exists(zip_path):
+        #         os.remove(zip_path)
+        #     if extract_root and os.path.exists(extract_root):
+        #         shutil.rmtree(extract_root, ignore_errors=True)
+        # except Exception as e:
+        #     print(f"[ZIP] Cleanup error: {e}")
+        print(f"[ZIP] Cleanup skipped – keeping {zip_path} and {extract_root} for inspection")
+        active_downloads.pop(download_id, None)
 
 
 # ==========================================
@@ -2059,17 +2295,29 @@ def register_socket_events(socketio):
         did = str(uuid.uuid4())
         url = data.get('url', '').strip()
         mode = data.get('mode', 'direct')
-        if url.lower().startswith('magnet:') or url.lower().endswith('.torrent'): mode = 'torrent'
+        extract_zip = data.get('extract_zip', False)
+        
+        if url.lower().startswith('magnet:') or url.lower().endswith('.torrent'): 
+            mode = 'torrent'
+        elif extract_zip:
+            mode = 'zip'
+            
         c = DownloadController(did, url, data.get('filename_mode'), data.get('custom_filename'), mode)
         active_downloads[did] = c
+        
         if mode == 'torrent':
-             threading.Thread(target=torrent_download_task, args=(did, url, socketio), daemon=True).start()
+            threading.Thread(target=torrent_download_task, args=(did, url, socketio), daemon=True).start()
         else:
             emit('download_progress', {
                 'download_id': did, 'filename': 'Starting...', 'phase': 'downloading', 'percentage': 0,
                 'speed': '0 B/s', 'eta': '--', 'downloaded': 0, 'total_size': 0
             })
-            threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
+            
+            # TRIGGER THE NEW PIPELINE HERE
+            if extract_zip:
+                threading.Thread(target=zip_extraction_url_task, args=(c, socketio)).start()
+            else:
+                threading.Thread(target=download_with_smart_filename, args=(c, socketio)).start()
 
     @socketio.on('pause_download')
     def handle_pause(data):
@@ -2095,6 +2343,7 @@ def register_socket_events(socketio):
         did = data.get('download_id')
         if did in active_downloads:
             active_downloads[did].is_cancelled = True
+
 
 
 

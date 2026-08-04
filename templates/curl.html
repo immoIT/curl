@@ -6,32 +6,37 @@
     <div class="col-12">
         <div class="row" id="toolsRow">
             
-            <div class="col-lg-6" id="section-direct">
-                <div class="card h-100 shadow-sm border-0">
-                    <div class="card-header bg-transparent border-bottom">
-                        <i class="bi bi-link-45deg me-2 text-primary"></i>Direct URL Downloader
+          <div class="col-lg-6" id="section-direct">
+    <div class="card h-100 shadow-sm border-0">
+        <div class="card-header bg-transparent border-bottom">
+            <i class="bi bi-link-45deg me-2 text-primary"></i>Direct URL Downloader
+        </div>
+        <div class="card-body">
+            <form id="downloadForm">
+                <div class="input-group mb-3">
+                    <span class="input-group-text bg-body-tertiary border-end-0"><i class="bi bi-link-45deg text-primary"></i></span>
+                    <input type="url" id="url" class="form-control border-start-0" placeholder="http://example.com/video.mp4" required oninput="debounceDirectUrl()">
+                    <button class="btn btn-outline-secondary" type="button" onclick="pasteText('url')" title="Paste from Clipboard"><i class="bi bi-clipboard"></i></button>
+                    <button type="submit" class="btn btn-primary"><i class="bi bi-download"></i></button>
+                </div>
+                <div class="mb-2" id="filenamePreviewWrapper" style="display:none;">
+                    <div class="d-flex align-items-center gap-2 p-2 bg-body-tertiary rounded" id="previewModeDisplay">
+                        <i class="bi bi-file-earmark-text text-primary"></i>
+                        <span id="filenamePreview" class="fw-medium text-break" style="font-size: 0.85rem;"></span>
+                        <button type="button" class="btn btn-link p-0 text-secondary edit-icon-btn ms-auto" onclick="enableEditMode()" title="Rename"><i class="bi bi-pencil-square fs-6"></i></button>
                     </div>
-                    <div class="card-body">
-                        <form id="downloadForm">
-                            <div class="input-group mb-3">
-                                <span class="input-group-text bg-body-tertiary border-end-0"><i class="bi bi-link-45deg text-primary"></i></span>
-                                <input type="url" id="url" class="form-control border-start-0" placeholder="http://example.com/video.mp4" required oninput="debounceDirectUrl()">
-                                <button class="btn btn-outline-secondary" type="button" onclick="pasteText('url')" title="Paste from Clipboard"><i class="bi bi-clipboard"></i></button>
-                                <button type="submit" class="btn btn-primary"><i class="bi bi-download"></i></button>
-                            </div>
-
-                            <div class="mb-2" id="filenamePreviewWrapper" style="display:none;">
-                                <div class="d-flex align-items-center gap-2 p-2 bg-body-tertiary rounded" id="previewModeDisplay">
-                                    <i class="bi bi-file-earmark-text text-primary"></i>
-                                    <span id="filenamePreview" class="fw-medium text-break" style="font-size: 0.85rem;"></span>
-                                    <button type="button" class="btn btn-link p-0 text-secondary edit-icon-btn ms-auto" onclick="enableEditMode()" title="Rename"><i class="bi bi-pencil-square fs-6"></i></button>
-                                </div>
-                                <input type="text" id="customFilename" class="form-control form-control-sm mt-1" placeholder="filename.ext" style="display:none;">
-                            </div>
-                        </form>
+                    <input type="text" id="customFilename" class="form-control form-control-sm mt-1" placeholder="filename.ext" style="display:none;">
+                    <div class="form-check mt-2" id="extractZipWrapper" style="display:none;">
+                        <input class="form-check-input" type="checkbox" id="extractZipCheck">
+                        <label class="form-check-label text-muted small" for="extractZipCheck">
+                            ZIP Extraction
+                        </label>
                     </div>
                 </div>
-            </div>
+            </form>
+        </div>
+    </div>
+</div>
 
             <div class="col-lg-6 mt-3 mt-lg-0" id="section-drive">
                 <div class="card h-100 shadow-sm border-0">

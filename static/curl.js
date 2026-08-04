@@ -141,25 +141,56 @@ if(document.getElementById('downloadForm')) {
     document.getElementById('downloadForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const url = document.getElementById('url').value.trim();
-        const custom = document.getElementById('customFilename').value.trim();
+        
+        // Strictly grab the custom filename ONLY if the input box is visible
+        let custom = '';
+        const customInput = document.getElementById('customFilename');
+        if (customInput && customInput.style.display === 'block') {
+            custom = customInput.value.trim();
+        }
+        
+        const extractZip = document.getElementById('extractZipCheck')?.checked || false;
         const mode = custom ? 'custom' : 'original';
+        
         if(!url) return showToast('Please enter a URL', 'danger');
+        
         showActiveDownloads();
+        
         socket.emit('start_download', {
             url: url,
             filename_mode: mode,
             custom_filename: custom,
-            mode: 'direct'
+            mode: 'direct',
+            extract_zip: extractZip
         });
-        showToast('Download started', 'primary');
+        
+        showToast(extractZip ? 'ZIP extraction task started' : 'Download started', 'primary');
+        
         if (typeof directUrlDebounceTimer !== 'undefined') {
             clearTimeout(directUrlDebounceTimer);
         }
+        
+        // Safely reset all UI elements
         document.getElementById('url').value = '';
-        document.getElementById('customFilename').value = '';
+        if (customInput) {
+            customInput.value = '';
+            customInput.style.display = 'none';
+        }
+        
+        const previewMode = document.getElementById('previewModeDisplay');
+        if (previewMode) previewMode.style.display = 'flex';
+        
         document.getElementById('filenamePreviewWrapper').style.display = 'none';
+        
+        const zipWrapper = document.getElementById('extractZipWrapper');
+        if (zipWrapper) zipWrapper.style.display = 'none';
+        
+        const zipCheck = document.getElementById('extractZipCheck');
+        if (zipCheck) zipCheck.checked = false;
     });
 }
+
+
 
 
 if(document.getElementById('torrentForm')) {
@@ -619,6 +650,7 @@ function cancelDownload(id) {
     const el = document.getElementById(`download-${id}`);
     const isUploading = el && el.getAttribute('data-phase') === 'uploading';
     const isZipping = el && el.getAttribute('data-phase') === 'zipping';
+    const isUnzipping = el && el.getAttribute('data-phase') === 'unzipping';
     const isYoutube = id.startsWith('yt_');
     
     let title, msg, btnText;
@@ -632,10 +664,10 @@ function cancelDownload(id) {
             title = 'Cancel Uploading?';
             msg = 'Stop uploading to Google Drive? The file will be lost.';
             btnText = 'Cancel Upload';
-        } else if (isZipping) {
-            title = 'Cancel Zipping?';
-            msg = 'Stop compression? The archive and source files will be deleted.';
-            btnText = 'Stop Zipping';
+        } else if (isZipping || isUnzipping) {
+            title = 'Cancel Extraction?';
+            msg = 'Stop the extraction process? Partial files will be discarded.';
+            btnText = 'Stop Process';
         } else {
             title = 'Cancel Download?';
             msg = 'Are you sure? The partial file will be deleted.';
@@ -673,6 +705,8 @@ function cancelDownload(id) {
         }
     });
 }
+
+
 
 function deleteFile(fileId, filename) {
     showConfirm({
@@ -801,11 +835,17 @@ function detectFilename() {
     const preview = document.getElementById('filenamePreview');
     const displayMode = document.getElementById('previewModeDisplay');
     const input = document.getElementById('customFilename');
+    const zipWrapper = document.getElementById('extractZipWrapper');
+    const zipCheck = document.getElementById('extractZipCheck');
+
     if(!url) {
         if(wrapper) wrapper.style.display = 'none';
         preview.innerText = '';
+        if(zipWrapper) zipWrapper.style.display = 'none';
+        if(zipCheck) zipCheck.checked = false;
         return;
     }
+
     fetch('/detect_filename', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -814,15 +854,34 @@ function detectFilename() {
     .then(r => r.json())
     .then(data => {
         if(inputUrlEl.value.trim() === '') return;
+        
         if(data.success) {
             preview.innerText = data.filename;
             wrapper.style.display = 'block';
-            displayMode.style.display = 'flex';
-            input.style.display = 'none';
-            input.value = '';
+            
+            // FIX 1: Only reset the input box if the user isn't actively editing it
+            if (input.style.display !== 'block') {
+                displayMode.style.display = 'flex';
+                input.style.display = 'none';
+                input.value = '';
+            }
+
+            // FIX 2: Reveal the Zip Extraction Checkbox if the file is a .zip
+            if (zipWrapper) {
+                const lowerName = (data.filename || '').toLowerCase();
+                const lowerUrl = url.toLowerCase();
+                
+                if (lowerName.endsWith('.zip') || lowerUrl.endsWith('.zip')) {
+                    zipWrapper.style.display = 'block';
+                } else {
+                    zipWrapper.style.display = 'none';
+                    if(zipCheck) zipCheck.checked = false;
+                }
+            }
         }
     });
 }
+
 
 
 let directUrlDebounceTimer;
@@ -1095,12 +1154,6 @@ function loadSavedFiles(page = currentLibraryPage) {
                         } else {
                             extractBtn = `<button id="extract-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractAudio('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-music-note-list"></i></button>`;
                         }
-                    } else if (file.name.toLowerCase().endsWith('.zip')) {
-                        if (isExtracting) {
-                            extractBtn = `<button class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" disabled><div class="spinner-border spinner-border-sm text-secondary" role="status"></div></button>`;
-                        } else {
-                            extractBtn = `<button id="extract-zip-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractZip('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')" title="Extract Zip"><i class="fas fa-file-archive"></i></button>`;
-                        }
                     }
                     
                     return `
@@ -1148,6 +1201,7 @@ function loadSavedFiles(page = currentLibraryPage) {
         setTimeout(() => { if(refreshIcon) refreshIcon.classList.remove('rotate-anim'); }, 500);
     });
 }
+
 
 function attachSwipeListeners() {
     document.querySelectorAll('.root-folder-swipe').forEach(container => {
