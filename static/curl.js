@@ -1019,17 +1019,80 @@ function buildIntentLink(fileUrl, title) {
 function toggleFolder(folderId) {
     const childContainer = document.getElementById(`children-${folderId}`);
     const icon = document.getElementById(`icon-${folderId}`);
-    const arrow = document.querySelector(`#file-${folderId} > .card-body > .btn > .bi-chevron-down, #file-${folderId} > .card-body > .btn > .bi-chevron-up`);
+    const folderElement = document.getElementById(`file-${folderId}`);
+    
+    if (!childContainer || !icon || !folderElement) return;
+
+    // --- 1. Accurate Parent Identification ---
+    let parentList;
+    if (folderElement.parentElement.classList.contains('swipe-container')) {
+        parentList = folderElement.parentElement.parentElement; 
+    } else {
+        parentList = folderElement.parentElement; 
+    }
+
+    // --- 2. Close other folders at the EXACT same level & THEIR nested folders ---
+    if (parentList) {
+        Array.from(parentList.children).forEach(siblingNode => {
+            let sibFileEl = null;
+            
+            if (siblingNode.classList.contains('swipe-container')) {
+                sibFileEl = siblingNode.querySelector('.swipe-content');
+            } else if (siblingNode.id && siblingNode.id.startsWith('file-')) {
+                sibFileEl = siblingNode;
+            }
+
+            if (sibFileEl && sibFileEl.id !== folderElement.id) {
+                const sibId = sibFileEl.id.replace('file-', '');
+                const sibChildContainer = document.getElementById(`children-${sibId}`);
+                
+                if (sibChildContainer && !sibChildContainer.classList.contains('d-none')) {
+                    // A) Pehle sibling folder ko close karo
+                    sibChildContainer.classList.add('d-none');
+                    
+                    const sibIcon = document.getElementById(`icon-${sibId}`);
+                    if (sibIcon) sibIcon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
+                    
+                    const sibArrow = sibFileEl.querySelector('.bi-chevron-up');
+                    if (sibArrow) sibArrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
+
+                    // B) Us Sibling ke andar jitne bhi open SUB-FOLDERS hain, unko bhi dhoondh kar close/reset karo
+                    const openNestedFolders = sibChildContainer.querySelectorAll('div[id^="children-"]:not(.d-none)');
+                    openNestedFolders.forEach(nestedContainer => {
+                        nestedContainer.classList.add('d-none'); // Internal folder closed
+                        
+                        const nestedId = nestedContainer.id.replace('children-', '');
+                        const nestedIcon = document.getElementById(`icon-${nestedId}`);
+                        if (nestedIcon) nestedIcon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
+                        
+                        // Button (arrow) ko reset karna
+                        const nestedBtn = nestedContainer.previousElementSibling;
+                        if (nestedBtn) {
+                            const nestedArrow = nestedBtn.querySelector('.bi-chevron-up');
+                            if (nestedArrow) nestedArrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    // --- 3. Toggle the clicked folder ---
+    const arrow = folderElement.querySelector('.bi-chevron-down, .bi-chevron-up');
     if (childContainer.classList.contains('d-none')) {
+        // Open
         childContainer.classList.remove('d-none');
         icon.className = 'bi bi-folder2-open text-warning fs-5 me-2';
-        if (arrow) arrow.className = 'bi bi-chevron-up ms-auto text-muted small';
+        if (arrow) arrow.className = 'bi bi-chevron-up ms-auto text-muted small flex-shrink-0';
     } else {
+        // Close
         childContainer.classList.add('d-none');
         icon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
-        if (arrow) arrow.className = 'bi bi-chevron-down ms-auto text-muted small';
+        if (arrow) arrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
     }
 }
+
+
 
 // Global variable to keep track of current page
 let isLibraryLocked = true;
@@ -1558,6 +1621,11 @@ const volSlider = document.getElementById('volSlider');
 const muteBtn = document.getElementById('muteBtn');
 const closePlayerBtn = document.getElementById('closePlayerBtn');
 
+const playerSkeleton = document.getElementById('playerSkeleton');
+let isSkeletonVisible = false;
+let skeletonHidden = false;
+let audioSyncComplete = false;
+
 let playerModalInstance = null;
 let hideTimer;
 let controlHideTimer;
@@ -1574,6 +1642,42 @@ let availableAudioTracks = [];
 let currentAudioIdx = 0;
 let syncInterval; 
 const SYNC_THRESHOLD = 0.050;
+
+// Skeleton control functions
+function showSkeleton() {
+    if (playerSkeleton) {
+        playerSkeleton.classList.remove('hidden');
+        isSkeletonVisible = true;
+        skeletonHidden = false;
+        // Immediately hide all controls (bottom bar, center play, title, close)
+        hideControls(true);
+    }
+}
+
+function hideSkeleton() {
+    if (!skeletonHidden && isSkeletonVisible) {
+        if (playerSkeleton) playerSkeleton.classList.add('hidden');
+        isSkeletonVisible = false;
+        skeletonHidden = true;
+        // Do NOT show controls automatically.
+        // They will only appear when the user clicks/taps.
+    }
+}
+
+// Named event listeners for proper cleanup
+function onWaiting() {
+    // Show skeleton when video buffers (including progress bar seek)
+    if (!video.paused && !video.ended) {
+        showSkeleton();
+    }
+}
+
+function onPlaying() {
+    // Hide skeleton only after audio sync is complete
+    if (audioSyncComplete) {
+        hideSkeleton();
+    }
+}
 
 async function loadExternalAudioTracks(driveId) {
     const menu = document.getElementById('audioMenu');
@@ -1696,13 +1800,17 @@ async function selectAudioTrack(trackObj, element) {
     if (!trackObj.driveId) {  
         video.muted = false; 
         setPlayerSyncing(false);
-        
-        video.play().then(() => {
-            if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>'; 
-        }).catch(e => {
-            console.log("Play error:", e);
-            showControls();
-        });
+        audioSyncComplete = true;
+        video.play()
+            .then(() => {
+                hideSkeleton();
+                if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+            })
+            .catch(e => {
+                console.log("Play error:", e);
+                hideSkeleton();
+                showControls();
+            });
         return;  
     }  
 
@@ -1722,34 +1830,56 @@ async function selectAudioTrack(trackObj, element) {
                 setPlayerSyncing(false); 
                 showToast("Audio Synced Successfully", "success");
                 
+                audioSyncComplete = true;
+                
                 externalAudio.play();
-                video.play().then(() => {  
-                    if (centerPlayBtn) {
-                        centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';  
-                    }
-                }).catch(e => {
-                    console.log("Auto-play blocked:", e);
-                    showControls(); 
-                });
+                video.play()
+                    .then(() => {
+                        hideSkeleton();
+                        if (centerPlayBtn) {
+                            centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';  
+                        }
+                    })
+                    .catch(e => {
+                        console.log("Auto-play blocked:", e);
+                        hideSkeleton();
+                        showControls(); 
+                    });
             }, 800); 
         };
 
         externalAudio.onerror = () => {  
             showToast("Audio track failed to load. Reverting to default.", "danger");  
             video.muted = false;  
-            setPlayerSyncing(false);  
-            video.play().then(() => {
-                if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
-            }).catch(e => console.log(e));  
+            setPlayerSyncing(false);
+            audioSyncComplete = true;
+            video.play()
+                .then(() => {
+                    hideSkeleton();
+                    if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+                })
+                .catch(e => {
+                    console.log(e);
+                    hideSkeleton();
+                    showControls();
+                });
         };  
 
     } catch (err) {  
         console.error("Select Audio Error:", err);
-        setPlayerSyncing(false);  
+        setPlayerSyncing(false);
+        audioSyncComplete = true;
         video.muted = false;  
-        video.play().then(() => {
-            if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
-        }).catch(e => console.log(e));  
+        video.play()
+            .then(() => {
+                hideSkeleton();
+                if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+            })
+            .catch(e => {
+                console.log(e);
+                hideSkeleton();
+                showControls();
+            });
     }  
 }
 
@@ -1781,13 +1911,16 @@ function setPlayerSyncing(isSyncing) {
     const bufferingIcon = document.getElementById('bufferingIcon');
     if (isSyncing) {
         if (bufferingIcon) bufferingIcon.style.display = 'block';
-        video.style.opacity = '0.5'; 
-        hideControls(true); 
+        showSkeleton(); // Shows the skeleton loader during seeking/buffering
+        video.style.opacity = '0.5';
+        hideControls(true);
     } else {
         if (bufferingIcon) bufferingIcon.style.display = 'none';
+        hideSkeleton(); // Hides the skeleton loader when playback resumes
         video.style.opacity = '1';
     }
 }
+
 
 function snapSync() {
     if (externalAudio.src) {
@@ -2006,7 +2139,19 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     if (qualityBtn) qualityBtn.innerHTML = `<span class="btn-text">${detectedRes}</span>`;
     video.src = streamUrl;
     video.load();
-    video.pause();
+
+    // Reset audio sync flag
+    audioSyncComplete = !driveId; // true for local files, false for Drive videos
+
+    // Show skeleton loader
+    showSkeleton();
+
+    // Fallback: hide skeleton after 15 seconds if still visible
+    setTimeout(() => {
+        hideSkeleton();
+    }, 15000);
+
+    // Resume playback position
     const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
     const savedTime = localStorage.getItem(storageKey);
     if (savedTime) {
@@ -2019,28 +2164,41 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
         };
         video.addEventListener('loadedmetadata', onMetaLoad);
     }
-    if (driveId) {
+
+    // Video event listeners for loading/seeking
+    video.addEventListener('waiting', onWaiting);
+    video.addEventListener('playing', onPlaying);
+
+    // Auto-play for local files (no external audio)
+    if (!driveId) {
+        video.oncanplay = function() {
+            video.play()
+                .then(() => {
+                    hideSkeleton();
+                    if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+                })
+                .catch(e => {
+                    console.log("Auto-play blocked:", e);
+                    hideSkeleton();
+                    showControls();
+                });
+        };
+        video.onerror = function() {
+            hideSkeleton();
+            showToast("Failed to load video", "danger");
+        };
+    } else {
+        // Drive videos: auto-play is handled inside selectAudioTrack
+        video.oncanplay = function() {
+            // Do nothing; waiting for audio sync
+        };
+        video.onerror = function() {
+            hideSkeleton();
+            showToast("Failed to load video", "danger");
+        };
         loadExternalAudioTracks(driveId);
         loadExistingSubs(driveId);
-    } else {
-        const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;
-        if (audioBtn) {
-            audioBtn.innerHTML = '<span class="btn-text">D</span>';
-            audioBtn.onclick = (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                cycleAudio();
-            };
-        }
     }
-    video.onloadeddata = () => {
-        setPlayerSyncing(true);
-        hideControls(true);
-    };
-    video.onerror = () => {
-        setPlayerSyncing(false);
-        console.error("Video load failed");
-    };
 }
 
 function closePlayer() {
@@ -2082,6 +2240,18 @@ function closePlayer() {
     document.getElementById('durTime').innerText = '00:00';
     video.onloadeddata = null;
     video.onerror = null;
+    video.oncanplay = null;
+
+    // Remove event listeners to avoid memory leaks
+    video.removeEventListener('waiting', onWaiting);
+    video.removeEventListener('playing', onPlaying);
+
+    // Reset audio sync flag
+    audioSyncComplete = false;
+
+    // Force hide skeleton
+    hideSkeleton();
+
     if (playerModalInstance) {
         playerModalInstance.hide();
     }
@@ -2630,10 +2800,12 @@ function toggleSub(enable, el) {
 }
 
 function showControls(delay) {
+    // If skeleton is visible, do nothing
+    if (isSkeletonVisible) return;
+
     const bufferingIcon = document.getElementById('bufferingIcon');
-    
     if (bufferingIcon && bufferingIcon.style.display === 'block') {
-        return; 
+        return;
     }
 
     const autoHideTime = (typeof delay === 'number') ? delay : 5000;
@@ -2642,9 +2814,8 @@ function showControls(delay) {
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
-    
-    wrapper.style.cursor = "default";
 
+    wrapper.style.cursor = "default";
     clearTimeout(controlHideTimer);
 
     if (!video.paused) {
@@ -3014,7 +3185,4 @@ function renderLastPlayedSidebar() {
 document.addEventListener('DOMContentLoaded', () => {
     renderLastPlayedSidebar();
 });
-
-
-
 
