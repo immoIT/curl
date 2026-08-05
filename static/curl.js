@@ -1805,19 +1805,19 @@ async function selectAudioTrack(trackObj, element) {
     video.muted = true;
     const audioReady = new Promise((resolve, reject) => {
         const onReady = () => {
-            externalAudio.removeEventListener('canplaythrough', onReady);
+            externalAudio.removeEventListener('canplay', onReady);
             externalAudio.removeEventListener('error', onError);
             resolve();
         };
         const onError = (e) => {
-            externalAudio.removeEventListener('canplaythrough', onReady);
+            externalAudio.removeEventListener('canplay', onReady);
             externalAudio.removeEventListener('error', onError);
             reject(e);
         };
-        externalAudio.addEventListener('canplaythrough', onReady);
+        externalAudio.addEventListener('canplay', onReady);
         externalAudio.addEventListener('error', onError);
-        setTimeout(() => reject(new Error('Audio load timeout')), 5000);
     });
+
     const videoReady = new Promise((resolve) => {
         if (video.readyState >= 3) { resolve(); return; }
         const onCanPlay = () => {
