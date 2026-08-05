@@ -1417,9 +1417,11 @@ def extract_audio_manual():
     
 def safe_zip_name(name: str) -> str:
     name = (name or "").strip()
-    name = re.sub(r'[<>:"/\|?*\x00-]', "_", name)
+    name = re.sub(r'[<>:"/\|?*\x00- ]', "_", name)
     name = re.sub(r"\s+", " ", name).strip()
-    return name or "download"
+    # FIX: Enforce a strict 150-character limit to avoid OS path length crashes
+    return (name[:150]) or "download"
+
 
 
 def extract_all_zips(zip_path: str, extract_root: str) -> list:
@@ -1500,13 +1502,46 @@ def zip_extraction_url_task(controller, socketio=None):
     extract_root = None
 
     try:
-        controller.determine_filename()
-        filename = controller.final_filename or 'download.zip'
-        if not filename.lower().endswith('.zip'):
-            filename += '.zip'
+        # ========================================================
+        # 1. SMART FILENAME DETECTION (SAME AS DIRECT DOWNLOAD)
+        # ========================================================
+        gid = extract_gdrive_id(url)
+        if gid:
+            creds = get_credentials()
+            if creds:
+                url = f"https://www.googleapis.com/drive/v3/files/{gid}?alt=media"
+                controller.url = url  # Update url for download
+                controller.session.headers.update({"Authorization": f"Bearer {creds.token}"})
+                if not controller.final_filename:
+                    meta = get_file_metadata(gid)
+                    controller.final_filename = meta.get('name')
+                    
+        if not controller.final_filename:
+            try:
+                head = controller.session.head(url, timeout=10, allow_redirects=True)
+                controller.determine_filename(head.headers)
+            except:
+                controller.determine_filename()
+                
+        raw_filename = controller.final_filename or 'download.zip'
+        
+        # ========================================================
+        # 2. SAFELY SEPARATE EXTENSION AND ENFORCE LENGTH LIMIT
+        # ========================================================
+        name_part, ext_part = os.path.splitext(raw_filename)
+        if ext_part.lower() != '.zip':
+            ext_part = '.zip'
+            
+        # Truncate to prevent OS path length limits ([Errno 36])
+        if len(name_part) > 150:
+            name_part = name_part[:150]
+            
+        filename = name_part + ext_part
+        controller.final_filename = filename # Keep controller in sync
+        
         logger.info(f"ZIP: final filename = {filename}")
 
-        main_folder_name = safe_zip_name(os.path.splitext(filename)[0])
+        main_folder_name = safe_zip_name(name_part)
         logger.info(f"ZIP: main folder name = {main_folder_name}")
 
         zip_path = os.path.join(DOWNLOAD_DIR, filename)
@@ -1762,7 +1797,6 @@ def zip_extraction_url_task(controller, socketio=None):
         #     logger.exception("ZIP cleanup error")
         logger.info(f"ZIP: cleanup skipped – keeping {zip_path} and {extract_root} for inspection")
         active_downloads.pop(download_id, None)
-
 
 # ==========================================
 # 13. DOWNLOAD CONTROLLER & TASKS
