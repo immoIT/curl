@@ -1,5 +1,5 @@
 # ==========================================
-# curl.py - FULL UPDATED VERSION WITH LOGGING
+# curl.py - FULL UPDATED VERSION WITH LOGGING AND PERSISTENT LOCKS
 # ==========================================
 
 from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context
@@ -26,20 +26,18 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
-import logging  # Added for structured logging
+import logging
 
 # -------------------- Logging Configuration --------------------
 logger = logging.getLogger('curl_bp')
 logger.setLevel(logging.DEBUG)
 
-# Console handler (development)
 console = logging.StreamHandler()
 console.setLevel(logging.INFO)
 formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 console.setFormatter(formatter)
 logger.addHandler(console)
 
-# Optional: File handler for persistent logs
 file_handler = logging.FileHandler('curl_bp.log')
 file_handler.setLevel(logging.DEBUG)
 file_handler.setFormatter(formatter)
@@ -591,7 +589,30 @@ def format_time(seconds):
         return "--"
 
 # ==========================================
-# 5. PAGE ROUTES
+# 5. LOCK MANAGEMENT (SERVER-SIDE)
+# ==========================================
+
+# Base directory for persistent storage
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+LOCKED_FOLDERS_FILE = os.path.join(BASE_DIR, "locked_folders.json")
+
+def get_locked_folders():
+    """Return list of locked folder IDs from server storage."""
+    if not os.path.exists(LOCKED_FOLDERS_FILE):
+        return []
+    try:
+        with open(LOCKED_FOLDERS_FILE, 'r') as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+def save_locked_folders(lst):
+    """Save locked folder IDs to server storage."""
+    with open(LOCKED_FOLDERS_FILE, 'w') as f:
+        json.dump(lst, f, indent=2)
+
+# ==========================================
+# 6. PAGE ROUTES
 # ==========================================
 @curl_bp.route("/", methods=["GET"])
 def index():
@@ -624,7 +645,7 @@ def healthz():
     return jsonify({"status": "ok"}), 200
 
 # ==========================================
-# 6. YOUTUBE LOGIC
+# 7. YOUTUBE LOGIC
 # ==========================================
 @curl_bp.route('/youtube/fetch_info', methods=['POST'])
 def fetch_info():
@@ -759,7 +780,7 @@ def youtube_download_task():
 
 
 # ==========================================
-# 7. FILENAME & METADATA DETECTION
+# 8. FILENAME & METADATA DETECTION
 # ==========================================
 @curl_bp.route("/detect_filename", methods=["POST"])
 def detect_filename_route():
@@ -795,7 +816,7 @@ def detect_filename_route():
         return jsonify({'success': False, 'error': str(e)})
 
 # ==========================================
-# 8. FILE MANAGEMENT
+# 9. FILE MANAGEMENT
 # ==========================================
 
 def get_or_create_downloads_folder():
@@ -847,13 +868,8 @@ def list_files_route():
     
     page = request.args.get('page', 1, type=int)
     sort_order = request.args.get('sort', 'default') 
-    locked_param = request.args.get('locked', '[]')
+    is_locked_param = request.args.get('locked', 'true').lower() == 'true'
     items_per_page = 5
-    
-    try:
-        locked_folders = json.loads(locked_param)
-    except:
-        locked_folders = []
 
     load_history_from_drive()
 
@@ -866,6 +882,10 @@ def list_files_route():
     if not root_folder_id:
         logger.error("list_files: root folder not found")
         return jsonify({'files': [], 'total_pages': 0})
+
+    # Fetch locked folders from server storage
+    # ONLY apply lock filtering if the library is actually locked on the frontend!
+    locked_folders = get_locked_folders() if is_locked_param else []
 
     try:
         all_items = []
@@ -948,7 +968,11 @@ def list_files_route():
             child_items = []
             for child_id, child_item in item_map.items():
                 if item_id in child_item.get('parents', []):
-                    if 'audio-track-' in child_item.get('name', ''): continue
+                    if 'audio-track-' in child_item.get('name', ''):
+                        continue
+                    # Skip locked child folders ONLY IF the library is locked
+                    if child_id in locked_folders:
+                        continue
                     child_node = build_tree(child_id, processed)
                     if child_node: child_items.append(child_node)
             
@@ -963,9 +987,9 @@ def list_files_route():
     for item_id, item in item_map.items():
         if root_folder_id in item.get('parents', []):
             if "audio-track-" not in item.get('name', ''):
+                # Skip locked folders at root level ONLY IF the library is locked
                 if item_id in locked_folders:
                     continue
-                    
                 tree = build_tree(item_id)
                 if tree: visible_files.append(tree)
     
@@ -990,6 +1014,7 @@ def list_files_route():
         'page': page,
         'total_pages': total_pages
     })
+
 
 
 def add_to_history(file_res):
@@ -1082,7 +1107,7 @@ def delete_file_route():
     return jsonify({'success': False, 'error': 'Drive deletion failed'})
 
 # ==========================================
-# 9. SUBTITLES & AUDIO
+# 10. SUBTITLES & AUDIO
 # ==========================================
 @curl_bp.route("/upload_sub/<video_file_id>", methods=["POST"])
 def upload_sub(video_file_id):
@@ -1232,10 +1257,6 @@ def get_folder_audio(file_id):
     logger.info(f"get_folder_audio: found {len(audio_tracks)} audio tracks")
     return jsonify(audio_tracks)
 
-    
-
-
-        
 @curl_bp.route("/delete_subtitle", methods=["POST"])
 def delete_subtitle_route():
     data = request.get_json()
@@ -1257,7 +1278,7 @@ def delete_subtitle_route():
 
 
 # ==========================================
-# 10. MEDIA STREAMING & METADATA
+# 11. MEDIA STREAMING & METADATA
 # ==========================================
 @curl_bp.route("/video_meta/<file_id>", methods=["GET"])
 def get_video_meta(file_id):
@@ -1342,7 +1363,7 @@ def stream_file(filename):
     return Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
 
 # ==========================================
-# 11. MANUAL EXTRACTION TASK
+# 12. MANUAL EXTRACTION TASK
 # ==========================================
 
 @curl_bp.route('/stream_local/<folder_id>/<filename>')
@@ -1744,7 +1765,7 @@ def zip_extraction_url_task(controller, socketio=None):
 
 
 # ==========================================
-# 12. DOWNLOAD CONTROLLER & TASKS
+# 13. DOWNLOAD CONTROLLER & TASKS
 # ==========================================
 class DownloadController:
     def __init__(self, download_id, url, filename_mode='original', custom_filename=None, mode='direct'):
@@ -2289,7 +2310,7 @@ def download_with_smart_filename(controller, socketio_instance):
 
 
 # ==========================================
-# 13. BACKGROUND TASKS
+# 14. BACKGROUND TASKS
 # ==========================================
 def background_system_stats(socketio):
     while True:
@@ -2302,7 +2323,7 @@ def background_system_stats(socketio):
             time.sleep(5)
 
 # ==========================================
-# 14. SOCKET EVENTS
+# 15. SOCKET EVENTS
 # ==========================================
 def register_socket_events(socketio):
     global socketio_instance
@@ -2394,3 +2415,26 @@ def register_socket_events(socketio):
         logger.info(f"cancel_download: {did}")
         if did in active_downloads:
             active_downloads[did].is_cancelled = True
+
+# ==========================================
+# 16. LOCK ENDPOINTS (ADDED)
+# ==========================================
+@curl_bp.route('/get_locks', methods=['GET'])
+def get_locks():
+    """Return the current list of locked folder IDs."""
+    return jsonify(get_locked_folders())
+
+@curl_bp.route('/toggle_lock', methods=['POST'])
+def toggle_lock():
+    """Toggle lock status for a folder and return updated list."""
+    data = request.get_json()
+    folder_id = data.get('folder_id')
+    if not folder_id:
+        return jsonify({'success': False, 'error': 'Missing folder_id'}), 400
+    locks = get_locked_folders()
+    if folder_id in locks:
+        locks.remove(folder_id)
+    else:
+        locks.append(folder_id)
+    save_locked_folders(locks)
+    return jsonify({'success': True, 'locked_folders': locks})

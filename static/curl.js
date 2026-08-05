@@ -7,6 +7,7 @@
 // 7. LIBRARY & SAVED FILES MANAGEMENT 9d5594b
 // 8. MEDIA PLAYER CONTROLLER 9b3236e
 // 9. NAVIGATION & VIEW SWITCHING a90d338
+// 10. SWIPE TO DELETE LOGIC (TOUCH EVENTS)
 
 // =========================================================
 // 1. INITIALIZATION & THEME CONFIGURATION
@@ -114,6 +115,18 @@ socket.on('connect', () => {
     activeDownloadCount = 0;
     const ac = document.getElementById('activeCount');
     if(ac) ac.innerText = 0;
+
+    // Fetch locked folders from server and sync localStorage
+    fetch('/get_locks')
+        .then(r => r.json())
+        .then(serverLocks => {
+            lockedFolders = serverLocks;
+            localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
+            updateGlobalLockUI();
+            loadSavedFiles();
+        })
+        .catch(err => console.warn('Failed to fetch locks from server', err));
+
     loadSavedFiles();
     socket.emit('request_active_downloads');
 });
@@ -142,7 +155,6 @@ if(document.getElementById('downloadForm')) {
         e.preventDefault();
         const url = document.getElementById('url').value.trim();
         
-        // Strictly grab the custom filename ONLY if the input box is visible
         let custom = '';
         const customInput = document.getElementById('customFilename');
         if (customInput && customInput.style.display === 'block') {
@@ -170,7 +182,6 @@ if(document.getElementById('downloadForm')) {
             clearTimeout(directUrlDebounceTimer);
         }
         
-        // Safely reset all UI elements
         document.getElementById('url').value = '';
         if (customInput) {
             customInput.value = '';
@@ -189,9 +200,6 @@ if(document.getElementById('downloadForm')) {
         if (zipCheck) zipCheck.checked = false;
     });
 }
-
-
-
 
 if(document.getElementById('torrentForm')) {
     document.getElementById('torrentForm').addEventListener('submit', (e) => {
@@ -576,7 +584,6 @@ function handlePaused(data) {
         el.querySelector('.btn-pause').style.display = 'none';
         el.querySelector('.btn-resume').style.display = 'inline-block';
         
-        // Refresh reconnect par toast spam rokne ke liye silent check
         if (!data.silent) {
             showToast('Download paused', 'warning');
         }
@@ -722,20 +729,16 @@ function deleteFile(fileId, filename) {
         if (innerEl) {
             const swipeParent = innerEl.closest('.swipe-container');
             
-            // Agar yeh swipe wala folder hai
             if (swipeParent) {
                 outerEl = swipeParent;
                 
-                // 1. Red background aur trash icon ko turant hide karein
                 const swipeBg = swipeParent.querySelector('.swipe-background');
                 if (swipeBg) swipeBg.style.display = 'none';
                 
-                // 2. Folder ko smoothly wapas uski original (0) position par slide karein
                 innerEl.style.transition = 'transform 0.3s ease';
                 innerEl.style.transform = 'translateX(0)';
             }
             
-            // 3. 300ms ka wait karein taaki folder apni jagah aa jaye, USKE BAAD red animation chalayen
             setTimeout(() => {
                 innerEl.classList.add('deleting-item');
             }, 300);
@@ -749,7 +752,6 @@ function deleteFile(fileId, filename) {
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                // Animation (300ms snap + 500ms glow) complete hone ka wait karein, phir list reload karein
                 setTimeout(() => {
                     if (outerEl) outerEl.remove();
                     loadSavedFiles(); 
@@ -793,9 +795,6 @@ function confirmDeleteAudio(fileId, lang, parentName) {
         });
     });
 }
-
-
-
 
 // =========================================================
 // 6. INPUT UTILITIES & VALIDATION
@@ -859,14 +858,12 @@ function detectFilename() {
             preview.innerText = data.filename;
             wrapper.style.display = 'block';
             
-            // FIX 1: Only reset the input box if the user isn't actively editing it
             if (input.style.display !== 'block') {
                 displayMode.style.display = 'flex';
                 input.style.display = 'none';
                 input.value = '';
             }
 
-            // FIX 2: Reveal the Zip Extraction Checkbox if the file is a .zip
             if (zipWrapper) {
                 const lowerName = (data.filename || '').toLowerCase();
                 const lowerUrl = url.toLowerCase();
@@ -881,8 +878,6 @@ function detectFilename() {
         }
     });
 }
-
-
 
 let directUrlDebounceTimer;
 function debounceDirectUrl(immediate = false) {
@@ -1023,7 +1018,6 @@ function toggleFolder(folderId) {
     
     if (!childContainer || !icon || !folderElement) return;
 
-    // --- 1. Accurate Parent Identification ---
     let parentList;
     if (folderElement.parentElement.classList.contains('swipe-container')) {
         parentList = folderElement.parentElement.parentElement; 
@@ -1031,7 +1025,6 @@ function toggleFolder(folderId) {
         parentList = folderElement.parentElement; 
     }
 
-    // --- 2. Close other folders at the EXACT same level & THEIR nested folders ---
     if (parentList) {
         Array.from(parentList.children).forEach(siblingNode => {
             let sibFileEl = null;
@@ -1047,7 +1040,6 @@ function toggleFolder(folderId) {
                 const sibChildContainer = document.getElementById(`children-${sibId}`);
                 
                 if (sibChildContainer && !sibChildContainer.classList.contains('d-none')) {
-                    // A) Pehle sibling folder ko close karo
                     sibChildContainer.classList.add('d-none');
                     
                     const sibIcon = document.getElementById(`icon-${sibId}`);
@@ -1056,16 +1048,14 @@ function toggleFolder(folderId) {
                     const sibArrow = sibFileEl.querySelector('.bi-chevron-up');
                     if (sibArrow) sibArrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
 
-                    // B) Us Sibling ke andar jitne bhi open SUB-FOLDERS hain, unko bhi dhoondh kar close/reset karo
                     const openNestedFolders = sibChildContainer.querySelectorAll('div[id^="children-"]:not(.d-none)');
                     openNestedFolders.forEach(nestedContainer => {
-                        nestedContainer.classList.add('d-none'); // Internal folder closed
+                        nestedContainer.classList.add('d-none');
                         
                         const nestedId = nestedContainer.id.replace('children-', '');
                         const nestedIcon = document.getElementById(`icon-${nestedId}`);
                         if (nestedIcon) nestedIcon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
                         
-                        // Button (arrow) ko reset karna
                         const nestedBtn = nestedContainer.previousElementSibling;
                         if (nestedBtn) {
                             const nestedArrow = nestedBtn.querySelector('.bi-chevron-up');
@@ -1077,27 +1067,21 @@ function toggleFolder(folderId) {
         });
     }
 
-    // --- 3. Toggle the clicked folder ---
     const arrow = folderElement.querySelector('.bi-chevron-down, .bi-chevron-up');
     if (childContainer.classList.contains('d-none')) {
-        // Open
         childContainer.classList.remove('d-none');
         icon.className = 'bi bi-folder2-open text-warning fs-5 me-2';
         if (arrow) arrow.className = 'bi bi-chevron-up ms-auto text-muted small flex-shrink-0';
     } else {
-        // Close
         childContainer.classList.add('d-none');
         icon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
         if (arrow) arrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
     }
 }
 
-
-
-// Global variable to keep track of current page
 let isLibraryLocked = true;
 let lockedFolders = JSON.parse(localStorage.getItem('bolt_locked_folders')) || [];
-let captchaExpectedAnswer = 0;
+let captchaExpectedAnswer = '';
 let currentLibraryPage = 1;
 let subtitleUploadTargetId = null;
 
@@ -1114,7 +1098,6 @@ function loadSavedFiles(page = currentLibraryPage) {
     const c = document.getElementById('savedFilesList');
     if (!c) return;
 
-    // --- Show skeleton loaders ---
     function renderSkeleton(count = 5) {
         let html = '';
         for (let i = 0; i < count; i++) {
@@ -1135,19 +1118,15 @@ function loadSavedFiles(page = currentLibraryPage) {
         }
         c.innerHTML = html;
     }
-    renderSkeleton(6); // Show 6 placeholder items
+    renderSkeleton(6);
 
-    // --- Fetch data ---
-    const lockedData = isLibraryLocked ? JSON.stringify(lockedFolders) : '[]';
-
-    // Use a minimum delay to avoid flicker if response is very fast
     const startTime = Date.now();
 
-    fetch(`/list_files?page=${page}&sort=${currentSortOrder}&locked=${encodeURIComponent(lockedData)}`)
+    fetch(`/list_files?page=${page}&sort=${currentSortOrder}&locked=${isLibraryLocked}`)
     .then(r => r.json())
     .then(data => {
         const elapsed = Date.now() - startTime;
-        const minDisplay = 300; // Show skeleton for at least 300ms
+        const minDisplay = 300;
         const delay = Math.max(0, minDisplay - elapsed);
 
         setTimeout(() => {
@@ -1312,7 +1291,6 @@ function loadSavedFiles(page = currentLibraryPage) {
         }, delay);
     })
     .catch(err => {
-        // On error, show a friendly message
         c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${page})">Retry</a></div>`;
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
     });
@@ -1337,7 +1315,7 @@ document.addEventListener('DOMContentLoaded', function() {
             .then(data => {
                 if (data.success) {
                     showToast('Subtitle uploaded successfully!', 'success');
-                    loadSavedFiles(); // refresh library
+                    loadSavedFiles();
                 } else {
                     showToast('Upload failed: ' + (data.error || 'Unknown error'), 'danger');
                 }
@@ -1346,13 +1324,12 @@ document.addEventListener('DOMContentLoaded', function() {
                 showToast('Network error', 'danger');
             })
             .finally(() => {
-                this.value = ''; // reset input
+                this.value = '';
                 subtitleUploadTargetId = null;
             });
         });
     }
 });
-
 
 function attachSwipeListeners() {
     document.querySelectorAll('.root-folder-swipe').forEach(container => {
@@ -1369,7 +1346,6 @@ function attachSwipeListeners() {
             const folderId = container.dataset.id;
             const children = document.getElementById(`children-${folderId}`);
 
-            // Disable swipe when folder is expanded
             if (children && !children.classList.contains('d-none')) {
                 isDragging = false;
                 return;
@@ -1447,16 +1423,30 @@ function toggleFolderLock(folderId, folderName) {
         btnClass: 'btn-warning',
         iconClass: iconClass
     }, () => {
-        if (isCurrentlyLocked) {
-            lockedFolders = lockedFolders.filter(id => id !== folderId);
-            showToast('Folder unlocked', 'success');
-        } else {
-            lockedFolders.push(folderId);
-            showToast('Folder locked', 'warning');
-        }
-        
-        localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
-        setTimeout(() => loadSavedFiles(), 300);
+        fetch('/toggle_lock', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ folder_id: folderId })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                lockedFolders = data.locked_folders;
+                localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
+                
+                // ✅ Reset to page 1 to ensure the unlocked folder is visible
+                loadSavedFiles(1);
+                updateGlobalLockUI();
+                
+                const isLocked = lockedFolders.includes(folderId);
+                showToast(isLocked ? 'Folder locked' : 'Folder unlocked', isLocked ? 'warning' : 'success');
+            } else {
+                showToast('Failed to toggle lock', 'danger');
+            }
+        })
+        .catch(err => {
+            showToast('Network error', 'danger');
+        });
     });
 }
 
@@ -1469,20 +1459,30 @@ function triggerUnlockCaptcha() {
         return;
     }
     
-    const num1 = Math.floor(Math.random() * 10) + 1;
-    const num2 = Math.floor(Math.random() * 10) + 1;
-    captchaExpectedAnswer = num1 + num2;
+    // Generate a random 6-character alphanumeric string
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    let captchaStr = '';
+    for (let i = 0; i < 6; i++) {
+        captchaStr += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
     
-    document.getElementById('captchaQuestion').innerText = `${num1} + ${num2} = ?`;
-    document.getElementById('captchaAnswer').value = '';
+    captchaExpectedAnswer = captchaStr;
+    
+    document.getElementById('captchaQuestion').innerText = `Type this exact code: ${captchaStr}`;
+    
+    const inputEl = document.getElementById('captchaAnswer');
+    inputEl.value = '';
+    inputEl.type = 'text'; // Ensures the input accepts letters even if HTML was set to "number"
     
     const captchaModal = new bootstrap.Modal(document.getElementById('captchaModal'));
     captchaModal.show();
 }
 
 function verifyCaptcha() {
-    const userAnswer = parseInt(document.getElementById('captchaAnswer').value, 10);
+    // We remove parseInt so it reads the exact string the user typed
+    const userAnswer = document.getElementById('captchaAnswer').value.trim();
     
+    // Strict equality check (case-sensitive)
     if (userAnswer === captchaExpectedAnswer) {
         isLibraryLocked = false;
         
@@ -1496,9 +1496,10 @@ function verifyCaptcha() {
         const inputEl = document.getElementById('captchaAnswer');
         inputEl.classList.add('shake-invalid');
         setTimeout(() => inputEl.classList.remove('shake-invalid'), 400);
-        showToast('Incorrect answer. Try again.', 'danger');
+        showToast('Incorrect CAPTCHA. Try again.', 'danger');
     }
 }
+
 
 function updateGlobalLockUI() {
     const icon = document.getElementById('globalLockIcon');
@@ -1578,7 +1579,6 @@ function extractZip(fileId, filename) {
         if (data.success) {
             showToast('Zip extraction task started!', 'success');
             
-            // Switch to dashboard to show the extraction progress
             switchView('dashboard');
             showActiveDownloads();
             
@@ -1598,7 +1598,6 @@ function extractZip(fileId, filename) {
         }
     });
 }
-
 
 // =========================================================
 // 8. MEDIA PLAYER CONTROLLER
@@ -1664,104 +1663,105 @@ function hideSkeleton() {
     }
 }
 
-// Named event listeners for proper cleanup
+
 function onWaiting() {
-    // Show skeleton when video buffers (including progress bar seek)
     if (!video.paused && !video.ended) {
         showSkeleton();
     }
 }
 
 function onPlaying() {
-    // Hide skeleton only after audio sync is complete
     if (audioSyncComplete) {
         hideSkeleton();
     }
 }
 
-async function loadExternalAudioTracks(driveId) {
+function loadExternalAudioTracks(driveId) {
     const menu = document.getElementById('audioMenu');
     const audioBtn = menu ? menu.previousElementSibling : null;
-
     availableAudioTracks = [{
         label: 'D',
         localId: null,
         driveId: null
-    }]; 
+    }];
     currentAudioIdx = 0;
-
     if (audioBtn) {
         audioBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
         audioBtn.onclick = null;
     }
-
     try {
-        const res = await fetch(`/get_folder_audio/${driveId}`);
-        const tracks = await res.json();
-
-        if (Array.isArray(tracks)) {
-            tracks.forEach(track => {
-                let shortCode = 'TRK';
-                const match = track.name.match(/audio-track-([a-z0-9]+)/i);
-                if (match) shortCode = match[1].toUpperCase().substring(0, 3);
-
-                let existing = availableAudioTracks.find(t => t.label === shortCode);
-                if (existing) {
-                    if (track.source === 'local') existing.localId = track.id;
-                    else existing.driveId = track.id;
-                } else {
-                    availableAudioTracks.push({
-                        label: shortCode,
-                        localId: track.source === 'local' ? track.id : null,
-                        driveId: track.source === 'drive' ? track.id : null
+        fetch(`/get_folder_audio/${driveId}`)
+            .then(res => res.json())
+            .then(tracks => {
+                if (Array.isArray(tracks)) {
+                    tracks.forEach(track => {
+                        let shortCode = 'TRK';
+                        const match = track.name.match(/audio-track-([a-z0-9]+)/i);
+                        if (match) shortCode = match[1].toUpperCase().substring(0, 3);
+                        let existing = availableAudioTracks.find(t => t.label === shortCode);
+                        if (existing) {
+                            if (track.source === 'local') existing.localId = track.id;
+                            else existing.driveId = track.id;
+                        } else {
+                            availableAudioTracks.push({
+                                label: shortCode,
+                                localId: track.source === 'local' ? track.id : null,
+                                driveId: track.source === 'drive' ? track.id : null
+                            });
+                        }
                     });
                 }
+                let trackToSelect = availableAudioTracks[0];
+                let elementToSelect = null;
+                if (window.preferredAudioLabel) {
+                    const foundTrack = availableAudioTracks.find(t => t.label === window.preferredAudioLabel);
+                    if (foundTrack) {
+                        trackToSelect = foundTrack;
+                    }
+                }
+                menu.innerHTML = '';
+                availableAudioTracks.forEach((trackObj) => {
+                    const div = document.createElement('div');
+                    div.className = 'menu-opt';
+                    div.innerText = trackObj.label;
+                    if (trackObj.label === trackToSelect.label) {
+                        div.classList.add('selected');
+                        elementToSelect = div;
+                    }
+                    div.onclick = () => {
+                        selectAudioTrack(trackObj, div);
+                        toggleMenu('audioMenu');
+                    };
+                    menu.appendChild(div);
+                });
+                if (audioBtn) {
+                    audioBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); cycleAudio(); };
+                }
+                selectAudioTrack(trackToSelect, elementToSelect);
+            })
+            .catch(err => {
+                console.error("Audio Load Error:", err);
+                if (audioBtn) {
+                    audioBtn.innerHTML = '<span class="btn-text">D</span>';
+                    audioBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); cycleAudio(); };
+                }
+                menu.innerHTML = '';
+                const div = document.createElement('div');
+                div.className = 'menu-opt selected';
+                div.innerText = 'D';
+                div.onclick = () => {
+                    selectAudioTrack(availableAudioTracks[0], div);
+                    toggleMenu('audioMenu');
+                };
+                menu.appendChild(div);
+                selectAudioTrack(availableAudioTracks[0], null);
             });
-        }
-
-        let trackToSelect = availableAudioTracks[0];
-        let elementToSelect = null;
-
-        if (window.preferredAudioLabel) {
-            const foundTrack = availableAudioTracks.find(t => t.label === window.preferredAudioLabel);
-            if (foundTrack) {
-                trackToSelect = foundTrack;
-            }
-        }
-
-        menu.innerHTML = '';
-        
-        availableAudioTracks.forEach((trackObj) => {
-            const div = document.createElement('div');
-            div.className = 'menu-opt';
-            div.innerText = trackObj.label;
-            
-            if (trackObj.label === trackToSelect.label) {
-                div.classList.add('selected');
-                elementToSelect = div;
-            }
-            
-            div.onclick = () => {
-                selectAudioTrack(trackObj, div);
-                toggleMenu('audioMenu');
-            };
-            menu.appendChild(div);
-        });
-
-        if (audioBtn) {
-            audioBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); cycleAudio(); };
-        }
-        
-        selectAudioTrack(trackToSelect, elementToSelect);
-
     } catch (err) {
         console.error("Audio Load Error:", err);
-        
         if (audioBtn) {
             audioBtn.innerHTML = '<span class="btn-text">D</span>';
             audioBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); cycleAudio(); };
         }
-        
         menu.innerHTML = '';
         const div = document.createElement('div');
         div.className = 'menu-opt selected';
@@ -1771,116 +1771,91 @@ async function loadExternalAudioTracks(driveId) {
             toggleMenu('audioMenu');
         };
         menu.appendChild(div);
-
         selectAudioTrack(availableAudioTracks[0], null);
     }
 }
 
-async function selectAudioTrack(trackObj, element) {  
+async function selectAudioTrack(trackObj, element) {
     window.preferredAudioLabel = trackObj.label;
-
-    if (element) {  
-        document.querySelectorAll('#audioMenu .menu-opt').forEach(opt => opt.classList.remove('selected'));  
-        element.classList.add('selected');  
-    }  
-
-    const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;  
-    if (audioBtn) {
-        audioBtn.innerHTML = `<span class="btn-text">${trackObj.label}</span>`;  
+    if (element) {
+        document.querySelectorAll('#audioMenu .menu-opt').forEach(opt => opt.classList.remove('selected'));
+        element.classList.add('selected');
     }
-
-    setPlayerSyncing(true);  
-    
+    const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;
+    if (audioBtn) audioBtn.innerHTML = `<span class="btn-text">${trackObj.label}</span>`;
+    setPlayerSyncing(true);
+    hideControls(true);
     video.pause();
     externalAudio.pause();
-    
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
-
-    if (!trackObj.driveId) {  
-        video.muted = false; 
-        setPlayerSyncing(false);
+    if (!trackObj.driveId) {
+        video.muted = false;
         audioSyncComplete = true;
-        video.play()
-            .then(() => {
-                hideSkeleton();
-                if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
-            })
-            .catch(e => {
-                console.log("Play error:", e);
-                hideSkeleton();
-                showControls();
-            });
-        return;  
-    }  
-
-    try {  
-        let audioSrc = `/stream_drive/${trackObj.driveId}`;  
-        externalAudio.src = audioSrc;  
-        video.muted = true; 
-        externalAudio.load();  
-
-        externalAudio.oncanplaythrough = () => {
-            externalAudio.oncanplaythrough = null; 
-            
-            externalAudio.currentTime = video.currentTime;
-            externalAudio.playbackRate = video.playbackRate;
-
-            setTimeout(() => {
-                setPlayerSyncing(false); 
-                showToast("Audio Synced Successfully", "success");
-                
-                audioSyncComplete = true;
-                
-                externalAudio.play();
-                video.play()
-                    .then(() => {
-                        hideSkeleton();
-                        if (centerPlayBtn) {
-                            centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';  
-                        }
-                    })
-                    .catch(e => {
-                        console.log("Auto-play blocked:", e);
-                        hideSkeleton();
-                        showControls(); 
-                    });
-            }, 800); 
+        setPlayerSyncing(false);
+        hideSkeleton();
+        await video.play().catch(() => {});
+        if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+        showControls(3000);
+        return;
+    }
+    const audioSrc = `/stream_drive/${trackObj.driveId}`;
+    externalAudio.src = audioSrc;
+    externalAudio.load();
+    video.muted = true;
+    const audioReady = new Promise((resolve, reject) => {
+        const onReady = () => {
+            externalAudio.removeEventListener('canplaythrough', onReady);
+            externalAudio.removeEventListener('error', onError);
+            resolve();
         };
-
-        externalAudio.onerror = () => {  
-            showToast("Audio track failed to load. Reverting to default.", "danger");  
-            video.muted = false;  
-            setPlayerSyncing(false);
-            audioSyncComplete = true;
+        const onError = (e) => {
+            externalAudio.removeEventListener('canplaythrough', onReady);
+            externalAudio.removeEventListener('error', onError);
+            reject(e);
+        };
+        externalAudio.addEventListener('canplaythrough', onReady);
+        externalAudio.addEventListener('error', onError);
+        setTimeout(() => reject(new Error('Audio load timeout')), 5000);
+    });
+    const videoReady = new Promise((resolve) => {
+        if (video.readyState >= 3) { resolve(); return; }
+        const onCanPlay = () => {
+            video.removeEventListener('canplay', onCanPlay);
+            resolve();
+        };
+        video.addEventListener('canplay', onCanPlay);
+        setTimeout(resolve, 3000);
+    });
+    try {
+        await Promise.all([audioReady, videoReady]);
+        externalAudio.currentTime = video.currentTime;
+        externalAudio.playbackRate = video.playbackRate;
+        await Promise.all([
+            externalAudio.play(),
             video.play()
-                .then(() => {
-                    hideSkeleton();
-                    if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
-                })
-                .catch(e => {
-                    console.log(e);
-                    hideSkeleton();
-                    showControls();
-                });
-        };  
-
-    } catch (err) {  
-        console.error("Select Audio Error:", err);
-        setPlayerSyncing(false);
+        ]);
+        const drift = Math.abs(externalAudio.currentTime - video.currentTime);
+        if (drift > 0.05) {
+            externalAudio.currentTime = video.currentTime;
+        }
         audioSyncComplete = true;
-        video.muted = false;  
-        video.play()
-            .then(() => {
-                hideSkeleton();
-                if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
-            })
-            .catch(e => {
-                console.log(e);
-                hideSkeleton();
-                showControls();
-            });
-    }  
+        setPlayerSyncing(false);
+        hideSkeleton();
+        showToast("Audio Synced Successfully", "success");
+        if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+        showControls(3000);
+    } catch (err) {
+        console.error('Audio sync failed:', err);
+        video.muted = false;
+        audioSyncComplete = true;
+        setPlayerSyncing(false);
+        hideSkeleton();
+        showToast("Audio track failed. Using default.", "danger");
+        await video.play().catch(() => {});
+        if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+        showControls(3000);
+    }
 }
 
 
@@ -1889,21 +1864,17 @@ function cycleAudio() {
         showToast("No other audio tracks", "info");
         return;
     }
-    
     const currentTrackIdx = availableAudioTracks.findIndex(t => t.label === window.preferredAudioLabel);
     if (currentTrackIdx !== -1) {
         currentAudioIdx = currentTrackIdx;
     }
-
     currentAudioIdx = (currentAudioIdx + 1) % availableAudioTracks.length;
     const track = availableAudioTracks[currentAudioIdx];
-
     const menuItems = document.querySelectorAll('#audioMenu .menu-opt');
     let targetEl = null;
     menuItems.forEach(el => {
         if (el.innerText === track.label) targetEl = el;
     });
-
     selectAudioTrack(track, targetEl);
 }
 
@@ -1922,6 +1893,7 @@ function setPlayerSyncing(isSyncing) {
 }
 
 
+
 function snapSync() {
     if (externalAudio.src) {
         externalAudio.currentTime = video.currentTime;
@@ -1934,47 +1906,62 @@ function manualSnapSync() {
         showToast("Using default audio (Sync not required)", "info");
         return;
     }
-
     setPlayerSyncing(true);
-    
     video.wasPlayingBeforeSeek = !video.paused;
-    
     video.pause();
     externalAudio.pause();
-
-    snapSync(); 
-
-    setTimeout(() => {
-        ensureMediaReady();
-    }, 500);
+    externalAudio.currentTime = video.currentTime;
+    externalAudio.playbackRate = video.playbackRate;
+    
+    // Check readiness immediately, no manual timeout delay
+    ensureMediaReady();
 }
+
 
 function ensureMediaReady() {
-    setPlayerSyncing(true); 
+    setPlayerSyncing(true);
     
-    const checkReady = setInterval(() => {
+    const checkReady = () => {
+        const videoReady = video.readyState >= 3;
+        const audioReady = !externalAudio.src || externalAudio.readyState >= 3;
         
-        if (video.readyState >= 3 && (!externalAudio.src || externalAudio.readyState >= 3)) {
-            
-            clearInterval(checkReady);
-            
-            setPlayerSyncing(false);
-            
-            if (externalAudio.src && externalAudio.src !== window.location.href) {
-                 showToast("Audio Synced Successfully", "success");
+        if (videoReady && audioReady) {
+            // Final exact sync adjustment before playing to prevent initial tear
+            if (externalAudio.src && Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
+                externalAudio.currentTime = video.currentTime;
             }
-
-            setTimeout(() => {
-                if (video.wasPlayingBeforeSeek || !video.paused) {
-                    if (externalAudio.src) externalAudio.play();
-                    video.play().catch(e => console.log("Play interrupted:", e));
-                }
+            
+            externalAudio.playbackRate = video.playbackRate;
+            
+            if (video.wasPlayingBeforeSeek) {
+                const p1 = video.play();
+                const p2 = externalAudio.src ? externalAudio.play() : Promise.resolve();
                 
-                video.wasPlayingBeforeSeek = false;
-            }, 1000);
+                Promise.all([p1, p2]).then(() => {
+                    setPlayerSyncing(false); // Hide skeleton ONLY when actually playing sync
+                    video.wasPlayingBeforeSeek = false;
+                }).catch(e => {
+                    console.log("Auto-play interrupted", e);
+                    setPlayerSyncing(false);
+                });
+            } else {
+                setPlayerSyncing(false); // Hide skeleton
+            }
+            return true;
         }
-    }, 200); 
+        return false;
+    };
+    
+    if (checkReady()) return;
+    
+    // Poll smoothly without a hard timeout limit until buffers are truly ready
+    const interval = setInterval(() => {
+        if (checkReady()) {
+            clearInterval(interval);
+        }
+    }, 50);
 }
+
 
 video.addEventListener('play', () => {
     snapSync();
@@ -2031,17 +2018,22 @@ video.addEventListener('seeked', () => {
     } else {
         setPlayerSyncing(true);
         
-        setTimeout(() => {
-            setPlayerSyncing(false);
-            
-            if (video.wasPlayingBeforeSeek || !video.paused) {
-                video.play().catch(e => console.log("Native Play Error:", e));
+        const checkNativeReady = () => {
+            if (video.readyState >= 3) {
+                setPlayerSyncing(false); // Hide skeleton only when native video is ready
+                if (video.wasPlayingBeforeSeek || !video.paused) {
+                    video.play().catch(e => console.log("Native Play Error:", e));
+                }
+                video.wasPlayingBeforeSeek = false;
+            } else {
+                requestAnimationFrame(checkNativeReady);
             }
-            video.wasPlayingBeforeSeek = false;
-            
-        }, 3000); 
+        };
+        
+        checkNativeReady();
     }
 });
+
 
 video.addEventListener('waiting', () => {
     if (externalAudio.src) externalAudio.pause();
@@ -2060,7 +2052,6 @@ video.addEventListener('playing', () => {
 
 video.addEventListener('canplay', () => {
     if (!externalAudio.src || externalAudio.src === window.location.href) {
-        // Optional: Can be used to auto-hide loader if timer logic isn't strictly required
     }
 });
 
@@ -2083,7 +2074,6 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     const subContainer = document.getElementById('subListContainer');
     if (subContainer) subContainer.innerHTML = '';
     subOffset = 0;
-
     setupPlayerControls();
     syncLastPlayedTracking(filename, driveId, audioId, audioLang);
     if (audioLang) {
@@ -2139,19 +2129,11 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     if (qualityBtn) qualityBtn.innerHTML = `<span class="btn-text">${detectedRes}</span>`;
     video.src = streamUrl;
     video.load();
-
-    // Reset audio sync flag
-    audioSyncComplete = !driveId; // true for local files, false for Drive videos
-
-    // Show skeleton loader
+    audioSyncComplete = !driveId;
     showSkeleton();
-
-    // Fallback: hide skeleton after 15 seconds if still visible
     setTimeout(() => {
         hideSkeleton();
     }, 15000);
-
-    // Resume playback position
     const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
     const savedTime = localStorage.getItem(storageKey);
     if (savedTime) {
@@ -2164,12 +2146,8 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
         };
         video.addEventListener('loadedmetadata', onMetaLoad);
     }
-
-    // Video event listeners for loading/seeking
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('playing', onPlaying);
-
-    // Auto-play for local files (no external audio)
     if (!driveId) {
         video.oncanplay = function() {
             video.play()
@@ -2188,9 +2166,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
             showToast("Failed to load video", "danger");
         };
     } else {
-        // Drive videos: auto-play is handled inside selectAudioTrack
         video.oncanplay = function() {
-            // Do nothing; waiting for audio sync
         };
         video.onerror = function() {
             hideSkeleton();
@@ -2242,14 +2218,11 @@ function closePlayer() {
     video.onerror = null;
     video.oncanplay = null;
 
-    // Remove event listeners to avoid memory leaks
     video.removeEventListener('waiting', onWaiting);
     video.removeEventListener('playing', onPlaying);
 
-    // Reset audio sync flag
     audioSyncComplete = false;
 
-    // Force hide skeleton
     hideSkeleton();
 
     if (playerModalInstance) {
@@ -2279,7 +2252,6 @@ function buildPlaylistForVideo(files) {
     if (!files) return playlist;
     for (let f of files) {
         if (f.is_folder) {
-            // Recursively pull all videos from folders
             playlist = playlist.concat(buildPlaylistForVideo(f.children));
         } else if (isVideo(f.name)) {
             playlist.push(f);
@@ -2298,27 +2270,17 @@ function playNextVideo() {
         return;
     }
 
-    // Check karein ki playlist exist karti hai aur usme kam se kam ek video file hai ya nahi
     if (!window.currentPlaylist || window.currentPlaylist.length === 0) {
         return;
     }
 
-    // Current chalne wali video ki Google Drive ID nikalna
     const currentDriveId = video.getAttribute('data-drive-id');
-
-    // Playlist array mein se current video ka index number dhoondna (Find Index)
     const currentIndex = window.currentPlaylist.findIndex(v => v.gdrive_id === currentDriveId);
     
-    // Agar current video index playlist mein sahi mila (-1 nahi hai) 
-    // aur playlist mein aage abhi aur videos baaki hain (currentIndex + 1 < length)
     if (currentIndex !== -1 && currentIndex + 1 < window.currentPlaylist.length) {
-        // Agli video ka metadata array se fetch karna
         const nextVid = window.currentPlaylist[currentIndex + 1];
-        
-        // Naye video ko player mein stream karne ke liye openPlayer function ko call karna
         openPlayer(nextVid.name, nextVid.gdrive_id);
     } else {
-        // Agar aage koi video nahi hai toh screen par toast notification show karna
         showToast("You've reached the end of the loaded videos", "info");
     }
 }
@@ -2333,26 +2295,17 @@ function playPrevVideo() {
         return;
     }
 
-    // Check karein ki playlist exist karti hai aur usme kam se kam ek video file hai ya nahi
     if (!window.currentPlaylist || window.currentPlaylist.length === 0) {
         return;
     }
 
-    // Current chalne wali video ki Google Drive ID nikalna
     const currentDriveId = video.getAttribute('data-drive-id');
-
-    // Playlist array mein se current video ka index number dhoondna (Find Index)
     const currentIndex = window.currentPlaylist.findIndex(v => v.gdrive_id === currentDriveId);
     
-    // Agar current video ka index zero se bada hai, iska matlab peeche playlist mein videos maujood hain
     if (currentIndex > 0) {
-        // Picchli (Previous) video ka metadata array se fetch karna
         const prevVid = window.currentPlaylist[currentIndex - 1];
-        
-        // Picchli video ko player mein stream karne ke liye openPlayer function ko call karna
         openPlayer(prevVid.name, prevVid.gdrive_id);
     } else {
-        // Agar picche koi video nahi hai (pehli hi video chal rahi hai) toh toast notification show karna
         showToast("This is the first video", "info");
     }
 }
@@ -2800,7 +2753,6 @@ function toggleSub(enable, el) {
 }
 
 function showControls(delay) {
-    // If skeleton is visible, do nothing
     if (isSkeletonVisible) return;
 
     const bufferingIcon = document.getElementById('bufferingIcon');
@@ -2882,21 +2834,17 @@ video.addEventListener('timeupdate', () => {
         document.getElementById('currTime').innerText = fmt(video.currentTime);
         document.getElementById('durTime').innerText = fmt(video.duration);
         
-        // --- RESUME PLAYBACK LOGIC: Save current time ---
         const driveId = video.getAttribute('data-drive-id');
         const filename = videoTitle.innerText;
         const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
         
-        // Agar video khatam hone wali ho (99% se zyada), toh localStorage se hata dein taaki agli baar shuru se chale
         if (pct > 99) {
             localStorage.removeItem(storageKey);
-        } else if (video.currentTime > 5) { // Pehle 5 second ke baad hi save karna start karein
+        } else if (video.currentTime > 5) {
             localStorage.setItem(storageKey, video.currentTime);
         }
-        // ------------------------------------------------
     }
 });
-
 
 function fmt(s) { 
     if(isNaN(s) || s < 0) return "00:00"; 
@@ -2906,12 +2854,10 @@ function fmt(s) {
     let sc = Math.floor(s % 60); 
 
     if (h > 0) {
-        // Format: HH:MM:SS
         return (h < 10 ? '0' + h : h) + ':' + 
                (m < 10 ? '0' + m : m) + ':' + 
                (sc < 10 ? '0' + sc : sc);
     } else {
-        // Format: MM:SS
         return (m < 10 ? '0' + m : m) + ':' + 
                (sc < 10 ? '0' + sc : sc);
     }
@@ -3014,7 +2960,6 @@ document.addEventListener('keydown', (e) => {
     }
 });
 
-
 // =========================================================
 // 9. NAVIGATION & VIEW SWITCHING
 // =========================================================
@@ -3112,11 +3057,11 @@ function enableEditMode() {
         customInput.focus();
     }
 }
+
 // =========================================================
 // 10. SWIPE TO DELETE LOGIC (TOUCH EVENTS)
 // =========================================================
 
-// Set default sorting to 'uploaded'
 let currentSortOrder = 'uploaded';
 
 function toggleLibrarySort() {
@@ -3131,12 +3076,8 @@ function toggleLibrarySort() {
         btn.innerHTML = '<i class="bi bi-sort-alpha-down fs-6" title="Sorted by Name"></i>';
     }
     
-    // JAB BHI SORTING CHANGE HOGI, HAMESHA PAGE 1 DIKHAO
     loadSavedFiles(1); 
 }
-
-
-
 
 function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = null) {
     if (!filename) return;
@@ -3147,12 +3088,10 @@ function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = n
     if (driveId) localStorage.setItem('bolt_last_played_id', driveId);
     else localStorage.removeItem('bolt_last_played_id');
 
-    // Agar library se direct koi bhasha (audio tag) click hui hai, usko save karo
     if (audioId) {
         localStorage.setItem('bolt_last_played_audio_id', audioId);
         localStorage.setItem('bolt_last_played_audio_lang', audioLang);
     } 
-    // Agar nayi video start ki hai bina audio tag ke, toh purani video ki audio details clear kardo
     else if (driveId !== prevDriveId) {
         localStorage.removeItem('bolt_last_played_audio_id');
         localStorage.removeItem('bolt_last_played_audio_lang');
@@ -3185,4 +3124,3 @@ function renderLastPlayedSidebar() {
 document.addEventListener('DOMContentLoaded', () => {
     renderLastPlayedSidebar();
 });
-
