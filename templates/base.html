@@ -17,12 +17,10 @@
             const savedThemeName = localStorage.getItem('themeName') || 'default';
             const themeLink = document.getElementById('themeStylesheet');
             
-            // 1. Apply Dark Mode immediately
             if (savedDarkMode === 'dark') {
                 document.documentElement.setAttribute('data-bs-theme', 'dark');
             }
             
-            // 2. Apply Saved Theme immediately
             if (savedThemeName !== 'default' && themeLink) {
                 themeLink.href = `https://cdn.jsdelivr.net/npm/bootswatch@5.3.2/dist/${savedThemeName}/bootstrap.min.css`;
             }
@@ -241,7 +239,6 @@
             <div class="modal-body position-relative">
                 
                 <div class="player-wrapper" id="wrapper">
-                    <div class="spinner" id="bufferingIcon"></div>
                     
                     <div class="content-rotator" id="rotator">
                         
@@ -255,7 +252,7 @@
 
                         <div class="video-title" id="videoTitle">Video Title</div>
                         
-                        <video id="video" crossorigin="anonymous" playsinline></video>
+                        <video id="video" crossorigin="anonymous" playsinline disableRemotePlayback></video>
                         
                         <div class="controls-container" id="controls">
                             
@@ -275,12 +272,11 @@
                                         </div>
                                     </div>
                                     
-                            <div style="position:relative">
-    <button onclick="manualSnapSync()" title="Manual Audio Sync">
-        <i class="fas fa-sync-alt"></i>
-    </button>
-</div>
-        
+                                    <div style="position:relative">
+                                        <button onclick="manualSnapSync()" title="Manual Audio Sync">
+                                            <i class="fas fa-sync-alt"></i>
+                                        </button>
+                                    </div>
                                     
                                     <div style="position:relative">
                                         <button onclick="toggleMenu('subMenu')"><i class="fas fa-closed-captioning"></i></button>
@@ -314,6 +310,16 @@
                                 </div>
                                 <span id="durTime">00:00</span>
                             </div>
+                        </div>
+                    </div>
+
+                    <!-- Skeleton Loader for Video Player -->
+                    <div id="playerSkeleton" class="player-skeleton-overlay hidden">
+                        <div class="skeleton-content">
+                            <div class="skeleton-play-icon">
+                                <i class="fas fa-play"></i>
+                            </div>
+                            <div class="skeleton-progress-bar"></div>
                         </div>
                     </div>
                 </div>
