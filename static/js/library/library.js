@@ -1,0 +1,369 @@
+// Saved-file library rendering and file metadata helpers.
+
+function getFileIcon(filename) {
+    if (!filename) return 'bi-file-earmark-fill text-secondary';
+    const ext = filename.split('.').pop().toLowerCase();
+    
+    const iconMap = {
+        'zip': 'bi-file-earmark-zip-fill text-warning',
+        'rar': 'bi-file-earmark-zip-fill text-warning',
+        '7z': 'bi-file-earmark-zip-fill text-warning',
+        'tar': 'bi-file-earmark-zip-fill text-warning',
+        'gz':  'bi-file-earmark-zip-fill text-warning',
+        'bz2': 'bi-file-earmark-zip-fill text-warning',
+        'mp4': 'bi-file-earmark-play-fill text-danger',
+        'mkv': 'bi-file-earmark-play-fill text-danger',
+        'webm':'bi-file-earmark-play-fill text-danger',
+        'mov': 'bi-file-earmark-play-fill text-danger',
+        'avi': 'bi-file-earmark-play-fill text-danger',
+        'm4v': 'bi-file-earmark-play-fill text-danger',
+        'mp3': 'bi-file-earmark-music-fill text-info',
+        'wav': 'bi-file-earmark-music-fill text-info',
+        'm4a': 'bi-file-earmark-music-fill text-info',
+        'flac':'bi-file-earmark-music-fill text-info',
+        'aac': 'bi-file-earmark-music-fill text-info',
+        'doc': 'bi-file-earmark-word-fill text-primary',
+        'docx':'bi-file-earmark-word-fill text-primary',
+        'pdf': 'bi-file-earmark-pdf-fill text-danger',
+        'xls': 'bi-file-earmark-excel-fill text-success',
+        'xlsx':'bi-file-earmark-excel-fill text-success',
+        'ppt': 'bi-file-earmark-ppt-fill text-warning',
+        'pptx':'bi-file-earmark-ppt-fill text-warning',
+        'txt': 'bi-file-earmark-text-fill text-secondary',
+        'jpg': 'bi-file-earmark-image-fill text-success',
+        'jpeg':'bi-file-earmark-image-fill text-success',
+        'png': 'bi-file-earmark-image-fill text-success',
+        'gif': 'bi-file-earmark-image-fill text-success',
+        'webp':'bi-file-earmark-image-fill text-success',
+        'py': 'bi-file-earmark-code-fill text-primary',
+        'js': 'bi-file-earmark-code-fill text-warning',
+        'html':'bi-file-earmark-code-fill text-danger',
+        'css': 'bi-file-earmark-code-fill text-info'
+    };
+    return iconMap[ext] || 'bi-file-earmark-fill text-secondary';
+}
+
+function isVideo(filename) {
+    if (!filename) return false;
+    const ext = filename.split('.').pop().toLowerCase();
+    return ['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v'].includes(ext);
+}
+
+function buildIntentLink(fileUrl, title) {
+    let rawUrl = fileUrl.replace(/^https?:\/\//, '');
+    const scheme = fileUrl.startsWith('https') ? 'https' : 'http';
+    return `intent://${rawUrl}#Intent;scheme=${scheme};action=android.intent.action.VIEW;type=video/*;S.title=${encodeURIComponent(title)};end`;
+}
+
+function triggerSubtitleUpload(fileId) {
+    subtitleUploadTargetId = fileId;
+    document.getElementById('librarySubFileInput').click();
+}
+
+function loadSavedFiles(page = currentLibraryPage) {
+    currentLibraryPage = page;
+    const refreshIcon = document.getElementById('refreshIcon');
+    if (refreshIcon) refreshIcon.classList.add('rotate-anim');
+
+    const c = document.getElementById('savedFilesList');
+    if (!c) return;
+
+    function renderSkeleton(count = 5) {
+        let html = '';
+        for (let i = 0; i < count; i++) {
+            html += `
+                <div class="skeleton-item skeleton-pulse">
+                    <div class="skeleton-icon"></div>
+                    <div style="flex-grow: 1;">
+                        <div class="skeleton-line medium"></div>
+                        <div class="skeleton-line short" style="margin-top: 0.3rem;"></div>
+                        <div class="d-flex gap-2 mt-1">
+                            <div class="skeleton-line" style="width: 20%;"></div>
+                            <div class="skeleton-line" style="width: 20%;"></div>
+                            <div class="skeleton-line" style="width: 20%;"></div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+        c.innerHTML = html;
+    }
+    renderSkeleton(6);
+
+    const startTime = Date.now();
+
+    fetch(`/list_files?page=${page}&sort=${currentSortOrder}&locked=${isLibraryLocked}`)
+    .then(r => r.json())
+    .then(data => {
+        const elapsed = Date.now() - startTime;
+        const minDisplay = 300;
+        const delay = Math.max(0, minDisplay - elapsed);
+
+        setTimeout(() => {
+            window.currentLibraryFiles = data.files;
+            if (data.files.length === 0 && data.page === 1) {
+                c.innerHTML = '<div class="text-center text-muted p-3 small">No active downloads finished yet.</div>';
+            } else {
+                const activeExtractions = new Set();
+                document.querySelectorAll('.download-item').forEach(item => {
+                    if (item.getAttribute('data-phase') === 'extracting' || item.getAttribute('data-phase') === 'unzipping') {
+                        const nameEl = item.querySelector('.filename');
+                        if (nameEl) activeExtractions.add(nameEl.innerText.trim());
+                    }
+                });
+
+                const generateHtml = (file, level = 0) => {
+                    if (file.is_folder) {
+                        const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
+                        
+                        if (level === 0) {
+                            const isFolderLocked = lockedFolders.includes(file.gdrive_id);
+                            const hideClass = (isFolderLocked && isLibraryLocked) ? 'locked-item-hidden' : '';
+
+                            return `
+                            <div class="swipe-container root-folder-swipe mb-2 ${hideClass}" data-id="${file.gdrive_id}" data-name="${file.name.replace(/'/g, "\\'")}">
+                                <div class="swipe-background-lock" onclick="toggleFolderLock('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
+                                    <i class="bi ${isFolderLocked ? 'bi-unlock-fill' : 'bi-lock-fill'}"></i>
+                                </div>
+                                <div class="swipe-background" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
+                                    <i class="bi bi-trash3-fill"></i>
+                                </div>
+                                <div class="swipe-content card m-0" id="file-${file.gdrive_id}">
+                                    <div class="card-body p-0 position-relative">
+                                        <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                            <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
+                                            <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
+                                                <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
+                                                <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
+                                            </div>
+                                            <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
+                                        </button>
+                                        <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                            ${childrenHtml}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>`;
+                        } else {
+                            return `
+                            <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
+                                <div class="card-body p-0 position-relative">
+                                    <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                        <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
+                                        <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
+                                            <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
+                                            <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
+                                        </div>
+                                        <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
+                                    </button>
+                                    <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                        ${childrenHtml}
+                                    </div>
+                                </div>
+                            </div>`;
+                        }
+                    } else {
+                        const iconClass = getFileIcon(file.name);
+                        const showPlay = isVideo(file.name);
+                        const langs = file.audio_langs_data || [];
+                        let langTags = '';
+                        if (langs.length > 0 || file.has_subs) {
+                            langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">`;
+                            if (langs.length > 0) {
+                                langTags += langs.map(l => `
+                                    <div class="position-relative d-inline-block me-2 mb-1 mt-1">
+                                        <span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" 
+                                              style="font-size:0.65rem; cursor:pointer;" 
+                                              onclick="event.stopPropagation(); openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}', '${l.id}', '${l.lang}');">
+                                            <i class="bi bi-music-note me-1"></i>${l.lang}
+                                        </span>
+                                        <button type="button" class="btn btn-sm text-danger position-absolute top-0 start-100 translate-middle p-0 border-0 bg-transparent lh-1" 
+                                                style="font-size: 0.75rem; z-index: 2; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center;" 
+                                                onclick="event.stopPropagation(); confirmDeleteAudio('${l.id}', '${l.lang}', '${file.name.replace(/'/g, "\\'")}');">
+                                            <i class="bi bi-x-circle-fill" style="margin-top: -1px;"></i>
+                                        </button>
+                                    </div>
+                                `).join('');
+                            }
+                            if (file.has_subs) {
+                                langTags += `
+                                    <div class="position-relative d-inline-block me-2 mb-1 mt-1">
+                                        <span class="badge bg-info border border-info bg-opacity-10 text-info" style="font-size:0.65rem; cursor:default;">
+                                            <i class="bi bi-chat-left-text me-1"></i>SUBS
+                                        </span>
+                                    </div>
+                                `;
+                            }
+                            langTags += `</div>`;
+                        }
+                        const downloadBtn = file.gdrive_id ? `<a href="/download_drive/${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem;"><i class="bi bi-cloud-download"></i></a>` : '';
+                        const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')"><i class="bi bi-play-circle-fill"></i></button>` : '';
+                        
+                        let extractBtn = '';
+                        const isExtracting = Array.from(activeExtractions).some(extName => extName.includes(file.name));
+
+                        if (showPlay) {
+                            if (isExtracting) {
+                                extractBtn = `<button class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" disabled><div class="spinner-border spinner-border-sm text-secondary" role="status"></div></button>`;
+                            } else if (file.has_audio) {
+                                extractBtn = `<button class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem; cursor: default;"><i class="bi bi-check-circle-fill"></i></button>`;
+                            } else {
+                                extractBtn = `<button id="extract-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractAudio('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-music-note-list"></i></button>`;
+                            }
+                        }
+
+                        let subUploadBtn = '';
+                        if (langs.length > 0 && !file.has_subs) {
+                            subUploadBtn = `<button class="btn btn-sm btn-outline-info border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="triggerSubtitleUpload('${file.gdrive_id}')" title="Upload Subtitles"><i class="bi bi-cloud-upload"></i></button>`;
+                        }
+
+                        return `
+                        <div class="p-1 d-flex align-items-center border-bottom border-light" id="file-${file.gdrive_id}" style="margin-left: ${level * 10}px;">
+                            <span class="me-2 flex-shrink-0" style="font-size: 1.1rem;"><i class="bi ${iconClass}"></i></span>
+                            <div class="w-100 overflow-hidden" style="min-width: 0;">
+                                <div class="fw-bold text-truncate lh-1" style="font-size: 0.75rem;" title="${file.name}">${file.name}</div>
+                                ${langTags}
+                                <div class="d-flex align-items-center justify-content-between mt-1">
+                                    <span class="text-muted flex-shrink-0" style="font-size: 0.65rem;">${formatBytes(file.size)}</span>
+                                    <div class="d-flex gap-1 flex-wrap justify-content-end flex-grow-1 ms-2">
+                                        ${extractBtn}
+                                        ${subUploadBtn}
+                                        ${downloadBtn}
+                                        ${playBtn}
+                                        <button class="btn btn-sm btn-outline-danger border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-trash"></i></button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>`;
+                    }
+                };
+
+                let html = data.files.map(f => generateHtml(f)).join('');
+
+                if (data.total_pages > 1) {
+                    let paginationHtml = `
+                    <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
+                        <button class="btn btn-sm btn-outline-primary" ${data.page <= 1 ? 'disabled' : ''} onclick="loadSavedFiles(${data.page - 1})">
+                            <i class="bi bi-chevron-left"></i>
+                        </button>
+                        <span class="text-muted small fw-bold">Page ${data.page} of ${data.total_pages}</span>
+                        <button class="btn btn-sm btn-outline-primary" ${data.page >= data.total_pages ? 'disabled' : ''} onclick="loadSavedFiles(${data.page + 1})">
+                            <i class="bi bi-chevron-right"></i>
+                        </button>
+                    </div>`;
+                    html += paginationHtml;
+                }
+
+                c.innerHTML = html;
+                attachSwipeListeners();
+            }
+            if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
+        }, delay);
+    })
+    .catch(err => {
+        c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${page})">Retry</a></div>`;
+        if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
+    });
+}
+
+function setupSubtitleUpload() {
+    const fileInput = document.getElementById('librarySubFileInput');
+    if (fileInput) {
+        fileInput.addEventListener('change', function() {
+            if (this.files.length === 0 || !subtitleUploadTargetId) return;
+            const file = this.files[0];
+            const formData = new FormData();
+            formData.append('file', file);
+
+            showToast('Uploading subtitle...', 'info');
+
+            fetch(`/upload_sub/${subtitleUploadTargetId}`, {
+                method: 'POST',
+                body: formData
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    showToast('Subtitle uploaded successfully!', 'success');
+                    loadSavedFiles();
+                } else {
+                    showToast('Upload failed: ' + (data.error || 'Unknown error'), 'danger');
+                }
+            })
+            .catch(err => {
+                showToast('Network error', 'danger');
+            })
+            .finally(() => {
+                this.value = '';
+                subtitleUploadTargetId = null;
+            });
+        });
+    }
+}function attachSwipeListeners() {
+    document.querySelectorAll('.root-folder-swipe').forEach(container => {
+        const content = container.querySelector('.swipe-content');
+
+        let startX = 0;
+        let currentX = 0;
+        let isDragging = false;
+
+        const maxSwipe = 80;
+        const swipeThreshold = 60;
+
+        content.addEventListener('touchstart', (e) => {
+            const folderId = container.dataset.id;
+            const children = document.getElementById(`children-${folderId}`);
+
+            if (children && !children.classList.contains('d-none')) {
+                isDragging = false;
+                return;
+            }
+
+            startX = e.touches[0].clientX;
+            currentX = 0;
+            isDragging = true;
+            content.style.transition = 'none';
+        }, { passive: true });
+
+        content.addEventListener('touchmove', (e) => {
+            if (!isDragging) return;
+
+            currentX = e.touches[0].clientX - startX;
+
+            let translate = Math.max(-maxSwipe, Math.min(currentX, maxSwipe));
+            content.style.transform = `translateX(${translate}px)`;
+
+            if (translate < -10) {
+                container.classList.add('is-swiping');
+                container.classList.remove('is-swiping-right');
+            } else if (translate > 10) {
+                container.classList.add('is-swiping-right');
+                container.classList.remove('is-swiping');
+            } else {
+                container.classList.remove('is-swiping', 'is-swiping-right');
+            }
+        }, { passive: true });
+
+        content.addEventListener('touchend', () => {
+            if (!isDragging) return;
+
+            isDragging = false;
+            content.style.transition = 'transform .25s ease';
+
+            if (currentX <= -swipeThreshold) {
+                content.style.transform = `translateX(-${maxSwipe}px)`;
+                container.classList.add('is-swiping');
+                container.classList.remove('is-swiping-right');
+            } else if (currentX >= swipeThreshold) {
+                content.style.transform = `translateX(${maxSwipe}px)`;
+                container.classList.add('is-swiping-right');
+                container.classList.remove('is-swiping');
+            } else {
+                content.style.transform = 'translateX(0)';
+                setTimeout(() => {
+                    container.classList.remove('is-swiping', 'is-swiping-right');
+                }, 250);
+            }
+        });
+    });
+}
