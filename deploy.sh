@@ -1,30 +1,40 @@
 #!/bin/bash
 
-set -e
+set -Eeuo pipefail
+
 
 # ============================================================
-# CURL DEPLOYMENT
+# 0. CONFIGURATION
 # ============================================================
 
-WORKER_NAME="${WORKER_NAME:-curl-v2}"
+WORKER_NAME="${WORKER_NAME:-az-curl-v2}"
 APP_PORT="${APP_PORT:-5000}"
 GATEKEEPER_PORT="${GATEKEEPER_PORT:-10000}"
 
+APP_DIR="$HOME/curl"
+DATA_DIR="$HOME/curl-data"
+GATEKEEPER_DIR="$HOME/gatekeeper"
+
+APP_CONTAINER="curl_container"
+GATEKEEPER_CONTAINER="gatekeeper-v2"
+CLOUDFLARED_CONTAINER="cloudflared3"
+
 DEPLOY_ENV="/tmp/curl-deploy.env"
+ARCHIVE="/tmp/curl.tar.gz"
 
 echo ""
-echo "=========================================="
-echo "          CURL DEPLOYMENT"
-echo "=========================================="
+echo "============================================================"
+echo "                CURL DEPLOYMENT START"
+echo "============================================================"
+echo ""
+echo "WORKER_NAME       = $WORKER_NAME"
+echo "APP_PORT          = $APP_PORT"
+echo "GATEKEEPER_PORT   = $GATEKEEPER_PORT"
 echo ""
 
-echo "Worker Name      : $WORKER_NAME"
-echo "Application Port : $APP_PORT"
-echo "Gatekeeper Port  : $GATEKEEPER_PORT"
-echo ""
 
 # ============================================================
-# 1. CHECK ENVIRONMENT FILE
+# 1. LOAD DEPLOYMENT SECRETS
 # ============================================================
 
 if [ ! -f "$DEPLOY_ENV" ]; then
@@ -34,317 +44,336 @@ fi
 
 chmod 600 "$DEPLOY_ENV"
 
+set -a
 source "$DEPLOY_ENV"
+set +a
+
 
 # ============================================================
-# 2. CHECK REQUIRED SECRETS
+# 2. DECODE SECRETS
 # ============================================================
 
-for VAR in \
-    SECRET_KEY_B64 \
-    WORKER_SECRET_B64 \
-    CLOUDFLARE_API_TOKEN_B64 \
-    GOOGLE_TOKEN_JSON_B64 \
-    GOOGLE_CLIENT_SECRETS_JSON_B64
-do
+if [ -z "${SECRET_KEY_B64:-}" ]; then
+    echo "ERROR: SECRET_KEY_B64 missing."
+    exit 1
+fi
 
-    if [ -z "${!VAR:-}" ]; then
-        echo "ERROR: $VAR is missing."
-        exit 1
-    fi
+if [ -z "${WORKER_SECRET_B64:-}" ]; then
+    echo "ERROR: WORKER_SECRET_B64 missing."
+    exit 1
+fi
 
-done
+if [ -z "${CLOUDFLARE_API_TOKEN_B64:-}" ]; then
+    echo "ERROR: CLOUDFLARE_API_TOKEN_B64 missing."
+    exit 1
+fi
 
-# ============================================================
-# 3. DECODE APPLICATION SECRET
-# ============================================================
+if [ -z "${GOOGLE_TOKEN_JSON_B64:-}" ]; then
+    echo "ERROR: GOOGLE_TOKEN_JSON_B64 missing."
+    exit 1
+fi
 
-SECRET_KEY="$(
-    printf '%s' "$SECRET_KEY_B64" |
-    base64 -d
-)"
+if [ -z "${GOOGLE_CLIENT_SECRETS_JSON_B64:-}" ]; then
+    echo "ERROR: GOOGLE_CLIENT_SECRETS_JSON_B64 missing."
+    exit 1
+fi
 
-# ============================================================
-# 4. DECODE WORKER SECRET
-# ============================================================
 
-WORKER_SECRET="$(
-    printf '%s' "$WORKER_SECRET_B64" |
-    base64 -d
-)"
+SECRET_KEY="$(printf '%s' "$SECRET_KEY_B64" | base64 -d)"
+WORKER_SECRET="$(printf '%s' "$WORKER_SECRET_B64" | base64 -d)"
+CLOUDFLARE_API_TOKEN="$(printf '%s' "$CLOUDFLARE_API_TOKEN_B64" | base64 -d)"
+
 
 # ============================================================
-# 5. DECODE CLOUDFLARE TOKEN
+# 3. CREATE PERSISTENT DATA DIRECTORY
 # ============================================================
 
-CLOUDFLARE_API_TOKEN="$(
-    printf '%s' "$CLOUDFLARE_API_TOKEN_B64" |
-    base64 -d
-)"
+echo "Creating persistent data directory..."
 
-export CLOUDFLARE_API_TOKEN
+mkdir -p "$DATA_DIR"
 
-# ============================================================
-# 6. PROJECT DIRECTORY
-# ============================================================
+chmod 700 "$DATA_DIR"
 
-mkdir -p ~/curl
-
-cd ~/curl
 
 # ============================================================
-# 7. UPDATE APPLICATION FILES
+# 4. PRESERVE / CREATE GOOGLE TOKEN
 # ============================================================
 
-echo ""
-echo "=========================================="
-echo "       UPDATING APPLICATION FILES"
-echo "=========================================="
+echo "Preparing Google Drive credentials..."
 
-rm -rf ~/curl/*
+if [ ! -s "$DATA_DIR/token.json" ]; then
 
-tar -xzf /tmp/curl-deployment.tar.gz \
-    -C ~/curl
+    echo "No persistent token.json found."
+    echo "Creating token.json from GitHub Secret..."
 
-# Git archive can contain hidden .github etc.
-# Remove deployment archive leftovers if any.
-
-rm -f ~/curl/token.json
-rm -f ~/curl/client_secrets.json
-
-echo "Application files updated."
-
-# ============================================================
-# 8. GOOGLE DRIVE CREDENTIALS
-#
-# IMPORTANT:
-#
-# token.json is persisted on the SERVER.
-#
-# If it already exists:
-#   keep existing token
-#
-# If it does not exist:
-#   create it from GitHub Secret
-#
-# This allows Google token refreshes to survive deployments.
-# ============================================================
-
-echo ""
-echo "=========================================="
-echo "       CONFIGURING GOOGLE DRIVE"
-echo "=========================================="
-
-GOOGLE_TOKEN_PATH="$HOME/curl/token.json"
-GOOGLE_CLIENT_PATH="$HOME/curl/client_secrets.json"
-
-# ------------------------------------------------------------
-# token.json
-# ------------------------------------------------------------
-
-if [ -s "$GOOGLE_TOKEN_PATH" ]; then
-
-    echo "Existing token.json found."
-    echo "Keeping existing Google token."
+    printf '%s' "$GOOGLE_TOKEN_JSON_B64" \
+        | base64 -d \
+        > "$DATA_DIR/token.json"
 
 else
 
-    echo "Creating token.json from GitHub Secret..."
-
-    printf '%s' "$GOOGLE_TOKEN_JSON_B64" |
-        base64 -d > "$GOOGLE_TOKEN_PATH"
+    echo "Existing persistent token.json found."
+    echo "Keeping existing Google OAuth token."
 
 fi
 
-# ------------------------------------------------------------
-# client_secrets.json
-# ------------------------------------------------------------
-
-echo "Creating client_secrets.json..."
-
-printf '%s' "$GOOGLE_CLIENT_SECRETS_JSON_B64" |
-    base64 -d > "$GOOGLE_CLIENT_PATH"
-
-chmod 600 "$GOOGLE_TOKEN_PATH"
-chmod 600 "$GOOGLE_CLIENT_PATH"
-
-# ------------------------------------------------------------
-# VALIDATE FILES
-# ------------------------------------------------------------
-
-if [ ! -s "$GOOGLE_TOKEN_PATH" ]; then
-    echo "ERROR: token.json is missing or empty."
-    exit 1
-fi
-
-if [ ! -s "$GOOGLE_CLIENT_PATH" ]; then
-    echo "ERROR: client_secrets.json is missing or empty."
-    exit 1
-fi
-
-echo "Google Drive credentials ready."
 
 # ============================================================
-# 9. REMOVE OLD APPLICATION CONTAINER
+# 5. PRESERVE / CREATE CLIENT SECRETS
+# ============================================================
+
+if [ ! -s "$DATA_DIR/client_secrets.json" ]; then
+
+    echo "No persistent client_secrets.json found."
+    echo "Creating from GitHub Secret..."
+
+    printf '%s' "$GOOGLE_CLIENT_SECRETS_JSON_B64" \
+        | base64 -d \
+        > "$DATA_DIR/client_secrets.json"
+
+else
+
+    echo "Existing persistent client_secrets.json found."
+    echo "Keeping existing client secrets."
+
+fi
+
+
+chmod 600 \
+    "$DATA_DIR/token.json" \
+    "$DATA_DIR/client_secrets.json"
+
+
+echo "Google credentials ready."
+
+
+# ============================================================
+# 6. UPDATE APPLICATION SOURCE
 # ============================================================
 
 echo ""
-echo "=========================================="
-echo "       BUILDING CURL APPLICATION"
-echo "=========================================="
+echo "Updating application source..."
 
-sudo docker rm -f curl_container 2>/dev/null || true
+mkdir -p "$APP_DIR"
+
+if [ ! -f "$ARCHIVE" ]; then
+    echo "ERROR: $ARCHIVE not found."
+    exit 1
+fi
+
+
+# IMPORTANT:
+# token.json/client_secrets.json are NOT stored inside
+# application source directory anymore.
+#
+# Therefore it is safe to replace application files.
+
+find "$APP_DIR" -mindepth 1 -maxdepth 1 \
+    ! -name '.git' \
+    -exec rm -rf {} +
+
+
+tar -xzf "$ARCHIVE" -C "$APP_DIR"
+
+
+echo "Application source updated."
+
+
+# ============================================================
+# 7. VERIFY GOOGLE FILES
+# ============================================================
+
+echo ""
+echo "Checking persistent Google files..."
+
+ls -lah \
+    "$DATA_DIR/token.json" \
+    "$DATA_DIR/client_secrets.json"
+
+
+# ============================================================
+# 8. CHECK DOCKER
+# ============================================================
+
+if ! command -v docker >/dev/null 2>&1; then
+    echo "ERROR: Docker is not installed."
+    exit 1
+fi
+
+
+# ============================================================
+# 9. STOP OLD APP CONTAINER
+# ============================================================
+
+echo ""
+echo "Stopping old application container..."
+
+sudo docker rm -f "$APP_CONTAINER" 2>/dev/null || true
+
 
 # ============================================================
 # 10. BUILD DOCKER IMAGE
 # ============================================================
 
+echo ""
+echo "Building Docker image..."
+
+cd "$APP_DIR"
+
 sudo docker build \
     --no-cache \
     -t curl-app .
 
+
 # ============================================================
-# 11. START APPLICATION
+# 11. START APPLICATION CONTAINER
 # ============================================================
 
 echo ""
-echo "Starting application on port $APP_PORT..."
+echo "Starting application container..."
 
 sudo docker run -d \
-    --name curl_container \
-    -e PORT="$APP_PORT" \
-    -e SECRET_KEY="$SECRET_KEY" \
-    -v "$GOOGLE_TOKEN_PATH:/app/token.json" \
-    -v "$GOOGLE_CLIENT_PATH:/app/client_secrets.json" \
+    --name "$APP_CONTAINER" \
+    -e "PORT=$APP_PORT" \
+    -e "SECRET_KEY=$SECRET_KEY" \
     -p "$APP_PORT:$APP_PORT" \
+    -v "$DATA_DIR/token.json:/app/token.json" \
+    -v "$DATA_DIR/client_secrets.json:/app/client_secrets.json" \
     curl-app
 
-sleep 4
 
 # ============================================================
-# 12. CHECK APPLICATION
-# ============================================================
-
-if ! sudo docker ps \
-    --format '{{.Names}}' |
-    grep -qx 'curl_container'
-then
-
-    echo ""
-    echo "ERROR: curl_container failed."
-
-    sudo docker logs curl_container 2>&1 |
-        tail -n 100
-
-    exit 1
-fi
-
-echo ""
-echo "Application started successfully."
-echo "Application: $APP_PORT"
-
-# ============================================================
-# 13. NGINX GATEKEEPER
+# 12. WAIT FOR APPLICATION
 # ============================================================
 
 echo ""
-echo "=========================================="
-echo "       CONFIGURING NGINX"
-echo "=========================================="
+echo "Waiting for application..."
 
-mkdir -p ~/gatekeeper
+sleep 5
+
 
 # ============================================================
-# 14. 403 PAGE
+# 13. VERIFY GOOGLE FILES INSIDE CONTAINER
 # ============================================================
 
-cat > ~/gatekeeper/403.html <<'EOF'
+echo ""
+echo "Verifying Google files inside Docker..."
+
+sudo docker exec "$APP_CONTAINER" \
+    ls -lah \
+    /app/token.json \
+    /app/client_secrets.json
+
+
+# ============================================================
+# 14. CREATE GATEKEEPER DIRECTORY
+# ============================================================
+
+echo ""
+echo "Setting up Nginx gatekeeper..."
+
+mkdir -p "$GATEKEEPER_DIR"
+
+
+# ============================================================
+# 15. CREATE 403 PAGE
+# ============================================================
+
+cat > "$GATEKEEPER_DIR/403.html" <<'EOF'
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>403 - Forbidden</title>
 
-<meta charset="UTF-8">
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family:
+                'Segoe UI',
+                Tahoma,
+                Geneva,
+                Verdana,
+                sans-serif;
 
-<meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0"
->
+            background-color: #0f172a;
+            color: #f8fafc;
 
-<title>403 - Forbidden</title>
+            display: flex;
+            align-items: center;
+            justify-content: center;
 
-<style>
+            height: 100vh;
+            text-align: center;
+        }
 
-body {
-    margin: 0;
-    padding: 0;
-    font-family:
-        'Segoe UI',
-        Tahoma,
-        Geneva,
-        Verdana,
-        sans-serif;
-    background-color: #0f172a;
-    color: #f8fafc;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 100vh;
-    text-align: center;
-}
+        .container {
+            background: #1e293b;
 
-.container {
-    background: #1e293b;
-    padding: 50px;
-    border-radius: 12px;
-    box-shadow: 0 10px 25px rgba(0,0,0,0.5);
-    border-top: 5px solid #ef4444;
-}
+            padding: 50px;
 
-h1 {
-    font-size: 100px;
-    margin: 0;
-    color: #ef4444;
-}
+            border-radius: 12px;
 
-h2 {
-    font-size: 28px;
-    margin: 10px 0 0;
-    font-weight: 500;
-    color: #94a3b8;
-}
+            box-shadow:
+                0 10px 25px rgba(0,0,0,0.5);
 
-</style>
+            border-top:
+                5px solid #ef4444;
+        }
 
+        h1 {
+            font-size: 100px;
+            margin: 0;
+
+            color: #ef4444;
+
+            text-shadow:
+                0 0 20px rgba(239,68,68,0.4);
+        }
+
+        h2 {
+            font-size: 28px;
+            margin: 10px 0 0;
+
+            font-weight: 500;
+
+            color: #94a3b8;
+        }
+    </style>
 </head>
 
 <body>
 
 <div class="container">
 
-<h1>403</h1>
+    <h1>403</h1>
 
-<h2>Forbidden</h2>
+    <h2>Forbidden</h2>
 
 </div>
 
 </body>
-
 </html>
 EOF
 
-chmod 600 ~/gatekeeper/403.html
 
 # ============================================================
-# 15. NGINX CONFIG
+# 16. CREATE NGINX CONFIG
 # ============================================================
 
-cat > ~/gatekeeper/default.conf <<EOF
+cat > "$GATEKEEPER_DIR/default.conf" <<EOF
 server {
 
-    listen ${GATEKEEPER_PORT};
+    listen $GATEKEEPER_PORT;
 
     server_name _;
+
+
+    # ========================================================
+    # CUSTOM 403 PAGE
+    # ========================================================
 
     error_page 403 /403.html;
 
@@ -355,17 +384,25 @@ server {
         internal;
     }
 
+
+    # ========================================================
+    # APPLICATION
+    # ========================================================
+
     location / {
 
-        if (\$http_x_worker_secret != "${WORKER_SECRET}") {
+        # Worker secret check
+        if (\$http_x_worker_secret != "$WORKER_SECRET") {
 
             return 403;
         }
 
-        proxy_pass http://127.0.0.1:${APP_PORT};
 
-        proxy_http_version 1.1;
+        # Forward traffic to Flask/Gunicorn
+        proxy_pass http://127.0.0.1:$APP_PORT;
 
+
+        # Standard proxy headers
         proxy_set_header Host \$host;
 
         proxy_set_header X-Real-IP \$remote_addr;
@@ -374,150 +411,200 @@ server {
 
         proxy_set_header X-Forwarded-Proto \$scheme;
 
+
+        # WebSocket / Socket.IO support
+        proxy_http_version 1.1;
+
         proxy_set_header Upgrade \$http_upgrade;
 
         proxy_set_header Connection "upgrade";
 
-        proxy_read_timeout 3600;
 
-        proxy_send_timeout 3600;
+        # Longer timeout for downloads
+        proxy_connect_timeout 60s;
+
+        proxy_send_timeout 3600s;
+
+        proxy_read_timeout 3600s;
     }
 }
 EOF
 
-chmod 600 ~/gatekeeper/default.conf
 
 # ============================================================
-# 16. START NGINX
+# 17. STOP OLD NGINX
 # ============================================================
 
-sudo docker rm -f gatekeeper-v2 2>/dev/null || true
+echo ""
+echo "Restarting Nginx gatekeeper..."
+
+sudo docker rm -f "$GATEKEEPER_CONTAINER" 2>/dev/null || true
+
+
+# ============================================================
+# 18. START NGINX
+# ============================================================
 
 sudo docker run -d \
     --network host \
-    --name gatekeeper-v2 \
-    -v ~/gatekeeper/default.conf:/etc/nginx/conf.d/default.conf:ro \
-    -v ~/gatekeeper/403.html:/usr/share/nginx/html/403.html:ro \
+    --name "$GATEKEEPER_CONTAINER" \
+    -v "$GATEKEEPER_DIR/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+    -v "$GATEKEEPER_DIR/403.html:/usr/share/nginx/html/403.html:ro" \
     nginx:alpine
+
+
+# ============================================================
+# 19. WAIT FOR NGINX
+# ============================================================
 
 sleep 3
 
-if ! sudo docker ps \
-    --format '{{.Names}}' |
-    grep -qx 'gatekeeper-v2'
-then
 
-    echo ""
-    echo "ERROR: Nginx failed."
+# ============================================================
+# 20. VERIFY PORTS
+# ============================================================
 
-    sudo docker logs gatekeeper-v2 2>&1 |
-        tail -n 100
+echo ""
+echo "Checking application and gatekeeper..."
 
-    exit 1
+if ! sudo ss -ltn | grep -q ":$APP_PORT "; then
+
+    echo "WARNING: Application port $APP_PORT not detected."
+
 fi
 
-echo ""
-echo "Nginx started successfully."
-echo "Gatekeeper: $GATEKEEPER_PORT"
+
+if ! sudo ss -ltn | grep -q ":$GATEKEEPER_PORT "; then
+
+    echo "ERROR: Gatekeeper port $GATEKEEPER_PORT not detected."
+
+    sudo docker logs "$GATEKEEPER_CONTAINER" --tail 50
+
+    exit 1
+
+fi
+
 
 # ============================================================
-# 17. CLOUDFLARE QUICK TUNNEL
+# 21. START CLOUDFLARE QUICK TUNNEL
 # ============================================================
 
 echo ""
-echo "=========================================="
-echo "       STARTING CLOUDFLARE TUNNEL"
-echo "=========================================="
+echo "Starting NEW Cloudflare Quick Tunnel..."
 
-sudo docker rm -f cloudflared3 2>/dev/null || true
+
+sudo docker rm -f "$CLOUDFLARED_CONTAINER" 2>/dev/null || true
+
 
 sudo docker run -d \
     --network host \
-    --name cloudflared3 \
+    --name "$CLOUDFLARED_CONTAINER" \
     cloudflare/cloudflared:latest \
     tunnel \
     --no-autoupdate \
     --protocol http2 \
-    --url "http://127.0.0.1:${GATEKEEPER_PORT}"
+    --url "http://127.0.0.1:$GATEKEEPER_PORT"
+
+
+# ============================================================
+# 22. WAIT FOR TUNNEL
+# ============================================================
 
 echo ""
-echo "Waiting for tunnel..."
+echo "Waiting for Cloudflare tunnel..."
 
 sleep 8
 
+
 # ============================================================
-# 18. GET TUNNEL URL
+# 23. GET TUNNEL URL
 # ============================================================
 
 TUNNEL_URL="$(
-    sudo docker logs cloudflared3 2>&1 |
-    grep -oE 'https://[^[:space:]]+trycloudflare\.com' |
-    tail -n 1
+    sudo docker logs "$CLOUDFLARED_CONTAINER" 2>&1 \
+    | grep -oE 'https://[^[:space:]]+trycloudflare\.com' \
+    | tail -n 1 \
+    | tr -d '\r'
 )"
+
 
 if [ -z "$TUNNEL_URL" ]; then
 
     echo ""
-    echo "ERROR: Could not retrieve Cloudflare Tunnel URL."
+    echo "ERROR: Could not detect Cloudflare Tunnel URL."
 
-    sudo docker logs cloudflared3 2>&1 |
-        tail -n 100
+    echo ""
+    echo "Cloudflared logs:"
+    sudo docker logs "$CLOUDFLARED_CONTAINER" --tail 100
 
     exit 1
+
 fi
 
-TUNNEL_HOST="$(
-    printf '%s' "$TUNNEL_URL" |
-    sed 's#^https://##'
-)"
 
 echo ""
 echo "Tunnel URL:"
 echo "$TUNNEL_URL"
 
+
 # ============================================================
-# 19. PREPARE CLOUDFLARE WORKER
+# 24. CHECK WRANGLER
 # ============================================================
 
 echo ""
-echo "=========================================="
-echo "       PREPARING CLOUDFLARE WORKER"
-echo "=========================================="
+echo "Checking Node.js..."
 
-mkdir -p ~/worker/src
+if ! command -v node >/dev/null 2>&1; then
 
-cat > ~/worker/src/index.js <<EOF
-export default {
+    echo "Node.js not found."
 
-  async fetch(request, env) {
+    echo "Installing Node.js 22..."
 
-    const url = new URL(request.url);
+    curl -fsSL https://deb.nodesource.com/setup_22.x \
+        | sudo -E bash -
 
-    url.hostname = "${TUNNEL_HOST}";
+    sudo apt-get install -y nodejs
 
-    url.protocol = "https:";
+fi
 
-    const newRequest = new Request(url, request);
 
-    newRequest.headers.set(
-      "X-Worker-Secret",
-      env.WORKER_SECRET
-    );
+echo "Node version:"
+node -v
 
-    return fetch(newRequest);
-  },
+echo "npm version:"
+npm -v
 
-};
+
+# ============================================================
+# 25. CREATE WORKER DIRECTORY
+# ============================================================
+
+WORKER_DIR="$HOME/worker"
+
+mkdir -p "$WORKER_DIR/src"
+
+cd "$WORKER_DIR"
+
+
+# ============================================================
+# 26. CREATE WORKER PACKAGE.JSON
+# ============================================================
+
+cat > package.json <<'EOF'
+{
+  "name": "curl-worker",
+  "private": true,
+  "version": "1.0.0"
+}
 EOF
 
-chmod 600 ~/worker/src/index.js
 
 # ============================================================
-# 20. WRANGLER CONFIG
+# 27. CREATE WRANGLER CONFIG
 # ============================================================
 
-cat > ~/worker/wrangler.toml <<EOF
-name = "${WORKER_NAME}"
+cat > wrangler.toml <<EOF
+name = "$WORKER_NAME"
 
 main = "src/index.js"
 
@@ -526,28 +613,72 @@ compatibility_date = "2025-01-01"
 workers_dev = true
 EOF
 
-chmod 600 ~/worker/wrangler.toml
-
-echo "Worker configuration created."
 
 # ============================================================
-# 21. DEPLOY WORKER
+# 28. CREATE WORKER SOURCE
 # ============================================================
 
-cd ~/worker
+TUNNEL_HOST="${TUNNEL_URL#https://}"
+TUNNEL_HOST="${TUNNEL_HOST%/}"
+
+
+cat > src/index.js <<EOF
+export default {
+
+  async fetch(request) {
+
+    const incomingUrl = new URL(request.url);
+
+    const targetUrl = new URL(request.url);
+
+    targetUrl.protocol = "https:";
+    targetUrl.hostname = "$TUNNEL_HOST";
+
+
+    const headers = new Headers(request.headers);
+
+    headers.set(
+      "X-Worker-Secret",
+      "$WORKER_SECRET"
+    );
+
+
+    const newRequest = new Request(
+      targetUrl,
+      {
+        method: request.method,
+        headers: headers,
+        body:
+          request.method === "GET" ||
+          request.method === "HEAD"
+            ? undefined
+            : request.body,
+
+        redirect: "follow"
+      }
+    );
+
+
+    return fetch(newRequest);
+  }
+
+};
+EOF
+
+
+# ============================================================
+# 29. DEPLOY WORKER
+# ============================================================
 
 echo ""
-echo "=========================================="
-echo "       DEPLOYING CLOUDFLARE WORKER"
-echo "=========================================="
-
-echo ""
+echo "Deploying Cloudflare Worker..."
 echo "Worker name: $WORKER_NAME"
-echo ""
+
 
 set +e
 
 DEPLOY_OUTPUT="$(
+    CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" \
     npx --yes wrangler@latest deploy \
         --name "$WORKER_NAME" \
         2>&1
@@ -557,152 +688,67 @@ DEPLOY_STATUS=$?
 
 set -e
 
+
 echo ""
-echo "========== WRANGLER OUTPUT =========="
+echo "Wrangler output:"
+echo "------------------------------------------------------------"
 echo "$DEPLOY_OUTPUT"
-echo "========== END WRANGLER OUTPUT ======"
-echo ""
+echo "------------------------------------------------------------"
+
 
 if [ "$DEPLOY_STATUS" -ne 0 ]; then
 
+    echo ""
     echo "ERROR: Cloudflare Worker deployment failed."
 
     exit "$DEPLOY_STATUS"
+
 fi
 
-echo "Worker deployed successfully."
 
 # ============================================================
-# 22. SET WORKER SECRET
+# 30. SET WORKER SECRET
 # ============================================================
 
 echo ""
 echo "Setting Worker secret..."
 
-set +e
 
-printf '%s' "$WORKER_SECRET" |
-    npx --yes wrangler@latest secret put \
-        WORKER_SECRET \
-        --name "$WORKER_NAME"
+printf '%s' "$WORKER_SECRET" \
+    | CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" \
+      npx --yes wrangler@latest secret put WORKER_SECRET \
+      --name "$WORKER_NAME"
 
-SECRET_STATUS=$?
-
-set -e
-
-if [ "$SECRET_STATUS" -ne 0 ]; then
-
-    echo ""
-    echo "ERROR: Failed to set Worker secret."
-
-    exit "$SECRET_STATUS"
-fi
-
-echo ""
-echo "Worker secret configured."
 
 # ============================================================
-# 23. DETECT WORKER URL
+# 31. DETECT WORKER URL
 # ============================================================
-
-echo ""
-echo "Detecting Worker URL..."
 
 WORKER_URL="$(
-    printf '%s\n' "$DEPLOY_OUTPUT" |
-    grep -oE 'https://[^[:space:]]+workers\.dev' |
-    tail -n 1
-)"
+    printf '%s\n' "$DEPLOY_OUTPUT" \
+    | grep -oE 'https://[^[:space:]]+workers\.dev' \
+    | tail -n 1 \
+    | tr -d '\r'
+)
+
 
 # ============================================================
-# 24. FALLBACK URL DETECTION
+# 32. FALLBACK WORKER URL DETECTION
 # ============================================================
 
 if [ -z "$WORKER_URL" ]; then
 
-    echo "Worker URL not found in deploy output."
+    echo ""
+    echo "Worker URL not found directly in deploy output."
 
-    echo "Trying deployments list..."
+    echo "Trying Wrangler deployment information..."
+
 
     set +e
 
     DEPLOYMENTS_OUTPUT="$(
+        CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" \
         npx --yes wrangler@latest deployments list \
             --name "$WORKER_NAME" \
             2>&1
     )"
-
-    set -e
-
-    WORKER_URL="$(
-        printf '%s\n' "$DEPLOYMENTS_OUTPUT" |
-        grep -oE 'https://[^[:space:]]+workers\.dev' |
-        head -n 1
-    )
-
-fi
-
-# ============================================================
-# 25. CHECK WORKER URL
-# ============================================================
-
-if [ -z "$WORKER_URL" ]; then
-
-    echo ""
-    echo "ERROR: Worker URL could not be detected."
-
-    exit 1
-fi
-
-# ============================================================
-# 26. FINAL STATUS
-# ============================================================
-
-echo ""
-echo "=========================================="
-echo "       DEPLOYMENT SUCCESSFUL"
-echo "=========================================="
-
-echo ""
-echo "Application:"
-echo "http://127.0.0.1:${APP_PORT}"
-
-echo ""
-echo "Gatekeeper:"
-echo "http://127.0.0.1:${GATEKEEPER_PORT}"
-
-echo ""
-echo "Quick Tunnel:"
-echo "$TUNNEL_URL"
-
-echo ""
-echo "Worker:"
-echo "$WORKER_NAME"
-
-echo ""
-echo "Worker URL:"
-echo "$WORKER_URL"
-
-echo ""
-echo "Google Drive:"
-echo "token.json mounted into /app/token.json"
-echo "client_secrets.json mounted into /app/client_secrets.json"
-
-echo ""
-echo "=========================================="
-echo "       ALL SERVICES RUNNING"
-echo "=========================================="
-
-# ============================================================
-# 27. CLEAN ENVIRONMENT
-# ============================================================
-
-unset SECRET_KEY
-unset WORKER_SECRET
-unset CLOUDFLARE_API_TOKEN
-
-rm -f "$DEPLOY_ENV"
-
-echo ""
-echo "Temporary deployment secrets removed."
-echo "Deployment finished successfully."
