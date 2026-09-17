@@ -1,0 +1,12 @@
+.git
+.github
+__pycache__
+*.pyc
+.env
+.env.*
+token.json
+client_secrets.json
+secrets/
+downloads/*
+data/*
+*.log
