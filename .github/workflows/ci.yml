@@ -148,8 +148,6 @@ jobs:
               find ~/curl \
                 -mindepth 1 \
                 -maxdepth 1 \
-                ! -name token.json \
-                ! -name client_secrets.json \
                 -exec rm -rf {} +
 
               tar -xzf - -C ~/curl

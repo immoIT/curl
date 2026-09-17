@@ -15,6 +15,8 @@ APP_PORT="${APP_PORT:-5000}"
 GATEKEEPER_PORT="${GATEKEEPER_PORT:-10000}"
 
 DEPLOY_ENV="/tmp/curl-deploy.env"
+SECRETS_DIR="$(mktemp -d)"
+chmod 700 "$SECRETS_DIR"
 
 echo ""
 echo "=========================================="
@@ -33,6 +35,7 @@ echo ""
 
 cleanup() {
     rm -f "$DEPLOY_ENV"
+    rm -rf "$SECRETS_DIR"
 }
 
 trap cleanup EXIT
@@ -107,31 +110,34 @@ echo "Project directory:"
 pwd
 
 # ============================================================
-# 5. PREPARE GOOGLE TOKEN
+# 5. PREPARE GOOGLE CREDENTIALS IN SCRATCHPAD
 # ============================================================
 
 echo ""
-echo "Preparing Google credentials..."
+echo "Decoding Google credentials to temporary buffer..."
 
 printf '%s' "$GOOGLE_TOKEN_JSON_B64" |
-    base64 -d > ~/curl/token.json
+    base64 -d > "$SECRETS_DIR/token.json"
 
-chmod 600 ~/curl/token.json
+chmod 600 "$SECRETS_DIR/token.json"
 
 # ============================================================
-# 6. PREPARE GOOGLE CLIENT SECRETS
+# 6. PREPARE GOOGLE CLIENT SECRETS IN SCRATCHPAD
 # ============================================================
 
 if [ -n "${GOOGLE_CLIENT_SECRETS_JSON_B64:-}" ]; then
 
     printf '%s' "$GOOGLE_CLIENT_SECRETS_JSON_B64" |
-        base64 -d > ~/curl/client_secrets.json
+        base64 -d > "$SECRETS_DIR/client_secrets.json"
 
-    chmod 600 ~/curl/client_secrets.json
+    chmod 600 "$SECRETS_DIR/client_secrets.json"
 
 fi
 
-echo "Google credentials prepared."
+# Remove old files from project directory if they still exist
+rm -f ~/curl/token.json ~/curl/client_secrets.json
+
+echo "Google credentials prepared in temporary buffer."
 
 # ============================================================
 # 7. REMOVE OLD APPLICATION CONTAINER
@@ -159,18 +165,37 @@ sudo docker build \
     -t curl-app .
 
 # ============================================================
-# 9. START APPLICATION
+# 9. CREATE CONTAINER, INJECT SECRETS, AND START
 # ============================================================
 
 echo ""
-echo "Starting application on port $APP_PORT..."
+echo "Creating application container..."
 
-sudo docker run -d \
+sudo docker create \
     --name curl_container \
     -e PORT="$APP_PORT" \
     -e SECRET_KEY="$SECRET_KEY" \
     -p "$APP_PORT:$APP_PORT" \
     curl-app
+
+# Resolve the container's working directory (defaults to /app if unset)
+CONTAINER_WORKDIR="$(sudo docker inspect --format '{{.Config.WorkingDir}}' curl_container 2>/dev/null || echo "")"
+TARGET_DIR="${CONTAINER_WORKDIR:-/app}"
+
+echo "Injecting credentials into curl_container:${TARGET_DIR%/}/..."
+
+sudo docker cp "$SECRETS_DIR/token.json" "curl_container:${TARGET_DIR%/}/token.json"
+
+if [ -f "$SECRETS_DIR/client_secrets.json" ]; then
+    sudo docker cp "$SECRETS_DIR/client_secrets.json" "curl_container:${TARGET_DIR%/}/client_secrets.json"
+fi
+
+# Immediately purge credentials from the host machine
+rm -rf "$SECRETS_DIR"
+echo "Host credentials wiped. Secrets exist exclusively inside the container."
+
+echo "Starting application on port $APP_PORT..."
+sudo docker start curl_container
 
 sleep 3
 
@@ -769,9 +794,11 @@ echo "Temporary secrets cleaned."
 # 31. REMOVE TEMP ENVIRONMENT FILE
 # ============================================================
 
+# Using the cleanup function that was set earlier, we don't strictly need these, but they are fine to run.
 rm -f "$DEPLOY_ENV"
+rm -rf "$SECRETS_DIR"
 
-echo "Deployment environment removed."
+echo "Deployment environment and temp files removed."
 
 echo ""
 echo "Deployment finished successfully."
