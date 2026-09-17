@@ -555,7 +555,7 @@ name = "${WORKER_NAME}"
 
 main = "src/index.js"
 
-compatibility_date = "2026-09-18"
+compatibility_date = "2026-09-01"
 
 workers_dev = true
 EOF
