@@ -1,4 +1,4 @@
-name: Deploy curl
+name: Deploy
 
 on:
   push:
@@ -7,197 +7,478 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+
 jobs:
+
   deploy:
+    name: Deploy to server
     runs-on: ubuntu-latest
+
+    env:
+      WORKER_NAME: ${{ vars.WORKER_NAME }}
+      APP_PORT: ${{ vars.APP_PORT }}
+      GATEKEEPER_PORT: ${{ vars.GATEKEEPER_PORT }}
 
     steps:
 
-      # =========================================
-      # 1. CHECKOUT
-      # =========================================
+      # ==================================================
+      # 1. CHECKOUT REPOSITORY
+      # ==================================================
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
 
-      # =========================================
-      # 2. SETUP SSH
-      # =========================================
-      - name: Setup SSH
+      # ==================================================
+      # 2. CONFIGURE SSH
+      # ==================================================
+
+      - name: Configure SSH
         shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+
         run: |
           set -e
+
+          echo "=========================================="
+          echo "Checking SSH configuration"
+          echo "=========================================="
+
+          if [ -z "$SERVER_HOST" ]; then
+            echo "ERROR: SERVER_HOST GitHub Variable is empty or missing."
+            exit 1
+          fi
+
+          if [ -z "$SERVER_USER" ]; then
+            echo "ERROR: SERVER_USER GitHub Variable is empty or missing."
+            exit 1
+          fi
+
+          if [ -z "$SERVER_SSH_KEY" ]; then
+            echo "ERROR: SERVER_SSH_KEY GitHub Secret is empty or missing."
+            exit 1
+          fi
+
+          echo "SERVER_HOST: $SERVER_HOST"
+          echo "SERVER_USER: $SERVER_USER"
 
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
 
-          printf '%s\n' "${{ secrets.SERVER_SSH_KEY }}" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy_key
 
-          ssh-keyscan -H "${{ vars.SERVER_HOST }}" >> ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key
+
+          echo "Adding server to known_hosts..."
+
+          ssh-keyscan -H "$SERVER_HOST" \
+            >> ~/.ssh/known_hosts
 
           chmod 644 ~/.ssh/known_hosts
 
+          echo "SSH configured successfully."
 
-      # =========================================
-      # 3. TEST SSH
-      # =========================================
+
+      # ==================================================
+      # 3. TEST SERVER CONNECTION
+      # ==================================================
+
       - name: Test server connection
         shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
         run: |
           set -e
 
+          echo "=========================================="
+          echo "Testing SSH connection"
+          echo "=========================================="
+
           ssh \
-            -i ~/.ssh/id_rsa \
+            -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
-            "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}" \
+            "$SERVER_USER@$SERVER_HOST" \
             'echo "SSH connection OK"'
 
 
-      # =========================================
-      # 4. PREPARE PROJECT ARCHIVE
-      # =========================================
+      # ==================================================
+      # 4. INSTALL NODE.JS + NPM + NPX ON SERVER
+      # ==================================================
+
+      - name: Install Node.js on server
+        shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
+        run: |
+          set -e
+
+          echo "=========================================="
+          echo "Checking Node.js"
+          echo "=========================================="
+
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            '
+              set -e
+
+              if command -v node >/dev/null 2>&1 &&
+                 command -v npm >/dev/null 2>&1 &&
+                 command -v npx >/dev/null 2>&1
+              then
+
+                  echo "Node.js already installed."
+
+              else
+
+                  echo "Installing Node.js 22..."
+
+                  curl -fsSL https://deb.nodesource.com/setup_22.x |
+                    sudo -E bash -
+
+                  sudo apt-get install -y nodejs
+
+              fi
+
+              echo ""
+              echo "Node.js:"
+              node -v
+
+              echo ""
+              echo "npm:"
+              npm -v
+
+              echo ""
+              echo "npx:"
+              npx -v
+
+              echo ""
+              echo "Node.js verified."
+            '
+
+
+      # ==================================================
+      # 5. CREATE PROJECT ARCHIVE
+      # ==================================================
+
       - name: Create deployment archive
         shell: bash
         run: |
           set -e
 
-          mkdir -p /tmp/curl-deploy
+          echo "=========================================="
+          echo "Creating deployment archive"
+          echo "=========================================="
 
           tar \
             --exclude='.git' \
             --exclude='.github' \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
             --exclude='token.json' \
             --exclude='client_secrets.json' \
             --exclude='downloads' \
-            --exclude='__pycache__' \
-            --exclude='*.pyc' \
-            -czf /tmp/curl-deploy/curl.tar.gz .
+            -czf /tmp/curl.tar.gz .
+
+          echo "Archive created successfully."
+
+          ls -lh /tmp/curl.tar.gz
 
 
-      # =========================================
-      # 5. UPLOAD PROJECT
-      # =========================================
+      # ==================================================
+      # 6. UPLOAD PROJECT ARCHIVE
+      # ==================================================
+
       - name: Upload project
         shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
         run: |
           set -e
 
+          echo "=========================================="
+          echo "Uploading project"
+          echo "=========================================="
+
           scp \
-            -i ~/.ssh/id_rsa \
+            -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
-            /tmp/curl-deploy/curl.tar.gz \
-            "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}:/tmp/curl.tar.gz"
+            /tmp/curl.tar.gz \
+            "$SERVER_USER@$SERVER_HOST:/tmp/curl.tar.gz"
+
+          echo "Project archive uploaded."
 
 
-      # =========================================
-      # 6. CREATE DEPLOY ENV
-      # =========================================
+      # ==================================================
+      # 7. PREPARE DEPLOYMENT SECRETS
+      # ==================================================
+
       - name: Prepare deployment secrets
         shell: bash
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+          GOOGLE_CLIENT_SECRETS_JSON: ${{ secrets.GOOGLE_CLIENT_SECRETS_JSON }}
+
         run: |
           set -e
 
-          {
-            printf 'SECRET_KEY_B64=%s\n' \
-              "$(printf '%s' '${{ secrets.SECRET_KEY }}' | base64 -w0)"
+          echo "=========================================="
+          echo "Preparing deployment secrets"
+          echo "=========================================="
 
-            printf 'WORKER_SECRET_B64=%s\n' \
-              "$(printf '%s' '${{ secrets.WORKER_SECRET }}' | base64 -w0)"
+          if [ -z "$SECRET_KEY" ]; then
+            echo "ERROR: SECRET_KEY is missing."
+            exit 1
+          fi
 
-            printf 'CLOUDFLARE_API_TOKEN_B64=%s\n' \
-              "$(printf '%s' '${{ secrets.CLOUDFLARE_API_TOKEN }}' | base64 -w0)"
+          if [ -z "$WORKER_SECRET" ]; then
+            echo "ERROR: WORKER_SECRET is missing."
+            exit 1
+          fi
 
-            printf 'GOOGLE_TOKEN_JSON_B64=%s\n' \
-              "$(printf '%s' '${{ secrets.GOOGLE_TOKEN_JSON }}' | base64 -w0)"
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "ERROR: CLOUDFLARE_API_TOKEN is missing."
+            exit 1
+          fi
 
-            printf 'GOOGLE_CLIENT_SECRETS_JSON_B64=%s\n' \
-              "$(printf '%s' '${{ secrets.GOOGLE_CLIENT_SECRETS_JSON }}' | base64 -w0)"
-          } > /tmp/curl-deploy.env
+          if [ -z "$GOOGLE_TOKEN_JSON" ]; then
+            echo "ERROR: GOOGLE_TOKEN_JSON is missing."
+            exit 1
+          fi
+
+          if [ -z "$GOOGLE_CLIENT_SECRETS_JSON" ]; then
+            echo "ERROR: GOOGLE_CLIENT_SECRETS_JSON is missing."
+            exit 1
+          fi
+
+          TMP_ENV="$(mktemp)"
+
+          chmod 600 "$TMP_ENV"
+
+          printf 'SECRET_KEY_B64=%s\n' \
+            "$(printf '%s' "$SECRET_KEY" | base64 -w 0)" \
+            > "$TMP_ENV"
+
+          printf 'WORKER_SECRET_B64=%s\n' \
+            "$(printf '%s' "$WORKER_SECRET" | base64 -w 0)" \
+            >> "$TMP_ENV"
+
+          printf 'CLOUDFLARE_API_TOKEN_B64=%s\n' \
+            "$(printf '%s' "$CLOUDFLARE_API_TOKEN" | base64 -w 0)" \
+            >> "$TMP_ENV"
+
+          printf 'GOOGLE_TOKEN_JSON_B64=%s\n' \
+            "$(printf '%s' "$GOOGLE_TOKEN_JSON" | base64 -w 0)" \
+            >> "$TMP_ENV"
+
+          printf 'GOOGLE_CLIENT_SECRETS_JSON_B64=%s\n' \
+            "$(printf '%s' "$GOOGLE_CLIENT_SECRETS_JSON" | base64 -w 0)" \
+            >> "$TMP_ENV"
+
+          echo "Deployment secrets prepared."
+
+          echo "$TMP_ENV" > /tmp/curl-env-path
 
 
-      # =========================================
-      # 7. UPLOAD DEPLOY ENV
-      # =========================================
-      - name: Upload deployment environment
+      # ==================================================
+      # 8. UPLOAD DEPLOYMENT SECRETS
+      # ==================================================
+
+      - name: Upload deployment secrets
         shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
         run: |
           set -e
 
-          cat /tmp/curl-deploy.env | \
-            ssh \
-              -i ~/.ssh/id_rsa \
-              -o StrictHostKeyChecking=yes \
-              "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}" \
-              'cat > /tmp/curl-deploy.env'
+          TMP_ENV="$(cat /tmp/curl-env-path)"
 
-          ssh \
-            -i ~/.ssh/id_rsa \
-            -o StrictHostKeyChecking=yes \
-            "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}" \
-            'chmod 600 /tmp/curl-deploy.env'
-
-
-      # =========================================
-      # 8. UPLOAD DEPLOY SCRIPT
-      # =========================================
-      - name: Upload deploy.sh
-        shell: bash
-        run: |
-          set -e
+          echo "Uploading deployment environment..."
 
           scp \
-            -i ~/.ssh/id_rsa \
+            -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
-            deploy.sh \
-            "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}:/tmp/deploy.sh"
+            "$TMP_ENV" \
+            "$SERVER_USER@$SERVER_HOST:/tmp/curl-deploy.env"
 
           ssh \
-            -i ~/.ssh/id_rsa \
+            -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
-            "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}" \
-            'chmod +x /tmp/deploy.sh'
+            "$SERVER_USER@$SERVER_HOST" \
+            'chmod 600 /tmp/curl-deploy.env'
+
+          rm -f "$TMP_ENV"
+          rm -f /tmp/curl-env-path
+
+          echo "Deployment environment uploaded."
 
 
-      # =========================================
-      # 9. RUN DEPLOYMENT
-      # =========================================
-      - name: Deploy application
+      # ==================================================
+      # 9. UPLOAD DEPLOY.SH
+      # ==================================================
+
+      - name: Upload deploy.sh
         shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
         run: |
           set -e
 
-          ssh \
-            -i ~/.ssh/id_rsa \
+          echo "Uploading deploy.sh..."
+
+          scp \
+            -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
-            "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}" \
+            deploy.sh \
+            "$SERVER_USER@$SERVER_HOST:/tmp/deploy.sh"
+
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            'chmod 700 /tmp/deploy.sh'
+
+          echo "deploy.sh uploaded."
+
+
+      # ==================================================
+      # 10. RUN DEPLOY.SH
+      # ==================================================
+
+      - name: Deploy application
+        shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
+        run: |
+          set -e
+
+          echo "=========================================="
+          echo "Running deployment"
+          echo "=========================================="
+
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
             "
-              WORKER_NAME='${{ vars.WORKER_NAME }}' \
-              APP_PORT='${{ vars.APP_PORT }}' \
-              GATEKEEPER_PORT='${{ vars.GATEKEEPER_PORT }}' \
+              set -e
+
+              WORKER_NAME='$WORKER_NAME' \
+              APP_PORT='$APP_PORT' \
+              GATEKEEPER_PORT='$GATEKEEPER_PORT' \
               /tmp/deploy.sh
             "
 
+          echo ""
+          echo "=========================================="
+          echo "Deployment completed successfully"
+          echo "=========================================="
 
-      # =========================================
-      # 10. CLEANUP SERVER SECRETS
-      # =========================================
-      - name: Cleanup temporary deployment files
+
+      # ==================================================
+      # 11. VERIFY DEPLOYMENT
+      # ==================================================
+
+      - name: Verify deployment
+        if: success()
+        shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
+        run: |
+          set -e
+
+          echo "=========================================="
+          echo "Verifying Docker containers"
+          echo "=========================================="
+
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            '
+              echo ""
+              echo "Docker containers:"
+              sudo docker ps \
+                --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+
+              echo ""
+              echo "Google credential mounts:"
+
+              sudo docker exec curl_container \
+                ls -lah \
+                /app/token.json \
+                /app/client_secrets.json
+            '
+
+
+      # ==================================================
+      # 12. CLEANUP SERVER
+      # ==================================================
+
+      - name: Cleanup server deployment files
+        if: always()
+        shell: bash
+        env:
+          SERVER_HOST: ${{ vars.SERVER_HOST }}
+          SERVER_USER: ${{ vars.SERVER_USER }}
+
+        run: |
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            '
+              rm -f \
+                /tmp/curl-deploy.env \
+                /tmp/curl.tar.gz \
+                /tmp/deploy.sh
+            ' || true
+
+
+      # ==================================================
+      # 13. CLEANUP LOCAL FILES
+      # ==================================================
+
+      - name: Cleanup local files
         if: always()
         shell: bash
         run: |
-          ssh \
-            -i ~/.ssh/id_rsa \
-            -o StrictHostKeyChecking=yes \
-            "${{ vars.SERVER_USER }}@${{ vars.SERVER_HOST }}" \
-            'rm -f /tmp/curl-deploy.env /tmp/curl.tar.gz /tmp/deploy.sh' || true
+          rm -f \
+            /tmp/curl.tar.gz \
+            /tmp/curl-env-path
 
 
-      # =========================================
-      # 11. CLEANUP LOCAL SSH KEY
-      # =========================================
+      # ==================================================
+      # 14. CLEANUP SSH KEY
+      # ==================================================
+
       - name: Cleanup SSH key
         if: always()
         shell: bash
         run: |
-          rm -f ~/.ssh/id_rsa
+          rm -f ~/.ssh/deploy_key
+          rm -f ~/.ssh/known_hosts
