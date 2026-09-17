@@ -23,7 +23,7 @@ jobs:
     steps:
 
       # ==================================================
-      # 1. CHECKOUT GITHUB REPOSITORY
+      # 1. CHECKOUT REPOSITORY
       # ==================================================
 
       - name: Checkout repository
@@ -46,7 +46,6 @@ jobs:
           chmod 700 ~/.ssh
 
           printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy_key
-
           chmod 600 ~/.ssh/deploy_key
 
           ssh-keyscan -H "$SERVER_HOST" \
@@ -54,8 +53,65 @@ jobs:
 
           chmod 644 ~/.ssh/known_hosts
 
+          echo "SSH configured successfully."
+
       # ==================================================
-      # 3. UPLOAD LATEST PROJECT TO SERVER
+      # 3. INSTALL NODE.JS + NPM + NPX ON SERVER
+      # ==================================================
+
+      - name: Install Node.js on server
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+
+        run: |
+          set -e
+
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            '
+              set -e
+
+              echo "=========================================="
+              echo "Installing Node.js 22"
+              echo "=========================================="
+
+              if command -v node >/dev/null 2>&1 &&
+                 command -v npm >/dev/null 2>&1 &&
+                 command -v npx >/dev/null 2>&1
+              then
+                  echo "Node.js already installed."
+
+              else
+                  echo "Installing Node.js..."
+
+                  curl -fsSL https://deb.nodesource.com/setup_22.x |
+                    sudo -E bash -
+
+                  sudo apt-get install -y nodejs
+              fi
+
+              echo ""
+              echo "Node.js version:"
+              node -v
+
+              echo ""
+              echo "npm version:"
+              npm -v
+
+              echo ""
+              echo "npx version:"
+              npx -v
+
+              echo ""
+              echo "Node.js installation verified."
+            '
+
+      # ==================================================
+      # 4. UPLOAD PROJECT
       # ==================================================
 
       - name: Upload project
@@ -67,7 +123,9 @@ jobs:
         run: |
           set -e
 
-          echo "Uploading latest repository..."
+          echo "=========================================="
+          echo "Uploading project"
+          echo "=========================================="
 
           tar \
             --exclude='.git' \
@@ -83,14 +141,24 @@ jobs:
             -o StrictHostKeyChecking=yes \
             "$SERVER_USER@$SERVER_HOST" \
             '
-              mkdir -p ~/curl &&
-              rm -rf ~/curl/* ~/curl/.[!.]* ~/curl/..?* 2>/dev/null || true &&
-              mkdir -p ~/curl &&
+              set -e
+
+              mkdir -p ~/curl
+
+              find ~/curl \
+                -mindepth 1 \
+                -maxdepth 1 \
+                ! -name token.json \
+                ! -name client_secrets.json \
+                -exec rm -rf {} +
+
               tar -xzf - -C ~/curl
             '
 
+          echo "Project uploaded successfully."
+
       # ==================================================
-      # 4. CREATE TEMPORARY SECRET FILE ON SERVER
+      # 5. UPLOAD DEPLOYMENT SECRETS
       # ==================================================
 
       - name: Upload deployment secrets
@@ -109,7 +177,11 @@ jobs:
         run: |
           set -e
 
+          echo "Preparing deployment secrets..."
+
           TMP_ENV="$(mktemp)"
+
+          chmod 600 "$TMP_ENV"
 
           printf 'SECRET_KEY_B64=%s\n' \
             "$(printf '%s' "$SECRET_KEY" | base64 -w 0)" \
@@ -131,8 +203,6 @@ jobs:
             "$(printf '%s' "$GOOGLE_CLIENT_SECRETS_JSON" | base64 -w 0)" \
             >> "$TMP_ENV"
 
-          chmod 600 "$TMP_ENV"
-
           scp \
             -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
@@ -145,10 +215,14 @@ jobs:
             -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
             "$SERVER_USER@$SERVER_HOST" \
-            'chmod 600 /tmp/curl-deploy.env'
+            '
+              chmod 600 /tmp/curl-deploy.env
+            '
+
+          echo "Deployment secrets uploaded."
 
       # ==================================================
-      # 5. RUN DEPLOY.SH
+      # 6. RUN DEPLOY.SH
       # ==================================================
 
       - name: Deploy application
@@ -160,21 +234,52 @@ jobs:
         run: |
           set -e
 
+          echo "=========================================="
+          echo "Running deploy.sh"
+          echo "=========================================="
+
           ssh \
             -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
             "$SERVER_USER@$SERVER_HOST" \
             "
-              cd ~/curl &&
-              chmod +x deploy.sh &&
+              set -e
+
+              cd ~/curl
+
+              chmod +x deploy.sh
+
               WORKER_NAME='$WORKER_NAME' \
               APP_PORT='$APP_PORT' \
               GATEKEEPER_PORT='$GATEKEEPER_PORT' \
               ./deploy.sh
             "
 
+          echo ""
+          echo "Deployment completed successfully."
+
       # ==================================================
-      # 6. CLEAN SSH KEY
+      # 7. CLEANUP SERVER SECRETS
+      # ==================================================
+
+      - name: Cleanup server deployment secrets
+        if: always()
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+
+        run: |
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            '
+              rm -f /tmp/curl-deploy.env
+            ' || true
+
+      # ==================================================
+      # 8. CLEANUP SSH KEY
       # ==================================================
 
       - name: Cleanup SSH key
