@@ -1,32 +1,25 @@
-# 1. Use the specified Python version
 FROM python:3.11.9-slim
 
-# 2. Install system dependencies
-# - aria2: Required for Torrent downloading
-# - ffmpeg: Required for YouTube-DLP to merge video/audio
-# - libgl1 & libglib2.0-0: Required for OpenCV (cv2) to work
-RUN apt-get update && apt-get install -y \
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=5000
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
     aria2 \
     ffmpeg \
-    libgl1-mesa-glx \
+    libgl1 \
     libglib2.0-0 \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# 3. Set working directory
 WORKDIR /app
 
-# 4. Copy and install requirements
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 5. Copy the application code
 COPY . .
+RUN mkdir -p /app/downloads /app/data
 
-# 6. Create the downloads directory
-RUN mkdir -p downloads
+EXPOSE 5000
 
-# 7. Render provides PORT automatically
-EXPOSE 10000
-
-# 8. Start Gunicorn with gthread worker (best for free plan)
-CMD ["sh", "-c", "gunicorn app:app --worker-class gthread --threads 4 --bind 0.0.0.0:$PORT"]
+CMD ["sh", "-c", "gunicorn app:app --worker-class gthread --threads 4 --workers 1 --bind 0.0.0.0:${PORT} --timeout 0"]
