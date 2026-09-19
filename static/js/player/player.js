@@ -1247,6 +1247,48 @@ function toggleSub(enable, el) {
     toggleMenu('subMenu');
 }
 
+/* ------------------------------------------------------------
+ * FIXED AUTO-HIDE (TV-safe)
+ * - ':hover' real pointer position check karta hai (focus/synthetic
+ *   events se stuck hovering state nahi banta)
+ * - Hover ya popup menu hone par TIMER RETRY karta hai (pehle
+ *   one-shot tha: ek baar fail = hamesha dikhte rehte the)
+ * - Video paused ho to hide nahi karta (user controls use kar raha)
+ * ------------------------------------------------------------ */
+const CONTROL_HIDE_RETRY_MS = 800;
+
+function isPointerOverControls() {
+    try {
+        return controls.matches(':hover');
+    } catch (_) {
+        return isHoveringControls;
+    }
+}
+
+function attemptControlHide() {
+    const isMenuOpen = document.querySelector('.popup-menu.active');
+
+    if (isMenuOpen) {
+        controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
+        return;
+    }
+
+    if (video.paused) return;
+
+    if (isPointerOverControls()) {
+        controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
+        return;
+    }
+
+    hideControls(true);
+}
+
+function scheduleControlHide(delay) {
+    clearTimeout(controlHideTimer);
+    if (video.paused) return;
+    controlHideTimer = setTimeout(attemptControlHide, delay);
+}
+
 function showControls(delay) {
     if (isSkeletonVisible) return;
 
@@ -1263,15 +1305,7 @@ function showControls(delay) {
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
 
     wrapper.style.cursor = "default";
-    clearTimeout(controlHideTimer);
-
-    if (!video.paused) {
-        controlHideTimer = setTimeout(() => {
-            if (!isHoveringControls) {
-                hideControls();
-            }
-        }, autoHideTime);
-    }
+    scheduleControlHide(autoHideTime);
 }
 
 function hideControls(force = false) {
@@ -1435,23 +1469,40 @@ document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
 
-    if (isPlayerOpen) {
-        if (e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 || e.keyCode === 8 || e.keyCode === 10009) {
-            
-            if (controls.classList.contains('ui-hidden')) {
-                e.preventDefault(); 
-                e.stopPropagation();
-                showControls(5000); 
-            } else {
-                if (isRotated) {
-                    e.preventDefault();
-                    setRotationState(false);
-                } else if (isOverlay) {
-                    e.preventDefault();
-                    toggleOverlay(false);
-                }
+    if (!isPlayerOpen) return;
+
+    const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
+                      e.keyCode === 8 || e.keyCode === 10009;
+
+    // TV/D-pad: arrow keys + OK/Enter
+    const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 ||
+                      e.keyCode === 39 || e.keyCode === 40 ||
+                      e.key === 'Enter' ||
+                      (typeof e.key === 'string' && e.key.indexOf('Arrow') === 0);
+
+    if (isBackKey) {
+        if (controls.classList.contains('ui-hidden')) {
+            e.preventDefault();
+            e.stopPropagation();
+            showControls(5000);
+        } else {
+            if (isRotated) {
+                e.preventDefault();
+                setRotationState(false);
+            } else if (isOverlay) {
+                e.preventDefault();
+                toggleOverlay(false);
             }
         }
+    } else if (isDpadKey) {
+        // Remote/D-pad: controls chhupe hon to dikhao (page scroll rok kar)
+        if (controls.classList.contains('ui-hidden')) {
+            e.preventDefault();
+            e.stopPropagation();
+            showControls(5000);
+        }
+        // Controls visible hon -> focus navigation / button click
+        // ka default behavior chalne do
     }
 });
 
