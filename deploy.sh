@@ -158,10 +158,17 @@ sudo docker rm -f curl_container 2>/dev/null || true
 # ============================================================
 
 echo ""
+echo "Docker disk usage before build:"
+sudo docker system df || true
+
+# Remove unused images before building. Running containers keep their
+# required images alive, so this does not remove active services.
+sudo docker image prune -af || true
+
 echo "Building curl-app..."
 
 sudo docker build \
-    --no-cache \
+    --pull \
     -t curl-app .
 
 # ============================================================
@@ -488,24 +495,51 @@ sudo docker run -d \
     --url "http://127.0.0.1:${GATEKEEPER_PORT}"
 
 echo ""
-echo "Waiting for tunnel..."
+echo "Waiting for Cloudflare Quick Tunnel URL..."
 
-sleep 8
+# cloudflared creates the Quick Tunnel asynchronously. Do not use a
+# fixed sleep here because the URL can take more or less time to appear.
+TUNNEL_URL=""
+
+for attempt in $(seq 1 30); do
+
+    TUNNEL_URL="$(
+        sudo docker logs cloudflared3 2>&1 |
+        grep -oE 'https://[^[:space:]]+\.trycloudflare\.com' |
+        tail -n 1 || true
+    )"
+
+    if [ -n "$TUNNEL_URL" ]; then
+        break
+    fi
+
+    # Fail early if cloudflared has already stopped.
+    if ! sudo docker ps         --format '{{.Names}}' |
+        grep -qx 'cloudflared3'
+    then
+        echo ""
+        echo "ERROR: cloudflared3 stopped before a tunnel URL was created."
+
+        echo ""
+        echo "Cloudflared logs:"
+        sudo docker logs cloudflared3 2>&1 |
+            tail -n 100
+
+        exit 1
+    fi
+
+    echo "Waiting for tunnel URL... ($attempt/30)"
+    sleep 2
+done
 
 # ============================================================
 # 19. GET TUNNEL URL
 # ============================================================
 
-TUNNEL_URL="$(
-    sudo docker logs cloudflared3 2>&1 |
-    grep -oE 'https://[^[:space:]]+trycloudflare\.com' |
-    tail -n 1
-)"
-
 if [ -z "$TUNNEL_URL" ]; then
 
     echo ""
-    echo "ERROR: Could not retrieve Cloudflare Tunnel URL."
+    echo "ERROR: Could not retrieve Cloudflare Tunnel URL after 60 seconds."
 
     echo ""
     echo "Cloudflared logs:"
@@ -781,7 +815,7 @@ echo "=========================================="
 echo ""
 
 # ============================================================
-# 30. CLEAN SECRET VARIABLES
+# 31. CLEAN SECRET VARIABLES
 # ============================================================
 
 unset SECRET_KEY
@@ -791,7 +825,7 @@ unset CLOUDFLARE_API_TOKEN
 echo "Temporary secrets cleaned."
 
 # ============================================================
-# 31. REMOVE TEMP ENVIRONMENT FILE
+# 32. REMOVE TEMP ENVIRONMENT FILE
 # ============================================================
 
 # Using the cleanup function that was set earlier, we don't strictly need these, but they are fine to run.
@@ -801,4 +835,30 @@ rm -rf "$SECRETS_DIR"
 echo "Deployment environment and temp files removed."
 
 echo ""
+# ============================================================
+# 30. DOCKER DISK CLEANUP
+# ============================================================
+
+echo ""
+echo "=========================================="
+echo "       CLEANING DOCKER STORAGE"
+echo "=========================================="
+
+echo ""
+echo "Docker disk usage before cleanup:"
+sudo docker system df || true
+
+# The currently running containers keep their images alive.
+# Remove unused images so previous application releases do not
+# accumulate on the server.
+sudo docker image prune -af
+
+# Keep recent build cache for faster deployments, but remove
+# cache that has not been used for 24 hours.
+sudo docker builder prune -af --filter "until=24h" || true
+
+echo ""
+echo "Docker disk usage after cleanup:"
+sudo docker system df || true
+
 echo "Deployment finished successfully."
