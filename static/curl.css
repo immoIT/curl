@@ -1359,6 +1359,7 @@ body {
 /* FRONT SWIPE CONTENT */
 .swipe-content {
     position: relative;
+    touch-action: pan-y;
     z-index: 2;
     background: var(--bs-body-bg);
     transition: transform 0.2s ease-out;

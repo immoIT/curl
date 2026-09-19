@@ -68,6 +68,10 @@ function loadSavedFiles(page = currentLibraryPage) {
     const c = document.getElementById('savedFilesList');
     if (!c) return;
 
+    if (typeof setupFolderClickHandling === 'function') {
+        setupFolderClickHandling();
+    }
+
     function renderSkeleton(count = 5) {
         let html = '';
         for (let i = 0; i < count; i++) {
@@ -130,13 +134,13 @@ function loadSavedFiles(page = currentLibraryPage) {
                                 </div>
                                 <div class="swipe-content card m-0" id="file-${file.gdrive_id}">
                                     <div class="card-body p-0 position-relative">
-                                        <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                        <button type="button" class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body folder-toggle" data-folder-id="${file.gdrive_id}" title="${file.name}">
                                             <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
                                             <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
                                                 <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
                                                 <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
                                             </div>
-                                            <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
+                                            <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0 folder-arrow"></i>
                                         </button>
                                         <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
                                             ${childrenHtml}
@@ -148,13 +152,13 @@ function loadSavedFiles(page = currentLibraryPage) {
                             return `
                             <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
                                 <div class="card-body p-0 position-relative">
-                                    <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                    <button type="button" class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body folder-toggle" data-folder-id="${file.gdrive_id}" title="${file.name}">
                                         <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
                                         <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
                                             <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
                                             <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
                                         </div>
-                                        <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
+                                        <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0 folder-arrow"></i>
                                     </button>
                                     <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
                                         ${childrenHtml}

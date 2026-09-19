@@ -1,20 +1,36 @@
-// Touch swipe behavior plus library sorting and last-played tracking.
+// Swipe actions for root library folders.
+//
+// Important: a horizontal swipe must not generate the click that opens/closes
+// a folder. Folder opening itself is handled by the delegated .folder-toggle
+// listener in folder.js.
 
 function attachSwipeListeners() {
     document.querySelectorAll('.root-folder-swipe').forEach(container => {
+        if (container.dataset.swipeBound === '1') return;
+
         const content = container.querySelector('.swipe-content');
+        if (!content) return;
 
         let startX = 0;
         let currentX = 0;
         let isDragging = false;
+        let didSwipe = false;
 
         const maxSwipe = 80;
         const swipeThreshold = 60;
 
+        const resetSwipe = () => {
+            content.style.transition = 'transform .25s ease';
+            content.style.transform = 'translateX(0)';
+            container.classList.remove('is-swiping', 'is-swiping-right');
+            container.dataset.suppressClick = '0';
+        };
+
         content.addEventListener('touchstart', (e) => {
+            // When a folder is open, normal taps should always remain normal
+            // taps. Do not start the swipe gesture in that state.
             const folderId = container.dataset.id;
             const children = document.getElementById(`children-${folderId}`);
-
             if (children && !children.classList.contains('d-none')) {
                 isDragging = false;
                 return;
@@ -23,6 +39,8 @@ function attachSwipeListeners() {
             startX = e.touches[0].clientX;
             currentX = 0;
             isDragging = true;
+            didSwipe = false;
+            container.dataset.suppressClick = '0';
             content.style.transition = 'none';
         }, { passive: true });
 
@@ -31,7 +49,14 @@ function attachSwipeListeners() {
 
             currentX = e.touches[0].clientX - startX;
 
-            let translate = Math.max(-maxSwipe, Math.min(currentX, maxSwipe));
+            // Ignore tiny movement so a regular tap remains a click.
+            if (Math.abs(currentX) < 8) return;
+
+            if (Math.abs(currentX) >= 12) {
+                didSwipe = true;
+            }
+
+            const translate = Math.max(-maxSwipe, Math.min(currentX, maxSwipe));
             content.style.transform = `translateX(${translate}px)`;
 
             if (translate < -10) {
@@ -55,77 +80,36 @@ function attachSwipeListeners() {
                 content.style.transform = `translateX(-${maxSwipe}px)`;
                 container.classList.add('is-swiping');
                 container.classList.remove('is-swiping-right');
+                container.dataset.suppressClick = '1';
             } else if (currentX >= swipeThreshold) {
                 content.style.transform = `translateX(${maxSwipe}px)`;
                 container.classList.add('is-swiping-right');
                 container.classList.remove('is-swiping');
+                container.dataset.suppressClick = '1';
             } else {
-                content.style.transform = 'translateX(0)';
-                setTimeout(() => {
-                    container.classList.remove('is-swiping', 'is-swiping-right');
-                }, 250);
+                resetSwipe();
+                if (didSwipe) {
+                    // Prevent the synthetic click generated after a short drag.
+                    container.dataset.suppressClick = '1';
+                    setTimeout(() => {
+                        if (container.dataset.suppressClick === '1') {
+                            container.dataset.suppressClick = '0';
+                        }
+                    }, 350);
+                }
             }
-        });
+        }, { passive: true });
+
+        // Stop the browser's synthetic click after a real swipe. Do this in
+        // capture phase so it wins over button handlers.
+        container.addEventListener('click', (event) => {
+            if (container.dataset.suppressClick !== '1') return;
+
+            event.preventDefault();
+            event.stopPropagation();
+            container.dataset.suppressClick = '0';
+        }, true);
+
+        container.dataset.swipeBound = '1';
     });
-}
-
-function toggleLibrarySort() {
-    const btn = document.getElementById('sortToggleBtn');
-    if (!btn) return;
-    
-    if (currentSortOrder === 'default') {
-        currentSortOrder = 'uploaded';
-        btn.innerHTML = '<i class="bi bi-clock-history fs-6" title="Sorted by Latest"></i>';
-    } else {
-        currentSortOrder = 'default';
-        btn.innerHTML = '<i class="bi bi-sort-alpha-down fs-6" title="Sorted by Name"></i>';
-    }
-    
-    loadSavedFiles(1); 
-}
-
-function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = null) {
-    if (!filename) return;
-    
-    const prevDriveId = localStorage.getItem('bolt_last_played_id');
-
-    localStorage.setItem('bolt_last_played_title', filename);
-    if (driveId) localStorage.setItem('bolt_last_played_id', driveId);
-    else localStorage.removeItem('bolt_last_played_id');
-
-    if (audioId) {
-        localStorage.setItem('bolt_last_played_audio_id', audioId);
-        localStorage.setItem('bolt_last_played_audio_lang', audioLang);
-    } 
-    else if (driveId !== prevDriveId) {
-        localStorage.removeItem('bolt_last_played_audio_id');
-        localStorage.removeItem('bolt_last_played_audio_lang');
-    }
-
-    renderLastPlayedSidebar();
-}
-
-function renderLastPlayedSidebar() {
-    const section = document.getElementById('lastPlayedSidebarSection');
-    const titleEl = document.getElementById('lastPlayedVideoTitle');
-    const wrapper = document.getElementById('lastPlayedActionWrapper');
-    
-    const savedTitle = localStorage.getItem('bolt_last_played_title');
-    const savedId = localStorage.getItem('bolt_last_played_id');
-    const savedAudioId = localStorage.getItem('bolt_last_played_audio_id') || null;
-    const savedAudioLang = localStorage.getItem('bolt_last_played_audio_lang') || null;
-    
-    if (!savedTitle || !section || !titleEl || !wrapper) return;
-    
-    titleEl.innerText = savedTitle;
-    section.classList.remove('d-none');
-    
-    wrapper.onclick = (e) => {
-        e.preventDefault();
-        openPlayer(savedTitle, savedId, savedAudioId, savedAudioLang);
-    };
-}
-
-function setupLastPlayedSidebar() {
-    renderLastPlayedSidebar();
 }
