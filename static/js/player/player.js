@@ -24,6 +24,8 @@ let playerModalInstance = null;
 let hideTimer;
 let controlHideTimer;
 let isHoveringControls = false;
+// FIXED: last user interaction timestamp — hide decision is activity-based
+let lastControlActivity = Date.now();
 let isOverlay = false; 
 let isRotated = false;
 let zoomIdx = 0;
@@ -1248,14 +1250,22 @@ function toggleSub(enable, el) {
 }
 
 /* ------------------------------------------------------------
- * FIXED AUTO-HIDE (TV-safe)
- * - ':hover' real pointer position check karta hai (focus/synthetic
- *   events se stuck hovering state nahi banta)
- * - Hover ya popup menu hone par TIMER RETRY karta hai (pehle
- *   one-shot tha: ek baar fail = hamesha dikhte rehte the)
- * - Video paused ho to hide nahi karta (user controls use kar raha)
+ * FIXED AUTO-HIDE v2 (TV-safe, activity-based)
+ * - Hide decision = "5s since LAST user interaction" (mouse/touch/
+ *   key/click). Play/pause state doesn't matter anymore — isse
+ *   seekbar click (jo video pause karta hai) ke baad controls
+ *   stuck visible rehne ka bug fix hota hai.
+ * - ':hover' sirf real pointer check karta hai; pointer controls
+ *   par ho AUR user active ho -> aur time milta hai. Pointer stuck
+ *   (TV focus-hover) without activity -> force hide.
+ * - Popup menu open -> retry; band hone par hide.
  * ------------------------------------------------------------ */
 const CONTROL_HIDE_RETRY_MS = 800;
+const CONTROL_IDLE_HIDE_MS = 5000;
+
+function noteControlActivity() {
+    lastControlActivity = Date.now();
+}
 
 function isPointerOverControls() {
     try {
@@ -1273,9 +1283,11 @@ function attemptControlHide() {
         return;
     }
 
-    if (video.paused) return;
+    const idleFor = Date.now() - lastControlActivity;
+    const pointerHere = isPointerOverControls();
 
-    if (isPointerOverControls()) {
+    // Pointer controls par hai AUR user abhi active tha -> aur mauka do
+    if (pointerHere && idleFor < CONTROL_IDLE_HIDE_MS) {
         controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
         return;
     }
@@ -1285,7 +1297,6 @@ function attemptControlHide() {
 
 function scheduleControlHide(delay) {
     clearTimeout(controlHideTimer);
-    if (video.paused) return;
     controlHideTimer = setTimeout(attemptControlHide, delay);
 }
 
@@ -1321,7 +1332,12 @@ function hideControls(force = false) {
 }
 
 wrapper.addEventListener('mousemove', showControls);
-wrapper.addEventListener('touchstart', showControls); 
+wrapper.addEventListener('touchstart', showControls);
+
+// FIXED: har interaction activity timestamp update kare (activity-based hide)
+wrapper.addEventListener('mousemove', noteControlActivity);
+wrapper.addEventListener('touchstart', noteControlActivity, { passive: true });
+wrapper.addEventListener('click', noteControlActivity);
 
 wrapper.addEventListener('click', (e) => {
     const bufferingIcon = document.getElementById('bufferingIcon');
@@ -1471,6 +1487,8 @@ document.addEventListener('keydown', (e) => {
 
     if (!isPlayerOpen) return;
 
+    noteControlActivity();
+
     const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
                       e.keyCode === 8 || e.keyCode === 10009;
 
@@ -1501,8 +1519,6 @@ document.addEventListener('keydown', (e) => {
             e.stopPropagation();
             showControls(5000);
         }
-        // Controls visible hon -> focus navigation / button click
-        // ka default behavior chalne do
     }
 });
 
