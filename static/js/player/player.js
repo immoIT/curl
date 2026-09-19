@@ -24,6 +24,7 @@ let playerModalInstance = null;
 let hideTimer;
 let controlHideTimer;
 let isHoveringControls = false;
+let isDpadNav = false;
 let isOverlay = false; 
 let isRotated = false;
 let zoomIdx = 0;
@@ -40,13 +41,11 @@ let currentAudioIdx = 0;
 let syncInterval; 
 const SYNC_THRESHOLD = 0.050;
 
-// Skeleton control functions
 function showSkeleton() {
     if (playerSkeleton) {
         playerSkeleton.classList.remove('hidden');
         isSkeletonVisible = true;
         skeletonHidden = false;
-        // Immediately hide all controls (bottom bar, center play, title, close)
         hideControls(true);
     }
 }
@@ -56,11 +55,8 @@ function hideSkeleton() {
         if (playerSkeleton) playerSkeleton.classList.add('hidden');
         isSkeletonVisible = false;
         skeletonHidden = true;
-        // Do NOT show controls automatically.
-        // They will only appear when the user clicks/taps.
     }
 }
-
 
 function onWaiting() {
     if (!video.paused && !video.ended) {
@@ -209,8 +205,6 @@ async function playExternalAudioOnce(selectionToken) {
 
         await externalAudio.play();
 
-        // A pending play() can resolve after the user has switched back to D
-        // or another track. Never allow that stale request to keep playing.
         if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused) {
             externalAudio.pause();
             return false;
@@ -245,8 +239,6 @@ async function selectAudioTrack(trackObj, element) {
     video.pause();
     stopExternalAudio(true);
 
-    // D/native audio is a hard exclusive mode: no external source, no external
-    // playback flag, and native video audio is unmuted.
     if (selectedLabel === 'D' || !trackObj?.driveId) {
         video.muted = false;
         audioSyncComplete = true;
@@ -300,8 +292,6 @@ async function selectAudioTrack(trackObj, element) {
         externalAudio.currentTime = video.currentTime;
         externalAudio.playbackRate = video.playbackRate;
 
-        // Start video first while muted. Only after video playback succeeds do we
-        // start the single external audio element.
         try {
             await video.play();
         } catch (playErr) {
@@ -341,7 +331,6 @@ async function selectAudioTrack(trackObj, element) {
     }
 }
 
-
 function cycleAudio() {
     if (availableAudioTracks.length <= 1) {
         showToast("No other audio tracks", "info");
@@ -365,17 +354,15 @@ function setPlayerSyncing(isSyncing) {
     const bufferingIcon = document.getElementById('bufferingIcon');
     if (isSyncing) {
         if (bufferingIcon) bufferingIcon.style.display = 'block';
-        showSkeleton(); // Shows the skeleton loader during seeking/buffering
+        showSkeleton();
         video.style.opacity = '0.5';
         hideControls(true);
     } else {
         if (bufferingIcon) bufferingIcon.style.display = 'none';
-        hideSkeleton(); // Hides the skeleton loader when playback resumes
+        hideSkeleton();
         video.style.opacity = '1';
     }
 }
-
-
 
 function snapSync() {
     if (isExternalAudioActive()) {
@@ -395,11 +382,8 @@ function manualSnapSync() {
     externalAudio.pause();
     externalAudio.currentTime = video.currentTime;
     externalAudio.playbackRate = video.playbackRate;
-    
-    // Check readiness immediately, no manual timeout delay
     ensureMediaReady();
 }
-
 
 function ensureMediaReady() {
     setPlayerSyncing(true);
@@ -449,7 +433,6 @@ function ensureMediaReady() {
         if (checkReady()) clearInterval(interval);
     }, 50);
 }
-
 
 video.addEventListener('play', () => {
     if (isExternalAudioActive()) {
@@ -730,11 +713,6 @@ function buildPlaylistForVideo(files) {
 }
 
 function playNextVideo() {
-    // =================================================================
-    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
-    // =================================================================
-    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
-    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -755,11 +733,6 @@ function playNextVideo() {
 }
 
 function playPrevVideo() {
-    // =================================================================
-    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
-    // =================================================================
-    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
-    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -844,7 +817,6 @@ function setupPlayerControls() {
     }
 }
 
-
 function togglePlayPause() {
     if (video.paused) { 
         if (video.readyState < 3) {
@@ -881,8 +853,8 @@ function cycleZoom() {
     const mode = zoomModes[zoomIdx];
     
     video.style.transform = ''; 
-   if (isRotated) {
-         if (mode === 'smart-crop') {
+    if (isRotated) {
+        if (mode === 'smart-crop') {
             video.style.objectFit = 'contain';
             video.style.transform = 'scale(1.35)';
         } else {
@@ -1059,7 +1031,6 @@ function adjustSubOffset(amount) {
     }
 }
 
-
 function toggleSubInput(mode) {
     const uploadLabel = document.getElementById('subUploadLabel');
     const pasteBtn = document.getElementById('subPasteBtn');
@@ -1195,7 +1166,6 @@ function addSubToMenu(name, fileId) {
     container.appendChild(div);
 }
 
-
 async function deleteSubtitle(fileId, name) {
     const item = document.getElementById(`sub-item-${fileId}`);
     if (!item) return;
@@ -1237,7 +1207,6 @@ async function deleteSubtitle(fileId, name) {
     }
 }
 
-
 function toggleSub(enable, el) {
     for(let i=0; i<video.textTracks.length; i++) video.textTracks[i].mode = 'hidden';
     if(el) {
@@ -1247,17 +1216,11 @@ function toggleSub(enable, el) {
     toggleMenu('subMenu');
 }
 
-/* ------------------------------------------------------------
- * FIXED AUTO-HIDE (TV-safe)
- * - ':hover' real pointer position check karta hai (focus/synthetic
- *   events se stuck hovering state nahi banta)
- * - Hover ya popup menu hone par TIMER RETRY karta hai (pehle
- *   one-shot tha: ek baar fail = hamesha dikhte rehte the)
- * - Video paused ho to hide nahi karta (user controls use kar raha)
- * ------------------------------------------------------------ */
 const CONTROL_HIDE_RETRY_MS = 800;
 
 function isPointerOverControls() {
+    if (isDpadNav) return false;
+
     try {
         return controls.matches(':hover');
     } catch (_) {
@@ -1320,7 +1283,11 @@ function hideControls(force = false) {
     wrapper.style.cursor = "none";
 }
 
-wrapper.addEventListener('mousemove', showControls);
+wrapper.addEventListener('mousemove', (e) => {
+    isDpadNav = false;
+    showControls();
+});
+
 wrapper.addEventListener('touchstart', showControls); 
 
 wrapper.addEventListener('click', (e) => {
@@ -1474,11 +1441,14 @@ document.addEventListener('keydown', (e) => {
     const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
                       e.keyCode === 8 || e.keyCode === 10009;
 
-    // TV/D-pad: arrow keys + OK/Enter
     const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 ||
                       e.keyCode === 39 || e.keyCode === 40 ||
                       e.key === 'Enter' ||
                       (typeof e.key === 'string' && e.key.indexOf('Arrow') === 0);
+
+    if (isDpadKey) {
+        isDpadNav = true;
+    }
 
     if (isBackKey) {
         if (controls.classList.contains('ui-hidden')) {
@@ -1495,15 +1465,10 @@ document.addEventListener('keydown', (e) => {
             }
         }
     } else if (isDpadKey) {
-        // Remote/D-pad: controls chhupe hon to dikhao (page scroll rok kar)
         if (controls.classList.contains('ui-hidden')) {
             e.preventDefault();
             e.stopPropagation();
             showControls(5000);
         }
-        // Controls visible hon -> focus navigation / button click
-        // ka default behavior chalne do
     }
 });
-
-// =========================================================
