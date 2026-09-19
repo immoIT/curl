@@ -24,6 +24,11 @@ let playerModalInstance = null;
 let hideTimer;
 let controlHideTimer;
 let isHoveringControls = false;
+// FIXED: last user interaction timestamp — hide decision is activity-based
+let lastControlActivity = Date.now();
+// FIXED v3: force-hide cooldown aur max-visible cap (TV synthetic events se bachav)
+let lastControlsShownAt = Date.now();
+let controlsForceHiddenAt = 0;
 let isOverlay = false; 
 let isRotated = false;
 let zoomIdx = 0;
@@ -1248,14 +1253,25 @@ function toggleSub(enable, el) {
 }
 
 /* ------------------------------------------------------------
- * FIXED AUTO-HIDE (TV-safe)
- * - ':hover' real pointer position check karta hai (focus/synthetic
- *   events se stuck hovering state nahi banta)
- * - Hover ya popup menu hone par TIMER RETRY karta hai (pehle
- *   one-shot tha: ek baar fail = hamesha dikhte rehte the)
- * - Video paused ho to hide nahi karta (user controls use kar raha)
+ * FIXED AUTO-HIDE v3 (TV-safe, activity-based + hard cap)
+ * - Hide decision = "5s since LAST user interaction". Play/pause
+ *   state matter nahi karta (seekbar-click pause bug fix).
+ * - ':hover' sirf real pointer check karta hai; pointer controls
+ *   par ho AUR user active ho -> aur time. Hard cap: chahe kuch
+ *   bhi ho, MAX_CONTROLS_VISIBLE_MS baad controls pakka hide —
+ *   isse TV ke synthetic mousemove/hover events (jo activity ko
+ *   hamesha fresh rakhte hain) se kabhi stuck nahi honge.
+ * - Force-hide ke baad COOLDOWN: synthetic mousemove turant
+ *   controls wapas nahi laata; D-pad/keyboard se turant aa jate hain.
  * ------------------------------------------------------------ */
 const CONTROL_HIDE_RETRY_MS = 800;
+const CONTROL_IDLE_HIDE_MS = 5000;
+const MAX_CONTROLS_VISIBLE_MS = 8000;
+const CONTROLS_COOLDOWN_MS = 1500;
+
+function noteControlActivity() {
+    lastControlActivity = Date.now();
+}
 
 function isPointerOverControls() {
     try {
@@ -1273,20 +1289,28 @@ function attemptControlHide() {
         return;
     }
 
-    if (video.paused) return;
+    const visibleFor = Date.now() - lastControlsShownAt;
+    const idleFor = Date.now() - lastControlActivity;
+    const pointerHere = isPointerOverControls();
 
-    if (isPointerOverControls()) {
+    // Pointer controls par hai AUR user active tha AUR cap nahi hua -> aur mauka
+    if (visibleFor < MAX_CONTROLS_VISIBLE_MS && pointerHere && idleFor < CONTROL_IDLE_HIDE_MS) {
         controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
         return;
     }
 
+    controlsForceHiddenAt = Date.now();
     hideControls(true);
 }
 
 function scheduleControlHide(delay) {
     clearTimeout(controlHideTimer);
-    if (video.paused) return;
-    controlHideTimer = setTimeout(attemptControlHide, delay);
+    // FIXED v3: hard-cap clamp — mousemove se deadline aage nahi khisakti.
+    // Cap ke baad ka scheduled time kaam kar deta hai, to force-hide
+    // guaranteed hai chahe synthetic mousemove kitna bhi aaye.
+    const capRemaining = MAX_CONTROLS_VISIBLE_MS - (Date.now() - lastControlsShownAt);
+    const effDelay = Math.min(delay, Math.max(capRemaining, 0));
+    controlHideTimer = setTimeout(attemptControlHide, effDelay);
 }
 
 function showControls(delay) {
@@ -1299,12 +1323,18 @@ function showControls(delay) {
 
     const autoHideTime = (typeof delay === 'number') ? delay : 5000;
 
+    // FIXED v3: cap-clock sirf hidden->visible transition par reset ho.
+    // Synthetic mousemove se showControls() baar-baar call hota hai;
+    // agar visible re-show par reset karein to hard-cap kabhi hit nahi hota.
+    const wasHidden = controls.classList.contains('ui-hidden');
+
     controls.classList.remove('ui-hidden');
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
 
     wrapper.style.cursor = "default";
+    if (wasHidden) lastControlsShownAt = Date.now();
     scheduleControlHide(autoHideTime);
 }
 
@@ -1320,8 +1350,18 @@ function hideControls(force = false) {
     wrapper.style.cursor = "none";
 }
 
-wrapper.addEventListener('mousemove', showControls);
-wrapper.addEventListener('touchstart', showControls); 
+// FIXED v3: cooldown ke dauraan synthetic mousemove controls wapas NA laaye
+wrapper.addEventListener('mousemove', () => {
+    if (Date.now() - controlsForceHiddenAt >= CONTROLS_COOLDOWN_MS) {
+        showControls();
+    }
+});
+wrapper.addEventListener('touchstart', showControls);
+
+// FIXED: har interaction activity timestamp update kare (activity-based hide)
+wrapper.addEventListener('mousemove', noteControlActivity);
+wrapper.addEventListener('touchstart', noteControlActivity, { passive: true });
+wrapper.addEventListener('click', noteControlActivity); 
 
 wrapper.addEventListener('click', (e) => {
     const bufferingIcon = document.getElementById('bufferingIcon');
@@ -1471,6 +1511,8 @@ document.addEventListener('keydown', (e) => {
 
     if (!isPlayerOpen) return;
 
+    noteControlActivity();
+
     const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
                       e.keyCode === 8 || e.keyCode === 10009;
 
@@ -1501,8 +1543,6 @@ document.addEventListener('keydown', (e) => {
             e.stopPropagation();
             showControls(5000);
         }
-        // Controls visible hon -> focus navigation / button click
-        // ka default behavior chalne do
     }
 });
 
