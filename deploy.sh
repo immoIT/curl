@@ -161,7 +161,7 @@ echo ""
 echo "Building curl-app..."
 
 sudo docker build \
-    --no-cache \
+    --pull \
     -t curl-app .
 
 # ============================================================
@@ -781,7 +781,7 @@ echo "=========================================="
 echo ""
 
 # ============================================================
-# 30. CLEAN SECRET VARIABLES
+# 31. CLEAN SECRET VARIABLES
 # ============================================================
 
 unset SECRET_KEY
@@ -791,7 +791,7 @@ unset CLOUDFLARE_API_TOKEN
 echo "Temporary secrets cleaned."
 
 # ============================================================
-# 31. REMOVE TEMP ENVIRONMENT FILE
+# 32. REMOVE TEMP ENVIRONMENT FILE
 # ============================================================
 
 # Using the cleanup function that was set earlier, we don't strictly need these, but they are fine to run.
@@ -801,4 +801,30 @@ rm -rf "$SECRETS_DIR"
 echo "Deployment environment and temp files removed."
 
 echo ""
+# ============================================================
+# 30. DOCKER DISK CLEANUP
+# ============================================================
+
+echo ""
+echo "=========================================="
+echo "       CLEANING DOCKER STORAGE"
+echo "=========================================="
+
+echo ""
+echo "Docker disk usage before cleanup:"
+sudo docker system df || true
+
+# The currently running containers keep their images alive.
+# Remove unused images so previous application releases do not
+# accumulate on the server.
+sudo docker image prune -af
+
+# Keep recent build cache for faster deployments, but remove
+# cache that has not been used for 24 hours.
+sudo docker builder prune -af --filter "until=24h"
+
+echo ""
+echo "Docker disk usage after cleanup:"
+sudo docker system df || true
+
 echo "Deployment finished successfully."
