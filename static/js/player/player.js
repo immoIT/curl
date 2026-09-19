@@ -1249,19 +1249,36 @@ function toggleSub(enable, el) {
 
 /* ------------------------------------------------------------
  * FIXED AUTO-HIDE (TV-safe)
- * - ':hover' real pointer position check karta hai (focus/synthetic
- *   events se stuck hovering state nahi banta)
- * - Hover ya popup menu hone par TIMER RETRY karta hai (pehle
- *   one-shot tha: ek baar fail = hamesha dikhte rehte the)
- * - Video paused ho to hide nahi karta (user controls use kar raha)
+ * - ':hover' real pointer position check karta hai, LEKIN sirf
+ *   un devices par jinke paas real pointer hai (mouse/trackpad).
+ * - TV / D-pad / touch: focus-induced ':hover' ko IGNORE karta
+ *   hai, warna seekbar par D-pad focus hone par controls kabhi
+ *   hide nahi hote (infinite retry loop).
+ * - Hover ya popup menu hone par TIMER RETRY karta hai.
+ * - Video paused ho to hide nahi karta.
  * ------------------------------------------------------------ */
 const CONTROL_HIDE_RETRY_MS = 800;
 
+// Detect if this device has a REAL pointer (mouse/trackpad).
+// TVs / remotes / pure touch -> false. Is case mein ':hover' bharosemand
+// nahi hai kyunki D-pad focus usse match karwa deta hai.
+const playerHoverSupported = (() => {
+    try {
+        return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    } catch (_) {
+        return false;
+    }
+})();
+
 function isPointerOverControls() {
+    // TV / remote / touch: hover state ko kabhi bhi auto-hide
+    // ko block karne mat do.
+    if (!playerHoverSupported) return false;
+    if (isHoveringControls) return true;
     try {
         return controls.matches(':hover');
     } catch (_) {
-        return isHoveringControls;
+        return false;
     }
 }
 
@@ -1320,8 +1337,37 @@ function hideControls(force = false) {
     wrapper.style.cursor = "none";
 }
 
-wrapper.addEventListener('mousemove', showControls);
-wrapper.addEventListener('touchstart', showControls); 
+// Mouse enter/leave sirf real pointer devices par meaningful hain.
+// TV/D-pad navigation synthetic hover events fire karta hai jo
+// controls ko galti se visible rakhte hain.
+if (controls) {
+    controls.addEventListener('mouseenter', () => {
+        if (!playerHoverSupported) return;
+        isHoveringControls = true;
+    });
+    
+    controls.addEventListener('mouseleave', () => {
+        if (!playerHoverSupported) return;
+        isHoveringControls = false;
+        showControls(5000);
+    });
+}
+
+wrapper.addEventListener('mousemove', (e) => {
+    // Non-hover device par mousemove ko ignore karo unless real movement hai.
+    // D-pad handler controls ko show karne ki zimmedari leta hai.
+    if (!playerHoverSupported) {
+        const dx = Math.abs(e.movementX || 0);
+        const dy = Math.abs(e.movementY || 0);
+        if (dx === 0 && dy === 0) return;
+    }
+    showControls();
+});
+
+wrapper.addEventListener('touchstart', () => {
+    isHoveringControls = false;
+    showControls();
+});
 
 wrapper.addEventListener('click', (e) => {
     const bufferingIcon = document.getElementById('bufferingIcon');
@@ -1495,14 +1541,22 @@ document.addEventListener('keydown', (e) => {
             }
         }
     } else if (isDpadKey) {
-        // Remote/D-pad: controls chhupe hon to dikhao (page scroll rok kar)
+        // TV / D-pad par hover state misleading ho sakti hai - clear kar do
+        // taaki focus-induced hover auto-hide timer ko block na kare.
+        if (!playerHoverSupported) {
+            isHoveringControls = false;
+        }
+
         if (controls.classList.contains('ui-hidden')) {
             e.preventDefault();
             e.stopPropagation();
             showControls(5000);
+        } else {
+            // User D-pad se controls navigate kar raha hai. Auto-hide timer
+            // reset karo taaki navigation ke beech controls gayab na ho.
+            // Jab user ruk jayega, 5s baad controls automatically hide ho jayenge.
+            scheduleControlHide(5000);
         }
-        // Controls visible hon -> focus navigation / button click
-        // ka default behavior chalne do
     }
 });
 
