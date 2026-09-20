@@ -78,7 +78,7 @@ function toggleLibrarySort() {
         btn.innerHTML = '<i class="bi bi-clock-history fs-6" title="Sorted by Latest"></i>';
     } else {
         currentSortOrder = 'default';
-        btn.innerHTML = '<i class="bi bi-sort-alpha-down fs-6" title="Sorted by Name"></i>';
+        btn.innerHTML = '<i class="bi bi-sort-alpha-down fs-6" title="Sorted by Name (A-Z)"></i>';
     }
     
     loadSavedFiles(1); 

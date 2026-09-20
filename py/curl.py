@@ -924,6 +924,26 @@ def list_files_route():
         logger.exception("list_files API error")
         return jsonify({'files': [], 'total_pages': 0})
 
+    def natural_sort_key(value):
+        """Sort names alphabetically while keeping numbered seasons/episodes in numeric order.
+
+        Examples: Episode 2 < Episode 10 and Season 2 < Season 10.
+        Case and leading/trailing whitespace do not affect ordering.
+        """
+        text = str(value or '').strip().casefold()
+        return [(1, int(part)) if part.isdigit() else (0, part) for part in re.split(r'(\d+)', text) if part]
+
+    def library_name_sort_key(node):
+        # Root Library folders use natural name sorting.
+        return (0 if node.get('is_folder', False) else 1, natural_sort_key(node.get('name', '')))
+
+    def library_child_sort_key(node):
+        # Inside any Library folder/sub-folder, keep folders first and sort
+        # actual files by size (largest first). Name is only the tie-breaker.
+        if node.get('is_folder', False):
+            return (0, natural_sort_key(node.get('name', '')))
+        return (1, -int(node.get('size', 0) or 0), natural_sort_key(node.get('name', '')))
+
     def build_tree(item_id, processed=None):
         if processed is None: processed = set()
         if item_id in processed or item_id not in item_map: return None
@@ -976,10 +996,9 @@ def list_files_route():
                     child_node = build_tree(child_id, processed)
                     if child_node: child_items.append(child_node)
             
-            if sort_order == 'uploaded':
-                node["children"] = sorted(child_items, key=lambda x: (x.get('is_folder', False), x.get('createdTime', '')), reverse=True)
-            else:
-                node["children"] = sorted(child_items, key=lambda x: (not x.get('is_folder', False), x.get('name', '').lower()))
+            # Inside folders/sub-folders: folders stay first and files are
+            # sorted by size (largest first), with name as a tie-breaker.
+            node["children"] = sorted(child_items, key=library_child_sort_key)
             
         return node
 
@@ -996,7 +1015,7 @@ def list_files_route():
     if sort_order == 'uploaded':
         visible_files = sorted(visible_files, key=lambda x: (x.get('is_folder', False), x.get('createdTime', '')), reverse=True)
     else:
-        visible_files = sorted(visible_files, key=lambda x: (not x.get('is_folder', False), x.get('name', '').lower()))
+        visible_files = sorted(visible_files, key=library_name_sort_key)
     
     total_items = len(visible_files)
     total_pages = (total_items + items_per_page - 1) // items_per_page if total_items > 0 else 1

@@ -3062,8 +3062,6 @@ function enableEditMode() {
 // 10. SWIPE TO DELETE LOGIC (TOUCH EVENTS)
 // =========================================================
 
-let currentSortOrder = 'uploaded';
-
 function toggleLibrarySort() {
     const btn = document.getElementById('sortToggleBtn');
     if (!btn) return;
