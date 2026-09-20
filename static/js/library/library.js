@@ -60,15 +60,16 @@ function triggerSubtitleUpload(fileId) {
     document.getElementById('librarySubFileInput').click();
 }
 
-function loadSavedFiles(page = currentLibraryPage) {
-    currentLibraryPage = page;
+function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
+    currentLibraryPage = Math.max(1, page || 1);
+
     const refreshIcon = document.getElementById('refreshIcon');
     if (refreshIcon) refreshIcon.classList.add('rotate-anim');
 
     const c = document.getElementById('savedFilesList');
     if (!c) return;
 
-    function renderSkeleton(count = 5) {
+    function renderSkeleton(count = 6) {
         let html = '';
         for (let i = 0; i < count; i++) {
             html += `
@@ -83,34 +84,97 @@ function loadSavedFiles(page = currentLibraryPage) {
                             <div class="skeleton-line" style="width: 20%;"></div>
                         </div>
                     </div>
-                </div>
-            `;
+                </div>`;
         }
         c.innerHTML = html;
     }
-    renderSkeleton(6);
 
+    if (!forceRefresh && Array.isArray(libraryFilesCache)) {
+        renderLibraryFromCache();
+        return;
+    }
+
+    renderSkeleton();
     const startTime = Date.now();
 
-    fetch(`/list_files?page=${page}&sort=${currentSortOrder}&locked=${isLibraryLocked}`)
+    // Always fetch the complete tree. Page changes below are local only.
+    fetch(`/list_files?sort=${currentSortOrder}&locked=false`)
     .then(r => r.json())
     .then(data => {
-        const elapsed = Date.now() - startTime;
-        const minDisplay = 300;
-        const delay = Math.max(0, minDisplay - elapsed);
+        libraryFilesCache = Array.isArray(data.files) ? data.files : [];
+        window.currentLibraryFiles = libraryFilesCache;
 
+        const delay = Math.max(0, 300 - (Date.now() - startTime));
         setTimeout(() => {
-            window.currentLibraryFiles = data.files;
-            if (data.files.length === 0 && data.page === 1) {
-                c.innerHTML = '<div class="text-center text-muted p-3 small">No active downloads finished yet.</div>';
-            } else {
-                const activeExtractions = new Set();
-                document.querySelectorAll('.download-item').forEach(item => {
-                    if (item.getAttribute('data-phase') === 'extracting' || item.getAttribute('data-phase') === 'unzipping') {
-                        const nameEl = item.querySelector('.filename');
-                        if (nameEl) activeExtractions.add(nameEl.innerText.trim());
-                    }
-                });
+            renderLibraryFromCache();
+            if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
+        }, delay);
+    })
+    .catch(err => {
+        c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${currentLibraryPage}, true); return false;">Retry</a></div>`;
+        if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
+    });
+
+    function renderLibraryFromCache() {
+        if (!Array.isArray(libraryFilesCache)) return;
+
+        const filterTree = (file) => {
+            if (!file) return null;
+            if (file.is_folder && lockedFolders.includes(file.gdrive_id) && isLibraryLocked) {
+                return null;
+            }
+            const copy = { ...file };
+            if (copy.is_folder) {
+                copy.children = (copy.children || []).map(filterTree).filter(Boolean);
+            }
+            return copy;
+        };
+
+        let visibleFiles = libraryFilesCache.map(filterTree).filter(Boolean);
+
+        if (currentSortOrder === 'uploaded') {
+            visibleFiles.sort((a, b) => {
+                if (!!a.is_folder !== !!b.is_folder) return a.is_folder ? 1 : -1;
+                return String(b.createdTime || '').localeCompare(String(a.createdTime || ''));
+            });
+        } else {
+            const naturalSortKey = (value) => String(value || '').trim().toLowerCase()
+                .split(/(\d+)/).filter(Boolean)
+                .map(part => /^\d+$/.test(part) ? [1, parseInt(part, 10)] : [0, part]);
+
+            visibleFiles.sort((a, b) => {
+                if (!!a.is_folder !== !!b.is_folder) return a.is_folder ? -1 : 1;
+                const ak = naturalSortKey(a.name), bk = naturalSortKey(b.name);
+                for (let i = 0; i < Math.max(ak.length, bk.length); i++) {
+                    if (!ak[i]) return -1;
+                    if (!bk[i]) return 1;
+                    if (ak[i][0] !== bk[i][0]) return ak[i][0] - bk[i][0];
+                    if (ak[i][1] < bk[i][1]) return -1;
+                    if (ak[i][1] > bk[i][1]) return 1;
+                }
+                return 0;
+            });
+        }
+
+        const itemsPerPage = 5;
+        const totalPages = Math.max(1, Math.ceil(visibleFiles.length / itemsPerPage));
+        currentLibraryPage = Math.min(currentLibraryPage, totalPages);
+        const startIdx = (currentLibraryPage - 1) * itemsPerPage;
+        const pageFiles = visibleFiles.slice(startIdx, startIdx + itemsPerPage);
+
+        if (pageFiles.length === 0 && currentLibraryPage === 1) {
+            c.innerHTML = '<div class="text-center text-muted p-3 small">No active downloads finished yet.</div>';
+            if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
+            return;
+        }
+
+        const activeExtractions = new Set();
+        document.querySelectorAll('.download-item').forEach(item => {
+            if (item.getAttribute('data-phase') === 'extracting' || item.getAttribute('data-phase') === 'unzipping') {
+                const nameEl = item.querySelector('.filename');
+                if (nameEl) activeExtractions.add(nameEl.innerText.trim());
+            }
+        });
 
                 const generateHtml = (file, level = 0) => {
                     if (file.is_folder) {
@@ -238,32 +302,26 @@ function loadSavedFiles(page = currentLibraryPage) {
                     }
                 };
 
-                let html = data.files.map(f => generateHtml(f)).join('');
 
-                if (data.total_pages > 1) {
-                    let paginationHtml = `
-                    <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
-                        <button class="btn btn-sm btn-outline-primary" ${data.page <= 1 ? 'disabled' : ''} onclick="loadSavedFiles(${data.page - 1})">
-                            <i class="bi bi-chevron-left"></i>
-                        </button>
-                        <span class="text-muted small fw-bold">Page ${data.page} of ${data.total_pages}</span>
-                        <button class="btn btn-sm btn-outline-primary" ${data.page >= data.total_pages ? 'disabled' : ''} onclick="loadSavedFiles(${data.page + 1})">
-                            <i class="bi bi-chevron-right"></i>
-                        </button>
-                    </div>`;
-                    html += paginationHtml;
-                }
+        let html = pageFiles.map(f => generateHtml(f)).join('');
 
-                c.innerHTML = html;
-                attachSwipeListeners();
-            }
-            if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
-        }, delay);
-    })
-    .catch(err => {
-        c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${page})">Retry</a></div>`;
+        if (totalPages > 1) {
+            html += `
+                <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
+                    <button class="btn btn-sm btn-outline-primary" ${currentLibraryPage <= 1 ? 'disabled' : ''} onclick="loadSavedFiles(${currentLibraryPage - 1})">
+                        <i class="bi bi-chevron-left"></i>
+                    </button>
+                    <span class="text-muted small fw-bold">Page ${currentLibraryPage} of ${totalPages}</span>
+                    <button class="btn btn-sm btn-outline-primary" ${currentLibraryPage >= totalPages ? 'disabled' : ''} onclick="loadSavedFiles(${currentLibraryPage + 1})">
+                        <i class="bi bi-chevron-right"></i>
+                    </button>
+                </div>`;
+        }
+
+        c.innerHTML = html;
+        attachSwipeListeners();
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
-    });
+    }
 }
 
 function setupSubtitleUpload() {
@@ -285,7 +343,7 @@ function setupSubtitleUpload() {
             .then(data => {
                 if (data.success) {
                     showToast('Subtitle uploaded successfully!', 'success');
-                    loadSavedFiles();
+                    loadSavedFiles(currentLibraryPage, true);
                 } else {
                     showToast('Upload failed: ' + (data.error || 'Unknown error'), 'danger');
                 }

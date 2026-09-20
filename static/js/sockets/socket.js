@@ -44,7 +44,7 @@ socket.on('disconnect', () => {
 });
 
 socket.on('library_update', () => {
-    loadSavedFiles();
+    loadSavedFiles(currentLibraryPage, true);
 });
 
 socket.on('download_progress', (data) => updateDownloadUI(data));

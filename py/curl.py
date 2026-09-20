@@ -1023,15 +1023,14 @@ def list_files_route():
     if page < 1: page = 1
     if page > total_pages: page = total_pages
     
-    start_idx = (page - 1) * items_per_page
-    end_idx = start_idx + items_per_page
-    paginated_files = visible_files[start_idx:end_idx]
-                    
-    logger.info(f"list_files: page={page}/{total_pages}, items={len(paginated_files)}")
+    # Pagination is handled in the browser. Fetch the complete Library tree
+    # once so changing pages does not trigger another Google Drive request.
+    logger.info(f"list_files: fetched all items={len(visible_files)}, pages={total_pages}")
     return jsonify({
-        'files': paginated_files,
-        'page': page,
-        'total_pages': total_pages
+        'files': visible_files,
+        'page': 1,
+        'total_pages': total_pages,
+        'items_per_page': items_per_page
     })
 
 

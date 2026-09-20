@@ -12,6 +12,8 @@ var isLibraryLocked = true;
 var lockedFolders = JSON.parse(localStorage.getItem('bolt_locked_folders')) || [];
 var captchaExpectedAnswer = '';
 var currentLibraryPage = 1;
+// Client-side library cache: Google Drive is fetched once, then pagination is local.
+var libraryFilesCache = null;
 var subtitleUploadTargetId = null;
 
 var directUrlDebounceTimer;

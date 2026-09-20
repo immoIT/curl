@@ -9,3 +9,5 @@ client_secret*.json
 # Environment files
 .env
 .env.*
+curl_bp.log
+py/__pycache__/

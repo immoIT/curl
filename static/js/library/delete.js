@@ -39,7 +39,7 @@ function deleteFile(fileId, filename) {
             if (data.success) {
                 setTimeout(() => {
                     if (outerEl) outerEl.remove();
-                    loadSavedFiles(); 
+                    loadSavedFiles(1, true); 
                 }, 800);
             } else {
                 showToast('Delete failed', 'danger');
@@ -69,7 +69,7 @@ function confirmDeleteAudio(fileId, lang, parentName) {
         .then(data => {
             if (data.success) {
                 showToast(`Audio track "${lang}" deleted successfully.`, 'success');
-                loadSavedFiles(); 
+                loadSavedFiles(1, true); 
             } else {
                 showToast('Failed to delete audio track.', 'danger');
             }
