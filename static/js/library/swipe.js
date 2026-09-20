@@ -95,9 +95,14 @@ function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = n
 
     if (audioId) {
         localStorage.setItem('bolt_last_played_audio_id', audioId);
+        localStorage.setItem('bolt_last_played_audio_lang', audioLang || '');
+    } else if (audioLang) {
+        // During Next/Previous navigation the exact track ID is not known
+        // until the next video's audio list loads, but the language preference
+        // must still follow the playlist.
+        localStorage.removeItem('bolt_last_played_audio_id');
         localStorage.setItem('bolt_last_played_audio_lang', audioLang);
-    } 
-    else if (driveId !== prevDriveId) {
+    } else if (driveId !== prevDriveId) {
         localStorage.removeItem('bolt_last_played_audio_id');
         localStorage.removeItem('bolt_last_played_audio_lang');
     }

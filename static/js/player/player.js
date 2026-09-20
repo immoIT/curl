@@ -481,7 +481,7 @@ video.addEventListener('ended', () => {
         if (currentIndex !== -1 && currentIndex + 1 < window.currentPlaylist.length) {
             const nextVid = window.currentPlaylist[currentIndex + 1];
             showToast(`Playing next episode: ${nextVid.name}`, "info");
-            openPlayer(nextVid.name, nextVid.gdrive_id);
+            openPlayer(nextVid.name, nextVid.gdrive_id, null, null, true);
             return;
         }
     }
@@ -566,7 +566,14 @@ wrapper.addEventListener('touchstart', () => {
     isHoveringControls = false;
 }, { passive: true });
 
-function openPlayer(filename, driveId = null, audioId = null, audioLang = null) {
+function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {
+    // When moving inside the player playlist, keep the language/audio selection
+    // from the video that just finished or from the currently playing video.
+    // A fresh click from the Library still starts with its explicit language
+    // selection (or the native/default audio when none was selected).
+    const navigationAudioLang = preserveAudioLanguage
+        ? (window.preferredAudioLabel || null)
+        : audioLang;
     for (let i = 0; i < video.textTracks.length; i++) {
         video.textTracks[i].mode = 'hidden';
     }
@@ -575,11 +582,11 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null) 
     if (subContainer) subContainer.innerHTML = '';
     subOffset = 0;
     setupPlayerControls();
-    syncLastPlayedTracking(filename, driveId, audioId, audioLang);
+    syncLastPlayedTracking(filename, driveId, audioId, navigationAudioLang);
     externalAudioActive = false;
     externalAudioTrackKey = null;
-    if (audioLang) {
-        window.preferredAudioLabel = audioLang;
+    if (navigationAudioLang) {
+        window.preferredAudioLabel = navigationAudioLang;
     } else {
         window.preferredAudioLabel = null;
     }
@@ -769,7 +776,7 @@ function playNextVideo() {
     
     if (currentIndex !== -1 && currentIndex + 1 < window.currentPlaylist.length) {
         const nextVid = window.currentPlaylist[currentIndex + 1];
-        openPlayer(nextVid.name, nextVid.gdrive_id);
+        openPlayer(nextVid.name, nextVid.gdrive_id, null, null, true);
     } else {
         showToast("You've reached the end of the loaded videos", "info");
     }
@@ -794,7 +801,7 @@ function playPrevVideo() {
     
     if (currentIndex > 0) {
         const prevVid = window.currentPlaylist[currentIndex - 1];
-        openPlayer(prevVid.name, prevVid.gdrive_id);
+        openPlayer(prevVid.name, prevVid.gdrive_id, null, null, true);
     } else {
         showToast("This is the first video", "info");
     }
