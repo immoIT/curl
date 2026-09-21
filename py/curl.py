@@ -1,5 +1,4 @@
 # ==========================================
-# curl.py - FULL UPDATED VERSION WITH LOGGING AND PERSISTENT LOCKS
 # ==========================================
 
 from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context
@@ -28,7 +27,6 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 import logging
 
-# -------------------- Logging Configuration --------------------
 logger = logging.getLogger('curl_bp')
 logger.setLevel(logging.DEBUG)
 
@@ -42,7 +40,6 @@ file_handler = logging.FileHandler('curl_bp.log')
 file_handler.setLevel(logging.DEBUG)
 file_handler.setFormatter(formatter)
 logger.addHandler(file_handler)
-# --------------------------------------------------------------
 
 curl_bp = Blueprint('curl', __name__)
 
@@ -66,9 +63,10 @@ SCOPES = ['https://www.googleapis.com/auth/drive']
 active_downloads = {}
 download_history = []
 
-# Root-folder auto extraction jobs. Each job processes files sequentially.
 auto_extraction_jobs = {}
 auto_extraction_lock = threading.Lock()
+auto_extraction_turns = []
+auto_extraction_turn_condition = threading.Condition(auto_extraction_lock)
 
 # ==========================================
 # 2. GOOGLE DRIVE AUTHENTICATION
@@ -623,7 +621,6 @@ def format_time(seconds):
 # 5. LOCK MANAGEMENT (SERVER-SIDE)
 # ==========================================
 
-# Base directory for persistent storage
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOCKED_FOLDERS_FILE = os.path.join(BASE_DIR, "locked_folders.json")
 
@@ -914,8 +911,6 @@ def list_files_route():
         logger.error("list_files: root folder not found")
         return jsonify({'files': [], 'total_pages': 0})
 
-    # Fetch locked folders from server storage
-    # ONLY apply lock filtering if the library is actually locked on the frontend!
     locked_folders = get_locked_folders() if is_locked_param else []
 
     try:
@@ -965,12 +960,9 @@ def list_files_route():
         return [(1, int(part)) if part.isdigit() else (0, part) for part in re.split(r'(\d+)', text) if part]
 
     def library_name_sort_key(node):
-        # Root Library folders use natural name sorting.
         return (0 if node.get('is_folder', False) else 1, natural_sort_key(node.get('name', '')))
 
     def library_child_sort_key(node):
-        # Inside any Library folder/sub-folder, keep folders first and sort
-        # actual files by size (largest first). Name is only the tie-breaker.
         if node.get('is_folder', False):
             return (0, natural_sort_key(node.get('name', '')))
         return (1, -int(node.get('size', 0) or 0), natural_sort_key(node.get('name', '')))
@@ -1021,14 +1013,11 @@ def list_files_route():
                 if item_id in child_item.get('parents', []):
                     if 'audio-track-' in child_item.get('name', ''):
                         continue
-                    # Skip locked child folders ONLY IF the library is locked
                     if child_id in locked_folders:
                         continue
                     child_node = build_tree(child_id, processed)
                     if child_node: child_items.append(child_node)
             
-            # Inside folders/sub-folders: folders stay first and files are
-            # sorted by size (largest first), with name as a tie-breaker.
             node["children"] = sorted(child_items, key=library_child_sort_key)
             
         return node
@@ -1037,7 +1026,6 @@ def list_files_route():
     for item_id, item in item_map.items():
         if root_folder_id in item.get('parents', []):
             if "audio-track-" not in item.get('name', ''):
-                # Skip locked folders at root level ONLY IF the library is locked
                 if item_id in locked_folders:
                     continue
                 tree = build_tree(item_id)
@@ -1054,8 +1042,6 @@ def list_files_route():
     if page < 1: page = 1
     if page > total_pages: page = total_pages
     
-    # Pagination is handled in the browser. Fetch the complete Library tree
-    # once so changing pages does not trigger another Google Drive request.
     logger.info(f"list_files: fetched all items={len(visible_files)}, pages={total_pages}")
     return jsonify({
         'files': visible_files,
@@ -1466,7 +1452,6 @@ def _get_root_extraction_queue(root_folder_id):
     if not service:
         raise RuntimeError("Google Drive service unavailable")
 
-    # Fetch the complete descendant tree once.
     item_map = {}
     pending = [root_folder_id]
 
@@ -1509,7 +1494,6 @@ def _get_root_extraction_queue(root_folder_id):
 
     def has_audio(item, siblings):
         file_id = item.get("id")
-        # This is the same naming convention used by extraction_task.
         for sibling in siblings:
             if sibling.get("mimeType") == "application/vnd.google-apps.folder":
                 continue
@@ -1536,7 +1520,6 @@ def _get_root_extraction_queue(root_folder_id):
             key=lambda x: _natural_sort_key(x.get("name", ""))
         )
 
-        # Process the current folder's files, then descend into folders in order.
         for item in files:
             if is_video(item):
                 queue.append({
@@ -1569,52 +1552,75 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
                 logger.info("Auto extraction stopped before item %s/%s", index, total)
                 break
 
-            # Re-check Drive immediately before processing so a file that was
-            # extracted by another task while this queue was running is skipped.
+            with auto_extraction_turn_condition:
+                while (
+                    not stop_event.is_set()
+                    and auto_extraction_turns
+                    and auto_extraction_turns[0] != root_folder_id
+                ):
+                    auto_extraction_turn_condition.wait(timeout=0.5)
+
+                if stop_event.is_set():
+                    break
+
+                if root_folder_id not in auto_extraction_turns:
+                    auto_extraction_turns.append(root_folder_id)
+
+                if auto_extraction_turns and auto_extraction_turns[0] != root_folder_id:
+                    continue
+
             try:
-                service = get_gdrive_service()
-                siblings = service.files().list(
-                    q=f"'{item['parent_id']}' in parents and trashed=false",
-                    fields="files(id,name,mimeType)",
-                    pageSize=1000
-                ).execute().get("files", [])
+                try:
+                    service = get_gdrive_service()
+                    siblings = service.files().list(
+                        q=f"'{item['parent_id']}' in parents and trashed=false",
+                        fields="files(id,name,mimeType)",
+                        pageSize=1000
+                    ).execute().get("files", [])
 
-                already_done = any(
-                    x.get("mimeType") != "application/vnd.google-apps.folder"
-                    and "audio-track-" in str(x.get("name", "")).lower()
-                    and item["file_id"].lower() in str(x.get("name", "")).lower()
-                    for x in siblings
+                    already_done = any(
+                        x.get("mimeType") != "application/vnd.google-apps.folder"
+                        and "audio-track-" in str(x.get("name", "")).lower()
+                        and item["file_id"].lower() in str(x.get("name", "")).lower()
+                        for x in siblings
+                    )
+                except Exception:
+                    already_done = item.get("has_audio", False)
+
+                if already_done:
+                    logger.info(
+                        "Auto extraction skip %s (%s/%s): audio already exists",
+                        item["filename"], index, total
+                    )
+                    continue
+
+                download_id = f"auto_ext_{uuid.uuid4().hex[:8]}"
+                if socketio_instance:
+                    socketio_instance.emit("auto_extraction_progress", {
+                        "root_folder_id": root_folder_id,
+                        "root_folder_name": root_folder_name,
+                        "current": index,
+                        "total": total,
+                        "filename": item["filename"],
+                        "status": "extracting",
+                        "download_id": download_id,
+                        "file_id": item["file_id"]
+                    })
+
+                extraction_task(
+                    download_id,
+                    item["file_id"],
+                    item["filename"],
+                    socketio_instance,
+                    convert_hq
                 )
-            except Exception:
-                already_done = item.get("has_audio", False)
-
-            if already_done:
-                logger.info(
-                    "Auto extraction skip %s (%s/%s): audio already exists",
-                    item["filename"], index, total
-                )
-                continue
-
-            if socketio_instance:
-                socketio_instance.emit("auto_extraction_progress", {
-                    "root_folder_id": root_folder_id,
-                    "root_folder_name": root_folder_name,
-                    "current": index,
-                    "total": total,
-                    "filename": item["filename"],
-                    "status": "extracting"
-                })
-
-            # Run synchronously here: the next file cannot start until this
-            # extraction has completed, preserving first-folder -> last-folder order.
-            download_id = f"auto_ext_{uuid.uuid4().hex[:8]}"
-            extraction_task(
-                download_id,
-                item["file_id"],
-                item["filename"],
-                socketio_instance,
-                convert_hq
-            )
+            finally:
+                with auto_extraction_turn_condition:
+                    if auto_extraction_turns and auto_extraction_turns[0] == root_folder_id:
+                        auto_extraction_turns.pop(0)
+                        if not stop_event.is_set():
+                            auto_extraction_turns.append(root_folder_id)
+                    auto_extraction_turn_condition.notify_all()
 
         if socketio_instance:
             socketio_instance.emit("auto_extraction_progress", {
@@ -1639,8 +1645,13 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
                 "error": str(e)
             })
     finally:
-        with auto_extraction_lock:
+        with auto_extraction_turn_condition:
             auto_extraction_jobs.pop(root_folder_id, None)
+            if root_folder_id in auto_extraction_turns:
+                auto_extraction_turns[:] = [
+                    rid for rid in auto_extraction_turns if rid != root_folder_id
+                ]
+            auto_extraction_turn_condition.notify_all()
 
 
 @curl_bp.route("/auto_extract_folder/start", methods=["POST"])
@@ -1660,6 +1671,9 @@ def start_auto_extract_folder():
 
         stop_event = threading.Event()
         auto_extraction_jobs[root_folder_id] = stop_event
+        if root_folder_id not in auto_extraction_turns:
+            auto_extraction_turns.append(root_folder_id)
+        auto_extraction_turn_condition.notify_all()
 
     threading.Thread(
         target=_auto_extraction_worker,
@@ -1683,6 +1697,7 @@ def stop_auto_extract_folder():
         job = auto_extraction_jobs.get(root_folder_id)
         if job:
             job.set()
+            auto_extraction_turn_condition.notify_all()
 
     return jsonify({"success": True, "running": bool(job)})
 
@@ -1707,7 +1722,6 @@ def safe_zip_name(name: str) -> str:
     name = (name or "").strip()
     name = re.sub(r'[<>:"/\|?*\x00- ]', "_", name)
     name = re.sub(r"\s+", " ", name).strip()
-    # FIX: Enforce a strict 150-character limit to avoid OS path length crashes
     return (name[:150]) or "download"
 
 
@@ -1820,7 +1834,6 @@ def zip_extraction_url_task(controller, socketio=None):
         if ext_part.lower() != '.zip':
             ext_part = '.zip'
             
-        # Truncate to prevent OS path length limits ([Errno 36])
         if len(name_part) > 150:
             name_part = name_part[:150]
             
@@ -2075,14 +2088,6 @@ def zip_extraction_url_task(controller, socketio=None):
                 'error': str(e)
             })
     finally:
-        # Cleanup (commented to keep temp files for inspection)
-        # try:
-        #     if zip_path and os.path.exists(zip_path):
-        #         os.remove(zip_path)
-        #     if extract_root and os.path.exists(extract_root):
-        #         shutil.rmtree(extract_root, ignore_errors=True)
-        # except Exception as e:
-        #     logger.exception("ZIP cleanup error")
         logger.info(f"ZIP: cleanup skipped – keeping {zip_path} and {extract_root} for inspection")
         active_downloads.pop(download_id, None)
 
@@ -2147,7 +2152,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
             shutil.rmtree(task_meta_dir)
         os.makedirs(task_meta_dir, exist_ok=True)
         
-        # Phase 1: Metadata Fetch
         cmd_meta = ["aria2c", "--bt-metadata-only=true", "--bt-save-metadata=true", "--dir=" + task_meta_dir, "--log-level=error", magnet_url]
         
         if controller.is_cancelled: 
@@ -2215,7 +2219,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
             active_downloads.pop(download_id, None)
             return
 
-        # Phase 2: Downloading
         source_arg = torrent_file_path
         
         cmd_download = ["aria2c", "--dir=" + DOWNLOAD_DIR, "--seed-time=0", "--summary-interval=1", "--max-connection-per-server=16", "--file-allocation=none", "--continue=true", source_arg]
@@ -2296,7 +2299,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
             active_downloads.pop(download_id, None)
             return
 
-        # Phase 3: Direct Folder Upload
         final_path = os.path.join(DOWNLOAD_DIR, detected_filename)
         display_title = os.path.splitext(detected_filename)[0]
         
@@ -2425,7 +2427,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 force_new_folder=True
             )
 
-        # Finalization
         if not controller.is_cancelled:
             global download_history
             

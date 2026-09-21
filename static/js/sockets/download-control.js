@@ -1,12 +1,7 @@
-// Pause, resume, cancel, confirmation, and file deletion controls.
 
 function handleComplete(data) {
     if(cancelledIds.has(data.download_id)) return;
 
-    // Both manual and auto-extraction tasks use extraction mode, but auto
-    // extraction IDs are prefixed with `auto_ext_` instead of `ext_`.
-    // Treat every extraction completion the same so the Library spinner
-    // is cleared after auto-extraction finishes.
     if (
         data.mode === 'extract' ||
         (data.download_id && (
@@ -30,6 +25,17 @@ function handleComplete(data) {
     
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
+        if (data.download_id && data.download_id.startsWith('auto_ext_')) {
+            el.remove();
+            activeDownloadCount = Math.max(0, activeDownloadCount - 1);
+            const ac = document.getElementById('activeCount');
+            if (ac) ac.innerText = activeDownloadCount;
+            if (activeDownloadCount === 0) {
+                const es = document.getElementById('emptyState');
+                if (es) es.style.display = 'block';
+            }
+            return;
+        }
         el.classList.remove('paused');
         
         const bar = el.querySelector('.progress-bar');
@@ -94,10 +100,6 @@ function handlePaused(data) {
 function handleError(data) {
      if(cancelledIds.has(data.download_id)) return;
 
-    // Both manual and auto-extraction tasks use extraction mode, but auto
-    // extraction IDs are prefixed with `auto_ext_` instead of `ext_`.
-    // Treat every extraction completion the same so the Library spinner
-    // is cleared after auto-extraction finishes.
     if (
         data.mode === 'extract' ||
         (data.download_id && (

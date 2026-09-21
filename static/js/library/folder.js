@@ -1,4 +1,3 @@
-// Folder expansion/locking and extraction controls.
 
 function toggleFolder(folderId) {
     const childContainer = document.getElementById(`children-${folderId}`);
@@ -102,7 +101,6 @@ function toggleFolderLock(folderId, folderName) {
                 lockedFolders = data.locked_folders;
                 localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
                 
-                // ✅ Reset to page 1 to ensure the unlocked folder is visible
                 loadSavedFiles(1);
                 updateGlobalLockUI();
                 
@@ -127,7 +125,6 @@ function triggerUnlockCaptcha() {
         return;
     }
     
-    // Generate a random 6-character alphanumeric string
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     let captchaStr = '';
     for (let i = 0; i < 6; i++) {
@@ -147,10 +144,8 @@ function triggerUnlockCaptcha() {
 }
 
 function verifyCaptcha() {
-    // We remove parseInt so it reads the exact string the user typed
     const userAnswer = document.getElementById('captchaAnswer').value.trim();
     
-    // Strict equality check (case-sensitive)
     if (userAnswer === captchaExpectedAnswer) {
         isLibraryLocked = false;
         
@@ -205,9 +200,6 @@ function extractAudio(fileId, filename) {
             
             switchView('dashboard');
             showActiveDownloads();
-            // The backend immediately reports the task over Socket.IO.
-            // The spinner state therefore stays authoritative on the server and
-            // is restored automatically after a page refresh.
             
         } else {
             showToast('Failed to start: ' + data.error, 'danger');
@@ -226,8 +218,6 @@ function extractAudio(fileId, filename) {
     });
 }
 
-// Toggle sequential auto-extraction for one Library root folder.
-// The server owns the queue so it keeps running even if the library is paged/refreshed.
 function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
     if (event) {
         event.preventDefault();
@@ -319,9 +309,6 @@ function extractZip(fileId, filename) {
             
             switchView('dashboard');
             showActiveDownloads();
-            // The backend immediately reports the task over Socket.IO.
-            // The spinner state therefore stays authoritative on the server and
-            // is restored automatically after a page refresh.
             
         } else {
             showToast('Failed to start: ' + data.error, 'danger');
