@@ -226,6 +226,76 @@ function extractAudio(fileId, filename) {
     });
 }
 
+// Toggle sequential auto-extraction for one Library root folder.
+// The server owns the queue so it keeps running even if the library is paged/refreshed.
+function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
+    if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+    }
+
+    const nextState = !!enabled;
+    autoExtractionFolders[rootFolderId] = nextState;
+    localStorage.setItem('bolt_auto_extraction_folders', JSON.stringify(autoExtractionFolders));
+
+    updateAutoExtractionButton(rootFolderId, nextState);
+
+    fetch(nextState ? '/auto_extract_folder/start' : '/auto_extract_folder/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            root_folder_id: rootFolderId,
+            root_folder_name: rootFolderName,
+            convert_hq: localStorage.getItem('convertHQAudio') === 'true'
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (!data.success) {
+            autoExtractionFolders[rootFolderId] = false;
+            localStorage.setItem('bolt_auto_extraction_folders', JSON.stringify(autoExtractionFolders));
+            updateAutoExtractionButton(rootFolderId, false);
+            showToast(data.error || 'Unable to change auto extraction', 'danger');
+            return;
+        }
+
+        if (nextState) {
+            showToast(
+                `Auto extraction started for "${rootFolderName}". Already extracted files will be skipped.`,
+                'success'
+            );
+        } else {
+            showToast(
+                `Auto extraction stopped for "${rootFolderName}". The current extraction may finish first.`,
+                'warning'
+            );
+        }
+    })
+    .catch(() => {
+        autoExtractionFolders[rootFolderId] = !nextState;
+        localStorage.setItem('bolt_auto_extraction_folders', JSON.stringify(autoExtractionFolders));
+        updateAutoExtractionButton(rootFolderId, !nextState);
+        showToast('Network error while changing auto extraction', 'danger');
+    });
+}
+
+function updateAutoExtractionButton(rootFolderId, enabled) {
+    const btn = document.getElementById(`auto-extract-${rootFolderId}`);
+    if (!btn) return;
+
+    btn.classList.toggle('btn-success', enabled);
+    btn.classList.toggle('btn-outline-secondary', !enabled);
+    btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    btn.title = enabled
+        ? 'Auto extraction ON — click to stop after the current file'
+        : 'Auto extraction OFF — click to start from the first folder';
+
+    const icon = btn.querySelector('i');
+    const label = btn.querySelector('.auto-extract-label');
+    if (icon) icon.className = `bi ${enabled ? 'bi-toggle-on' : 'bi-toggle-off'}`;
+    if (label) label.textContent = enabled ? 'AUTO ON' : 'AUTO OFF';
+}
+
 function extractZip(fileId, filename) {
     const btn = document.getElementById(`extract-zip-btn-${fileId}`);
     

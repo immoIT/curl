@@ -66,6 +66,10 @@ SCOPES = ['https://www.googleapis.com/auth/drive']
 active_downloads = {}
 download_history = []
 
+# Root-folder auto extraction jobs. Each job processes files sequentially.
+auto_extraction_jobs = {}
+auto_extraction_lock = threading.Lock()
+
 # ==========================================
 # 2. GOOGLE DRIVE AUTHENTICATION
 # ==========================================
@@ -1442,6 +1446,245 @@ def stream_local_audio(folder_id, filename):
         return rv
         
     return Response(open(file_path, "rb"), mimetype="audio/mpeg")
+
+
+
+def _natural_sort_key(value):
+    text = str(value or '').strip().casefold()
+    return [(1, int(part)) if part.isdigit() else (0, part)
+            for part in re.split(r'(\d+)', text) if part]
+
+
+def _get_root_extraction_queue(root_folder_id):
+    """Return videos in deterministic folder order for one Library root.
+
+    Folder order is natural/alphanumeric. A folder is completely traversed
+    before moving to the next sibling folder. Videos directly inside a folder
+    are processed in natural filename order.
+    """
+    service = get_gdrive_service()
+    if not service:
+        raise RuntimeError("Google Drive service unavailable")
+
+    # Fetch the complete descendant tree once.
+    item_map = {}
+    pending = [root_folder_id]
+
+    while pending:
+        batch = pending[:20]
+        pending = pending[20:]
+        parent_query = " or ".join([f"'{fid}' in parents" for fid in batch])
+        page_token = None
+
+        while True:
+            result = service.files().list(
+                q=f"({parent_query}) and trashed=false",
+                fields="nextPageToken, files(id,name,mimeType,parents,size)",
+                pageSize=1000,
+                pageToken=page_token
+            ).execute()
+
+            items = result.get("files", [])
+            for item in items:
+                item_map[item["id"]] = item
+                if item.get("mimeType") == "application/vnd.google-apps.folder":
+                    pending.append(item["id"])
+
+            page_token = result.get("nextPageToken")
+            if not page_token:
+                break
+
+    children = {}
+    for item in item_map.values():
+        for parent in item.get("parents", []):
+            children.setdefault(parent, []).append(item)
+
+    video_exts = VIDEO_EXTENSIONS
+
+    def is_video(item):
+        return (
+            item.get("mimeType") != "application/vnd.google-apps.folder"
+            and str(item.get("name", "")).lower().endswith(video_exts)
+        )
+
+    def has_audio(item, siblings):
+        file_id = item.get("id")
+        # This is the same naming convention used by extraction_task.
+        for sibling in siblings:
+            if sibling.get("mimeType") == "application/vnd.google-apps.folder":
+                continue
+            name = str(sibling.get("name", "")).lower()
+            if "audio-track-" in name and file_id and file_id.lower() in name:
+                return True
+        return False
+
+    queue = []
+    visited = set()
+
+    def walk(folder_id):
+        if folder_id in visited:
+            return
+        visited.add(folder_id)
+
+        siblings = children.get(folder_id, [])
+        folders = sorted(
+            [x for x in siblings if x.get("mimeType") == "application/vnd.google-apps.folder"],
+            key=lambda x: _natural_sort_key(x.get("name", ""))
+        )
+        files = sorted(
+            [x for x in siblings if x.get("mimeType") != "application/vnd.google-apps.folder"],
+            key=lambda x: _natural_sort_key(x.get("name", ""))
+        )
+
+        # Process the current folder's files, then descend into folders in order.
+        for item in files:
+            if is_video(item):
+                queue.append({
+                    "file_id": item["id"],
+                    "filename": item.get("name", "Unknown"),
+                    "parent_id": folder_id,
+                    "has_audio": has_audio(item, siblings)
+                })
+
+        for folder in folders:
+            walk(folder["id"])
+
+    walk(root_folder_id)
+    return queue
+
+
+def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_event):
+    logger.info(
+        "Auto extraction started: root=%s name=%s",
+        root_folder_id, root_folder_name
+    )
+
+    try:
+        queue = _get_root_extraction_queue(root_folder_id)
+        total = len(queue)
+        logger.info("Auto extraction queue for %s contains %s video(s)", root_folder_name, total)
+
+        for index, item in enumerate(queue, start=1):
+            if stop_event.is_set():
+                logger.info("Auto extraction stopped before item %s/%s", index, total)
+                break
+
+            # Re-check Drive immediately before processing so a file that was
+            # extracted by another task while this queue was running is skipped.
+            try:
+                service = get_gdrive_service()
+                siblings = service.files().list(
+                    q=f"'{item['parent_id']}' in parents and trashed=false",
+                    fields="files(id,name,mimeType)",
+                    pageSize=1000
+                ).execute().get("files", [])
+
+                already_done = any(
+                    x.get("mimeType") != "application/vnd.google-apps.folder"
+                    and "audio-track-" in str(x.get("name", "")).lower()
+                    and item["file_id"].lower() in str(x.get("name", "")).lower()
+                    for x in siblings
+                )
+            except Exception:
+                already_done = item.get("has_audio", False)
+
+            if already_done:
+                logger.info(
+                    "Auto extraction skip %s (%s/%s): audio already exists",
+                    item["filename"], index, total
+                )
+                continue
+
+            if socketio_instance:
+                socketio_instance.emit("auto_extraction_progress", {
+                    "root_folder_id": root_folder_id,
+                    "root_folder_name": root_folder_name,
+                    "current": index,
+                    "total": total,
+                    "filename": item["filename"],
+                    "status": "extracting"
+                })
+
+            # Run synchronously here: the next file cannot start until this
+            # extraction has completed, preserving first-folder -> last-folder order.
+            download_id = f"auto_ext_{uuid.uuid4().hex[:8]}"
+            extraction_task(
+                download_id,
+                item["file_id"],
+                item["filename"],
+                socketio_instance,
+                convert_hq
+            )
+
+        if socketio_instance:
+            socketio_instance.emit("auto_extraction_progress", {
+                "root_folder_id": root_folder_id,
+                "root_folder_name": root_folder_name,
+                "current": total,
+                "total": total,
+                "filename": "",
+                "status": "stopped" if stop_event.is_set() else "complete"
+            })
+
+    except Exception as e:
+        logger.exception("Auto extraction worker failed for root %s", root_folder_id)
+        if socketio_instance:
+            socketio_instance.emit("auto_extraction_progress", {
+                "root_folder_id": root_folder_id,
+                "root_folder_name": root_folder_name,
+                "current": 0,
+                "total": 0,
+                "filename": "",
+                "status": "error",
+                "error": str(e)
+            })
+    finally:
+        with auto_extraction_lock:
+            auto_extraction_jobs.pop(root_folder_id, None)
+
+
+@curl_bp.route("/auto_extract_folder/start", methods=["POST"])
+def start_auto_extract_folder():
+    data = request.get_json(silent=True) or {}
+    root_folder_id = data.get("root_folder_id")
+    root_folder_name = data.get("root_folder_name") or "Library folder"
+    convert_hq = bool(data.get("convert_hq", False))
+
+    if not root_folder_id:
+        return jsonify({"success": False, "error": "Missing root folder ID"}), 400
+
+    with auto_extraction_lock:
+        existing = auto_extraction_jobs.get(root_folder_id)
+        if existing:
+            return jsonify({"success": True, "already_running": True})
+
+        stop_event = threading.Event()
+        auto_extraction_jobs[root_folder_id] = stop_event
+
+    threading.Thread(
+        target=_auto_extraction_worker,
+        args=(root_folder_id, root_folder_name, convert_hq, stop_event),
+        daemon=True,
+        name=f"auto-extract-{root_folder_id[:8]}"
+    ).start()
+
+    return jsonify({"success": True, "already_running": False})
+
+
+@curl_bp.route("/auto_extract_folder/stop", methods=["POST"])
+def stop_auto_extract_folder():
+    data = request.get_json(silent=True) or {}
+    root_folder_id = data.get("root_folder_id")
+
+    if not root_folder_id:
+        return jsonify({"success": False, "error": "Missing root folder ID"}), 400
+
+    with auto_extraction_lock:
+        job = auto_extraction_jobs.get(root_folder_id)
+        if job:
+            job.set()
+
+    return jsonify({"success": True, "running": bool(job)})
 
 
 @curl_bp.route("/extract_audio_manual", methods=["POST"])
