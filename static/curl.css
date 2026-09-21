@@ -1518,3 +1518,16 @@ body {
     50% { opacity: 1; }
     100% { opacity: 0.6; }
 }
+/* Root-folder automatic extraction toggle */
+.auto-extract-toggle {
+    border-radius: 999px !important;
+    font-weight: 700;
+    white-space: nowrap;
+    transition: all .2s ease;
+}
+.auto-extract-toggle:hover {
+    transform: scale(1.03);
+}
+.auto-extract-toggle i {
+    font-size: .78rem;
+}

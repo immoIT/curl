@@ -62,7 +62,7 @@
                 'switchView', 'showActiveDownloads', 'hideActiveDownloads',
                 'pauseDownload', 'resumeDownload', 'cancelDownload',
                 'loadSavedFiles', 'toggleFolder', 'toggleFolderLock', 'triggerUnlockCaptcha',
-                'verifyCaptcha', 'extractAudio', 'extractZip', 'triggerSubtitleUpload',
+                'verifyCaptcha', 'extractAudio', 'extractZip', 'toggleAutoExtraction', 'triggerSubtitleUpload',
                 'deleteFile', 'confirmDeleteAudio', 'toggleLibrarySort',
                 'openPlayer', 'closePlayer', 'cycleAudio', 'cycleSpeed', 'cycleZoom',
                 'toggleMenu', 'toggleOverlay', 'toggleRotation', 'togglePiP', 'manualSnapSync',

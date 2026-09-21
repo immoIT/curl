@@ -195,6 +195,17 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
                                             <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
                                         </button>
                                         <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                            <div class="d-flex justify-content-end align-items-center py-1">
+                                                <span role="button" tabindex="0"
+                                                    id="auto-extract-${file.gdrive_id}"
+                                                    class="btn btn-sm ${autoExtractionFolders[file.gdrive_id] ? 'btn-success' : 'btn-outline-secondary'} py-0 px-2 auto-extract-toggle"
+                                                    style="font-size: 0.62rem; line-height: 1.35;"
+                                                    aria-pressed="${autoExtractionFolders[file.gdrive_id] ? 'true' : 'false'}"
+                                                    title="${autoExtractionFolders[file.gdrive_id] ? 'Auto extraction ON — click to stop after the current file' : 'Auto extraction OFF — click to start from the first folder'}"
+                                                    onclick="toggleAutoExtraction('${file.gdrive_id}', '${file.name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}', ${autoExtractionFolders[file.gdrive_id] ? 'false' : 'true'}, event)">
+                                                    <span class="auto-extract-label">AUTO EXTRACTION</span>
+                                                </span>
+                                            </div>
                                             ${childrenHtml}
                                         </div>
                                     </div>
