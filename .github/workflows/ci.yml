@@ -29,6 +29,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+
       # ==================================================
       # 2. CONFIGURE SSH
       # ==================================================
@@ -55,8 +56,72 @@ jobs:
 
           echo "SSH configured successfully."
 
+
       # ==================================================
-      # 3. INSTALL NODE.JS + NPM + NPX ON SERVER
+      # 3. CLEANUP DOCKER BEFORE DEPLOY
+      # ==================================================
+
+      - name: Cleanup Docker storage before deploy
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+
+        run: |
+          set -e
+
+          echo "=========================================="
+          echo "Docker disk usage BEFORE cleanup"
+          echo "=========================================="
+
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            '
+              set -e
+
+              if command -v docker >/dev/null 2>&1; then
+
+                echo ""
+                echo "Docker disk usage:"
+                sudo docker system df || true
+
+                echo ""
+                echo "Removing stopped containers..."
+                sudo docker container prune -f || true
+
+                echo ""
+                echo "Removing unused Docker images..."
+                sudo docker image prune -af || true
+
+                echo ""
+                echo "Removing unused Docker build cache..."
+                sudo docker builder prune -af || true
+
+                echo ""
+                echo "Cleaning Docker system..."
+                sudo docker system prune -af || true
+
+                echo ""
+                echo "Cleaning apt cache..."
+                sudo apt-get clean || true
+
+                echo ""
+                echo "Docker disk usage AFTER cleanup:"
+                sudo docker system df || true
+
+              else
+                echo "Docker is not installed. Skipping Docker cleanup."
+              fi
+            '
+
+          echo ""
+          echo "Docker cleanup completed."
+
+
+      # ==================================================
+      # 4. INSTALL NODE.JS + NPM + NPX ON SERVER
       # ==================================================
 
       - name: Install Node.js on server
@@ -110,8 +175,9 @@ jobs:
               echo "Node.js installation verified."
             '
 
+
       # ==================================================
-      # 4. UPLOAD PROJECT
+      # 5. UPLOAD PROJECT
       # ==================================================
 
       - name: Upload project
@@ -155,8 +221,9 @@ jobs:
 
           echo "Project uploaded successfully."
 
+
       # ==================================================
-      # 5. UPLOAD DEPLOYMENT SECRETS
+      # 6. UPLOAD DEPLOYMENT SECRETS
       # ==================================================
 
       - name: Upload deployment secrets
@@ -219,8 +286,9 @@ jobs:
 
           echo "Deployment secrets uploaded."
 
+
       # ==================================================
-      # 6. RUN DEPLOY.SH
+      # 7. RUN DEPLOY.SH
       # ==================================================
 
       - name: Deploy application
@@ -256,8 +324,69 @@ jobs:
           echo ""
           echo "Deployment completed successfully."
 
+
       # ==================================================
-      # 7. CLEANUP SERVER SECRETS
+      # 8. CLEANUP DOCKER AFTER DEPLOY
+      # ==================================================
+
+      - name: Cleanup Docker storage after deploy
+        if: always()
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+
+        run: |
+          echo "=========================================="
+          echo "Cleaning Docker storage after deploy"
+          echo "=========================================="
+
+          ssh \
+            -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            "$SERVER_USER@$SERVER_HOST" \
+            '
+              if command -v docker >/dev/null 2>&1; then
+
+                echo ""
+                echo "Docker disk usage before final cleanup:"
+                sudo docker system df || true
+
+                echo ""
+                echo "Removing stopped containers..."
+                sudo docker container prune -f || true
+
+                echo ""
+                echo "Removing unused images..."
+                sudo docker image prune -af || true
+
+                echo ""
+                echo "Removing unused build cache..."
+                sudo docker builder prune -af || true
+
+                echo ""
+                echo "Final Docker cleanup..."
+                sudo docker system prune -af || true
+
+                echo ""
+                echo "Cleaning apt cache..."
+                sudo apt-get clean || true
+
+                echo ""
+                echo "Docker disk usage after final cleanup:"
+                sudo docker system df || true
+
+              else
+                echo "Docker is not installed."
+              fi
+            ' || true
+
+          echo ""
+          echo "Final Docker cleanup completed."
+
+
+      # ==================================================
+      # 9. CLEANUP SERVER SECRETS
       # ==================================================
 
       - name: Cleanup server deployment secrets
@@ -276,8 +405,9 @@ jobs:
               rm -f /tmp/curl-deploy.env
             ' || true
 
+
       # ==================================================
-      # 8. CLEANUP SSH KEY
+      # 10. CLEANUP SSH KEY
       # ==================================================
 
       - name: Cleanup SSH key
