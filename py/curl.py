@@ -352,7 +352,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
         if socketio:
             socketio.emit("download_error", {"download_id": download_id, "error": "Parent folder not found"})
         logger.error(f"extraction_task: folder_id not found for file_id={file_id}")
-        return
+        return False
 
     local_storage_path = os.path.join(DOWNLOAD_DIR, folder_id)
     if not os.path.exists(local_storage_path):
@@ -364,7 +364,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
             if socketio:
                 socketio.emit("download_error", {"download_id": download_id, "error": "Auth Failed"})
             logger.error("extraction_task: credentials missing")
-            return
+            return False
 
         headers = {"Authorization": f"Bearer {creds.token}"}
         drive_url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
@@ -376,7 +376,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
         
         if controller.is_cancelled or not extracted_paths:
             logger.info(f"extraction_task: cancelled or no audio extracted for {file_id}")
-            return
+            return False
 
         successful_uploads = 0
         
@@ -464,11 +464,13 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
             socketio.emit("download_complete", {"download_id": download_id, "filename": filename, "file_id": file_id, "mode": "extract"})
             socketio.emit("library_update")
         logger.info(f"extraction_task completed successfully for {file_id}")
+        return True
 
     except Exception as e:
         logger.exception(f"extraction_task failed for {file_id}")
         if socketio:
             socketio.emit("download_error", {"download_id": download_id, "error": str(e), "file_id": file_id, "mode": "extract"})
+        return False
     finally:
         active_downloads.pop(download_id, None)
 
@@ -1441,12 +1443,13 @@ def _natural_sort_key(value):
             for part in re.split(r'(\d+)', text) if part]
 
 
-def _get_root_extraction_queue(root_folder_id):
-    """Return videos in deterministic folder order for one Library root.
+def _get_root_extraction_batches(root_folder_id):
+    """Return videos grouped by folder in deterministic depth-first order.
 
-    Folder order is natural/alphanumeric. A folder is completely traversed
-    before moving to the next sibling folder. Videos directly inside a folder
-    are processed in natural filename order.
+    Each folder is a single extraction batch. Files inside a folder are sorted
+    naturally, and a folder's complete subtree is finished before the next
+    sibling folder starts. The batch structure is internal only; pending files
+    are never emitted over Socket.IO.
     """
     service = get_gdrive_service()
     if not service:
@@ -1469,8 +1472,7 @@ def _get_root_extraction_queue(root_folder_id):
                 pageToken=page_token
             ).execute()
 
-            items = result.get("files", [])
-            for item in items:
+            for item in result.get("files", []):
                 item_map[item["id"]] = item
                 if item.get("mimeType") == "application/vnd.google-apps.folder":
                     pending.append(item["id"])
@@ -1484,55 +1486,84 @@ def _get_root_extraction_queue(root_folder_id):
         for parent in item.get("parents", []):
             children.setdefault(parent, []).append(item)
 
+    folder_mime = "application/vnd.google-apps.folder"
     video_exts = VIDEO_EXTENSIONS
 
     def is_video(item):
         return (
-            item.get("mimeType") != "application/vnd.google-apps.folder"
+            item.get("mimeType") != folder_mime
             and str(item.get("name", "")).lower().endswith(video_exts)
         )
 
     def has_audio(item, siblings):
         file_id = item.get("id")
         for sibling in siblings:
-            if sibling.get("mimeType") == "application/vnd.google-apps.folder":
+            if sibling.get("mimeType") == folder_mime:
                 continue
             name = str(sibling.get("name", "")).lower()
-            if "audio-track-" in name and file_id and file_id.lower() in name:
+            if (
+                "audio-track-" in name
+                and file_id
+                and file_id.lower() in name
+            ):
                 return True
         return False
 
-    queue = []
+    batches = []
     visited = set()
 
-    def walk(folder_id):
+    def walk(folder_id, folder_name):
         if folder_id in visited:
             return
         visited.add(folder_id)
 
         siblings = children.get(folder_id, [])
         folders = sorted(
-            [x for x in siblings if x.get("mimeType") == "application/vnd.google-apps.folder"],
+            [x for x in siblings if x.get("mimeType") == folder_mime],
             key=lambda x: _natural_sort_key(x.get("name", ""))
         )
         files = sorted(
-            [x for x in siblings if x.get("mimeType") != "application/vnd.google-apps.folder"],
+            [x for x in siblings if x.get("mimeType") != folder_mime],
             key=lambda x: _natural_sort_key(x.get("name", ""))
         )
 
+        videos = []
         for item in files:
             if is_video(item):
-                queue.append({
+                videos.append({
                     "file_id": item["id"],
                     "filename": item.get("name", "Unknown"),
                     "parent_id": folder_id,
                     "has_audio": has_audio(item, siblings)
                 })
 
-        for folder in folders:
-            walk(folder["id"])
+        # Keep the folder itself as one batch. Its files must finish before
+        # traversal moves to the next sibling folder.
+        if videos:
+            batches.append({
+                "folder_id": folder_id,
+                "folder_name": folder_name,
+                "items": videos
+            })
 
-    walk(root_folder_id)
+        for child in folders:
+            walk(child["id"], child.get("name", "Unknown folder"))
+
+    # Root-level files are treated as the first batch; then sibling
+    # subfolders are traversed in natural order, depth-first.
+    root_meta = {"name": "Root"}
+    if root_folder_id in item_map:
+        root_meta = item_map[root_folder_id]
+    walk(root_folder_id, root_meta.get("name", "Root"))
+
+    return batches
+
+
+def _get_root_extraction_queue(root_folder_id):
+    """Backward-compatible flattened view of the folder batches."""
+    queue = []
+    for batch in _get_root_extraction_batches(root_folder_id):
+        queue.extend(batch["items"])
     return queue
 
 
@@ -1543,15 +1574,22 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
     )
 
     try:
-        queue = _get_root_extraction_queue(root_folder_id)
-        total = len(queue)
-        logger.info("Auto extraction queue for %s contains %s video(s)", root_folder_name, total)
+        folder_batches = _get_root_extraction_batches(root_folder_id)
+        total = sum(len(batch["items"]) for batch in folder_batches)
+        completed = 0
 
-        for index, item in enumerate(queue, start=1):
+        logger.info(
+            "Auto extraction plan for %s: %s folder batch(es), %s video(s)",
+            root_folder_name, len(folder_batches), total
+        )
+
+        for folder_index, folder_batch in enumerate(folder_batches, start=1):
             if stop_event.is_set():
-                logger.info("Auto extraction stopped before item %s/%s", index, total)
                 break
 
+            # A root job owns the turn for the entire folder batch. This is
+            # the important serialization boundary: another root may run
+            # between folders, but never in the middle of this folder.
             with auto_extraction_turn_condition:
                 while (
                     not stop_event.is_set()
@@ -1569,52 +1607,89 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
                 if auto_extraction_turns and auto_extraction_turns[0] != root_folder_id:
                     continue
 
+            folder_items = folder_batch["items"]
+            logger.info(
+                "Auto extraction folder %s/%s: %s (%s video(s))",
+                folder_index, len(folder_batches),
+                folder_batch["folder_name"], len(folder_items)
+            )
+
             try:
-                try:
-                    service = get_gdrive_service()
-                    siblings = service.files().list(
-                        q=f"'{item['parent_id']}' in parents and trashed=false",
-                        fields="files(id,name,mimeType)",
-                        pageSize=1000
-                    ).execute().get("files", [])
+                for folder_file_index, item in enumerate(folder_items, start=1):
+                    if stop_event.is_set():
+                        break
 
-                    already_done = any(
-                        x.get("mimeType") != "application/vnd.google-apps.folder"
-                        and "audio-track-" in str(x.get("name", "")).lower()
-                        and item["file_id"].lower() in str(x.get("name", "")).lower()
-                        for x in siblings
+                    current = completed + 1
+
+                    # Re-check Drive immediately before extraction so a file
+                    # added/extracted since the initial scan is not duplicated.
+                    try:
+                        service = get_gdrive_service()
+                        siblings = service.files().list(
+                            q=f"'{item['parent_id']}' in parents and trashed=false",
+                            fields="files(id,name,mimeType)",
+                            pageSize=1000
+                        ).execute().get("files", [])
+
+                        already_done = any(
+                            x.get("mimeType") != "application/vnd.google-apps.folder"
+                            and "audio-track-" in str(x.get("name", "")).lower()
+                            and item["file_id"].lower() in str(x.get("name", "")).lower()
+                            for x in siblings
+                        )
+                    except Exception:
+                        already_done = item.get("has_audio", False)
+
+                    if already_done:
+                        completed += 1
+                        logger.info(
+                            "Auto extraction skip %s (%s/%s): audio already exists",
+                            item["filename"], current, total
+                        )
+                        continue
+
+                    download_id = f"auto_ext_{uuid.uuid4().hex[:8]}"
+
+                    # Only the currently running file is emitted. There is no
+                    # Socket.IO event for the pending items in this folder.
+                    if socketio_instance:
+                        socketio_instance.emit("auto_extraction_progress", {
+                            "root_folder_id": root_folder_id,
+                            "root_folder_name": root_folder_name,
+                            "folder_id": folder_batch["folder_id"],
+                            "folder_name": folder_batch["folder_name"],
+                            "folder_current": folder_file_index,
+                            "folder_total": len(folder_items),
+                            "current": current,
+                            "total": total,
+                            "filename": item["filename"],
+                            "status": "extracting",
+                            "download_id": download_id,
+                            "file_id": item["file_id"]
+                        })
+
+                    extraction_ok = extraction_task(
+                        download_id,
+                        item["file_id"],
+                        item["filename"],
+                        socketio_instance,
+                        convert_hq
                     )
-                except Exception:
-                    already_done = item.get("has_audio", False)
 
-                if already_done:
-                    logger.info(
-                        "Auto extraction skip %s (%s/%s): audio already exists",
-                        item["filename"], index, total
-                    )
-                    continue
+                    if not extraction_ok:
+                        # Do not advance to another file/folder after a failed
+                        # extraction. The current folder is not complete.
+                        logger.error(
+                            "Auto extraction halted: %s failed in folder %s",
+                            item["filename"], folder_batch["folder_name"]
+                        )
+                        stop_event.set()
+                        break
 
-                download_id = f"auto_ext_{uuid.uuid4().hex[:8]}"
-                if socketio_instance:
-                    socketio_instance.emit("auto_extraction_progress", {
-                        "root_folder_id": root_folder_id,
-                        "root_folder_name": root_folder_name,
-                        "current": index,
-                        "total": total,
-                        "filename": item["filename"],
-                        "status": "extracting",
-                        "download_id": download_id,
-                        "file_id": item["file_id"]
-                    })
+                    completed += 1
 
-                extraction_task(
-                    download_id,
-                    item["file_id"],
-                    item["filename"],
-                    socketio_instance,
-                    convert_hq
-                )
             finally:
+                # Rotate only after the complete folder batch has finished.
                 with auto_extraction_turn_condition:
                     if auto_extraction_turns and auto_extraction_turns[0] == root_folder_id:
                         auto_extraction_turns.pop(0)
@@ -1626,7 +1701,7 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
             socketio_instance.emit("auto_extraction_progress", {
                 "root_folder_id": root_folder_id,
                 "root_folder_name": root_folder_name,
-                "current": total,
+                "current": completed,
                 "total": total,
                 "filename": "",
                 "status": "stopped" if stop_event.is_set() else "complete"
