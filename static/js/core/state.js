@@ -14,6 +14,8 @@ var captchaExpectedAnswer = '';
 var currentLibraryPage = 1;
 // Client-side library cache: Google Drive is fetched once, then pagination is local.
 var libraryFilesCache = null;
+// Server-backed extraction state. This is repopulated by Socket.IO after page refresh.
+var activeExtractions = new Map();
 var subtitleUploadTargetId = null;
 
 var directUrlDebounceTimer;

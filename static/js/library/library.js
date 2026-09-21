@@ -168,14 +168,6 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
             return;
         }
 
-        const activeExtractions = new Set();
-        document.querySelectorAll('.download-item').forEach(item => {
-            if (item.getAttribute('data-phase') === 'extracting' || item.getAttribute('data-phase') === 'unzipping') {
-                const nameEl = item.querySelector('.filename');
-                if (nameEl) activeExtractions.add(nameEl.innerText.trim());
-            }
-        });
-
                 const generateHtml = (file, level = 0) => {
                     if (file.is_folder) {
                         const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
@@ -264,7 +256,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
                         const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')"><i class="bi bi-play-circle-fill"></i></button>` : '';
                         
                         let extractBtn = '';
-                        const isExtracting = Array.from(activeExtractions).some(extName => extName.includes(file.name));
+                        const isExtracting = activeExtractions.has(file.gdrive_id);
 
                         if (showPlay) {
                             if (isExtracting) {

@@ -289,16 +289,21 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
                             remaining = total_estimated_size - downloaded_bytes
                             eta = remaining / speed if speed > 0 else 0
                             
-                            socketio.emit("download_progress", {
+                            status = {
                                 "download_id": download_id,
                                 "filename": f"Extracting {len(audio_streams)} Audio Tracks",
+                                "source_filename": getattr(controller, "source_filename", ""),
+                                "file_id": getattr(controller, "file_id", ""),
+                                "mode": "extract",
                                 "phase": "extracting",
                                 "percentage": percentage,
                                 "speed": format_speed(speed),
                                 "eta": format_time(eta),
                                 "downloaded": fmt_b(downloaded_bytes),
                                 "total_size": fmt_b(total_estimated_size)
-                            })
+                            }
+                            controller.last_status = status
+                            socketio.emit("download_progress", status)
                             last_emit = now
                         except: pass
 
@@ -313,7 +318,24 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
 def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
     logger.info(f"extraction_task started: download_id={download_id}, file_id={file_id}, filename={filename}")
     controller = DownloadController(download_id, f"drive://{file_id}", mode='extract')
+    controller.file_id = file_id
+    controller.source_filename = filename
+    controller.last_status = {
+        "download_id": download_id,
+        "filename": filename,
+        "source_filename": filename,
+        "file_id": file_id,
+        "mode": "extract",
+        "phase": "extracting",
+        "percentage": 0,
+        "speed": "Starting...",
+        "eta": "--",
+        "downloaded": 0,
+        "total_size": 0
+    }
     active_downloads[download_id] = controller
+    if socketio:
+        socketio.emit("download_progress", controller.last_status)
     
     service = get_gdrive_service()
     try:
@@ -383,16 +405,21 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
                     remaining = a_size - u_bytes
                     eta_val = remaining / up_speed if up_speed > 0 else 0
 
-                    socketio.emit("download_progress", {
-                        "download_id": download_id, 
-                        "filename": a_name, 
+                    status = {
+                        "download_id": download_id,
+                        "filename": a_name,
+                        "source_filename": getattr(controller, "source_filename", ""),
+                        "file_id": getattr(controller, "file_id", ""),
+                        "mode": "extract",
                         "phase": "uploading",
-                        "percentage": pct,             
-                        "speed": format_speed(up_speed), 
-                        "eta": format_time(eta_val),     
-                        "downloaded": u_bytes,           
+                        "percentage": pct,
+                        "speed": format_speed(up_speed),
+                        "eta": format_time(eta_val),
+                        "downloaded": u_bytes,
                         "total_size": a_size
-                    })
+                    }
+                    controller.last_status = status
+                    socketio.emit("download_progress", status)
                     last_upload_emit = now
 
             res = upload_file_to_drive(audio_path, a_name, download_id, upload_callback, parent_id=folder_id)
@@ -432,14 +459,14 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
             shutil.rmtree(local_storage_path)
 
         if socketio:
-            socketio.emit("download_complete", {"download_id": download_id, "filename": filename})
+            socketio.emit("download_complete", {"download_id": download_id, "filename": filename, "file_id": file_id, "mode": "extract"})
             socketio.emit("library_update")
         logger.info(f"extraction_task completed successfully for {file_id}")
 
     except Exception as e:
         logger.exception(f"extraction_task failed for {file_id}")
         if socketio:
-            socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
+            socketio.emit("download_error", {"download_id": download_id, "error": str(e), "file_id": file_id, "mode": "extract"})
     finally:
         active_downloads.pop(download_id, None)
 
@@ -2399,6 +2426,8 @@ def register_socket_events(socketio):
                             "filename": getattr(c, 'final_filename', None) or "Paused...",
                             "phase": "downloading",
                             "mode": getattr(c, 'mode', 'direct'),
+                            "file_id": getattr(c, 'file_id', None),
+                            "source_filename": getattr(c, 'source_filename', None),
                             "percentage": 0,
                             "speed": "Paused",
                             "eta": "--",

@@ -205,11 +205,9 @@ function extractAudio(fileId, filename) {
             
             switchView('dashboard');
             showActiveDownloads();
-            // Refresh immediately and again after the background upload has had
-            // time to update Drive/history. The socket library_update remains
-            // the primary refresh path when the backend emits it.
-            loadSavedFiles(currentLibraryPage, true);
-            setTimeout(() => loadSavedFiles(currentLibraryPage, true), 1200);
+            // The backend immediately reports the task over Socket.IO.
+            // The spinner state therefore stays authoritative on the server and
+            // is restored automatically after a page refresh.
             
         } else {
             showToast('Failed to start: ' + data.error, 'danger');
@@ -253,11 +251,9 @@ function extractZip(fileId, filename) {
             
             switchView('dashboard');
             showActiveDownloads();
-            // Refresh immediately and again after the background upload has had
-            // time to update Drive/history. The socket library_update remains
-            // the primary refresh path when the backend emits it.
-            loadSavedFiles(currentLibraryPage, true);
-            setTimeout(() => loadSavedFiles(currentLibraryPage, true), 1200);
+            // The backend immediately reports the task over Socket.IO.
+            // The spinner state therefore stays authoritative on the server and
+            // is restored automatically after a page refresh.
             
         } else {
             showToast('Failed to start: ' + data.error, 'danger');

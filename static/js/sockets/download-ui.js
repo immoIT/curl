@@ -42,8 +42,38 @@ function createDownloadItem(data) {
     return div;
 }
 
+// Keep the Library's Extract button synchronized with the server-side extraction task.
+// The Socket.IO reconnect path restores this state after a browser refresh.
+function updateExtractionButton(fileId, isExtracting) {
+    if (!fileId) return;
+
+    const btn = document.getElementById(`extract-btn-${fileId}`);
+    if (!btn) return;
+
+    if (isExtracting) {
+        btn.innerHTML = '<div class="spinner-border spinner-border-sm text-secondary" role="status" aria-label="Extracting"></div>';
+        btn.disabled = true;
+        btn.style.cursor = 'wait';
+    } else {
+        btn.innerHTML = '<i class="bi bi-music-note-list"></i>';
+        btn.disabled = false;
+        btn.style.cursor = '';
+    }
+}
+
 function updateDownloadUI(data) {
     if (cancelledIds.has(data.download_id)) return;
+
+    if (data.mode === 'extract' || data.download_id.startsWith('ext_')) {
+        const fileId = data.file_id || data.source_file_id;
+        if (fileId && (data.phase === 'extracting' || data.phase === 'uploading')) {
+            activeExtractions.set(fileId, {
+                download_id: data.download_id,
+                filename: data.source_filename || data.original_filename || ''
+            });
+            updateExtractionButton(fileId, true);
+        }
+    }
 
     if (
         data.mode === 'torrent' ||

@@ -2,6 +2,21 @@
 
 function handleComplete(data) {
     if(cancelledIds.has(data.download_id)) return;
+
+    if (data.download_id && data.download_id.startsWith('ext_')) {
+        if (data.file_id) {
+            activeExtractions.delete(data.file_id);
+            updateExtractionButton(data.file_id, false);
+        } else {
+            for (const [fileId, task] of activeExtractions.entries()) {
+                if (task.download_id === data.download_id) {
+                    activeExtractions.delete(fileId);
+                    updateExtractionButton(fileId, false);
+                    break;
+                }
+            }
+        }
+    }
     
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
@@ -68,6 +83,21 @@ function handlePaused(data) {
 
 function handleError(data) {
      if(cancelledIds.has(data.download_id)) return;
+
+    if (data.download_id && data.download_id.startsWith('ext_')) {
+        if (data.file_id) {
+            activeExtractions.delete(data.file_id);
+            updateExtractionButton(data.file_id, false);
+        } else {
+            for (const [fileId, task] of activeExtractions.entries()) {
+                if (task.download_id === data.download_id) {
+                    activeExtractions.delete(fileId);
+                    updateExtractionButton(fileId, false);
+                    break;
+                }
+            }
+        }
+    }
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
         el.classList.add('error');
