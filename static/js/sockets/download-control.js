@@ -3,7 +3,17 @@
 function handleComplete(data) {
     if(cancelledIds.has(data.download_id)) return;
 
-    if (data.download_id && data.download_id.startsWith('ext_')) {
+    // Both manual and auto-extraction tasks use extraction mode, but auto
+    // extraction IDs are prefixed with `auto_ext_` instead of `ext_`.
+    // Treat every extraction completion the same so the Library spinner
+    // is cleared after auto-extraction finishes.
+    if (
+        data.mode === 'extract' ||
+        (data.download_id && (
+            data.download_id.startsWith('ext_') ||
+            data.download_id.startsWith('auto_ext_')
+        ))
+    ) {
         if (data.file_id) {
             activeExtractions.delete(data.file_id);
             updateExtractionButton(data.file_id, false);
@@ -84,7 +94,17 @@ function handlePaused(data) {
 function handleError(data) {
      if(cancelledIds.has(data.download_id)) return;
 
-    if (data.download_id && data.download_id.startsWith('ext_')) {
+    // Both manual and auto-extraction tasks use extraction mode, but auto
+    // extraction IDs are prefixed with `auto_ext_` instead of `ext_`.
+    // Treat every extraction completion the same so the Library spinner
+    // is cleared after auto-extraction finishes.
+    if (
+        data.mode === 'extract' ||
+        (data.download_id && (
+            data.download_id.startsWith('ext_') ||
+            data.download_id.startsWith('auto_ext_')
+        ))
+    ) {
         if (data.file_id) {
             activeExtractions.delete(data.file_id);
             updateExtractionButton(data.file_id, false);
