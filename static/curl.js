@@ -96,7 +96,8 @@ if(applyThemeBtn && themeSelect) {
 const socket = io();
 let activeDownloadCount = 0;
 const cancelledIds = new Set();
-const ytAbortControllers = new Map(); 
+const ytAbortControllers = new Map();
+const activeExtractionFiles = new Set(); 
 
 socket.on('connect', () => {
     const status = document.getElementById('connectionStatus');
@@ -527,6 +528,12 @@ function updateDownloadUI(data) {
 
 function handleComplete(data) {
     if(cancelledIds.has(data.download_id)) return;
+
+    if (data.mode === 'extract' || String(data.download_id || '').startsWith('ext_')) {
+        if (data.file_id) activeExtractionFiles.delete(data.file_id);
+        const extractBtn = data.file_id ? document.getElementById(`extract-btn-${data.file_id}`) : null;
+        if (extractBtn) { extractBtn.disabled = false; extractBtn.innerHTML = '<i class="bi bi-music-note-list"></i>'; }
+    }
     
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
@@ -593,6 +600,13 @@ function handlePaused(data) {
 
 function handleError(data) {
      if(cancelledIds.has(data.download_id)) return;
+
+    if (data.mode === 'extract' || String(data.download_id || '').startsWith('ext_')) {
+        if (data.file_id) activeExtractionFiles.delete(data.file_id);
+        const extractBtn = data.file_id ? document.getElementById(`extract-btn-${data.file_id}`) : null;
+        if (extractBtn) { extractBtn.disabled = false; extractBtn.innerHTML = '<i class="bi bi-music-note-list"></i>'; }
+    }
+
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
         el.classList.add('error');
@@ -1134,13 +1148,7 @@ function loadSavedFiles(page = currentLibraryPage) {
             if (data.files.length === 0 && data.page === 1) {
                 c.innerHTML = '<div class="text-center text-muted p-3 small">No active downloads finished yet.</div>';
             } else {
-                const activeExtractions = new Set();
-                document.querySelectorAll('.download-item').forEach(item => {
-                    if (item.getAttribute('data-phase') === 'extracting' || item.getAttribute('data-phase') === 'unzipping') {
-                        const nameEl = item.querySelector('.filename');
-                        if (nameEl) activeExtractions.add(nameEl.innerText.trim());
-                    }
-                });
+                const activeExtractions = activeExtractionFiles;
 
                 const generateHtml = (file, level = 0) => {
                     if (file.is_folder) {
@@ -1230,7 +1238,7 @@ function loadSavedFiles(page = currentLibraryPage) {
                         const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')"><i class="bi bi-play-circle-fill"></i></button>` : '';
                         
                         let extractBtn = '';
-                        const isExtracting = Array.from(activeExtractions).some(extName => extName.includes(file.name));
+                        const isExtracting = activeExtractions.has(file.gdrive_id);
 
                         if (showPlay) {
                             if (isExtracting) {
@@ -1321,7 +1329,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             })
             .catch(err => {
-                showToast('Network error', 'danger');
+                activeExtractionFiles.delete(fileId);
+        showToast('Network error', 'danger');
             })
             .finally(() => {
                 this.value = '';
@@ -1521,6 +1530,7 @@ function extractAudio(fileId, filename) {
     showToast(`Queued extraction for ${filename}...`, 'info');
 
     const convertHQ = localStorage.getItem('convertHQAudio') === 'true';
+    activeExtractionFiles.add(fileId);
 
     fetch('/extract_audio_manual', {
         method: 'POST',
@@ -1540,6 +1550,7 @@ function extractAudio(fileId, filename) {
             showActiveDownloads();
             
         } else {
+            activeExtractionFiles.delete(fileId);
             showToast('Failed to start: ' + data.error, 'danger');
             if(btn) {
                 btn.innerHTML = '<i class="bi bi-music-note-list"></i>';
@@ -1548,6 +1559,7 @@ function extractAudio(fileId, filename) {
         }
     })
     .catch(err => {
+        activeExtractionFiles.delete(fileId);
         showToast('Network error', 'danger');
         if(btn) {
             btn.innerHTML = '<i class="bi bi-music-note-list"></i>';
@@ -1583,6 +1595,7 @@ function extractZip(fileId, filename) {
             showActiveDownloads();
             
         } else {
+            activeExtractionFiles.delete(fileId);
             showToast('Failed to start: ' + data.error, 'danger');
             if(btn) {
                 btn.innerHTML = '<i class="fas fa-file-archive"></i>';

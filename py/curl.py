@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import glob
 import zipfile
+import selectors
 from datetime import datetime, timedelta
 from urllib.parse import urlparse, unquote, parse_qs
 from google.auth.transport.requests import Request
@@ -69,6 +70,7 @@ download_history = []
 # Root-folder auto extraction jobs. Each job processes files sequentially.
 auto_extraction_jobs = {}
 auto_extraction_lock = threading.Lock()
+manual_extraction_lock = threading.Lock()
 
 # ==========================================
 # 2. GOOGLE DRIVE AUTHENTICATION
@@ -191,289 +193,469 @@ def get_file_metadata(file_id):
         logger.exception(f"get_file_metadata failed for file_id={file_id}")
         return {"name": "Unknown"}
 
-def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=None, convert_hq=False, controller=None, output_dir=None):
-    if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE: return []
-    
+def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=None,
+                         convert_hq=False, controller=None, output_dir=None):
+    """Extract every audio stream from a Drive media URL.
+
+    The old implementation used ffmpeg's stderr as the progress/control pipe.
+    A blocking stderr.readline() could leave a manual extraction looking frozen
+    when ffmpeg/HTTP stopped producing a newline.  This version uses ffmpeg's
+    machine-readable -progress pipe:1 output and extracts one track at a time,
+    so one bad output cannot stall all tracks.
+    """
+    if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE:
+        logger.error("Audio extraction unavailable: ffmpeg/ffprobe missing")
+        return []
+
+    target_dir = output_dir if output_dir else DOWNLOAD_DIR
+    os.makedirs(target_dir, exist_ok=True)
+
     final_headers_args = []
     if headers:
-        header_str = "".join([f"{k}: {v}\r\n" for k, v in headers.items()])
+        header_str = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
         if header_str:
             final_headers_args = ["-headers", header_str]
 
-    extracted_files = []
-    target_dir = output_dir if output_dir else DOWNLOAD_DIR
-    
+    def cancelled():
+        return bool(controller and controller.is_cancelled)
+
     try:
+        # Probe with a hard timeout.  Drive/HTTP probing must never hold the
+        # manual extraction task forever.
         probe_cmd = [
-            "ffprobe", "-v", "quiet", "-analyzeduration", "10M", "-probesize", "10M"
-        ] + final_headers_args + [
-            "-print_format", "json", "-show_format", "-show_streams", "-select_streams", "a", video_url
+            "ffprobe", "-v", "error",
+            "-rw_timeout", "90000000",
+            "-analyzeduration", "20M", "-probesize", "20M",
+            *final_headers_args,
+            "-print_format", "json", "-show_format", "-show_streams",
+            "-select_streams", "a", video_url
         ]
-        
-        total_duration = 0
-        audio_streams = []
+        if cancelled():
+            return []
 
         try:
-            if controller and controller.is_cancelled: return []
-            probe_output = subprocess.check_output(probe_cmd).decode('utf-8')
-            probe_data = json.loads(probe_output)
-            audio_streams = probe_data.get('streams', [])
-            format_info = probe_data.get('format', {})
-            total_duration = float(format_info.get('duration', 0))
-        except Exception as e:
-            logger.exception(f"Probe failed for {video_url}")
-            return [] 
+            probe = subprocess.run(
+                probe_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=90
+            )
+            if probe.returncode != 0:
+                logger.error("Audio probe failed for %s: %s",
+                             video_url, probe.stderr[-4000:])
+                return []
+            probe_data = json.loads(probe.stdout or "{}")
+        except subprocess.TimeoutExpired:
+            logger.error("Audio probe timed out for %s", video_url)
+            return []
+        except Exception:
+            logger.exception("Audio probe failed for %s", video_url)
+            return []
 
-        if not audio_streams: return []
+        audio_streams = probe_data.get("streams", [])
+        if not audio_streams:
+            logger.warning("No audio streams found for %s", video_url)
+            return []
 
-        cmd = [
-            "ffmpeg", "-y", "-analyzeduration", "20M", "-probesize", "20M"
-        ] + final_headers_args + ["-i", video_url, "-vn"]
-        
-        HQ_CODECS = ['ac3', 'eac3', 'dts', 'truehd']
-        ext_map = {'aac': '.m4a', 'mp3': '.mp3', 'opus': '.ogg', 'flac': '.flac', 'vorbis': '.ogg', 'ac3': '.ac3', 'eac3': '.eac3'}
+        try:
+            total_duration = float(
+                probe_data.get("format", {}).get("duration") or 0
+            )
+        except (TypeError, ValueError):
+            total_duration = 0
+
+        HQ_CODECS = {"ac3", "eac3", "dts", "truehd"}
+        ext_map = {
+            "aac": ".m4a", "mp3": ".mp3", "opus": ".ogg",
+            "flac": ".flac", "vorbis": ".ogg", "ac3": ".ac3",
+            "eac3": ".eac3", "dts": ".dts", "truehd": ".thd"
+        }
+
+        extracted_files = []
         estimated_bitrate = 192000
-        total_estimated_size = int(total_duration * (estimated_bitrate / 8)) * len(audio_streams)
+        total_estimated_size = max(
+            1, int(total_duration * (estimated_bitrate / 8)) * len(audio_streams)
+        )
+        completed_estimated = 0
 
         for i, stream in enumerate(audio_streams):
-            codec = stream.get('codec_name', 'unknown').lower()
-            lang = stream.get('tags', {}).get('language', f'track{i+1}')
-            
-            if convert_hq and codec in HQ_CODECS:
-                extension = '.m4a'
-                audio_filename = f"audio-track-{lang}{extension}"
-                audio_path = os.path.join(target_dir, audio_filename)
-                cmd.extend(["-map", f"0:a:{i}", "-c:a", "aac", "-b:a", "192k", audio_path])
-            else:
-                extension = ext_map.get(codec, '.m4a')
-                audio_filename = f"audio-track-{lang}{extension}"
-                audio_path = os.path.join(target_dir, audio_filename)
-                cmd.extend(["-map", f"0:a:{i}", "-c:a", "copy", audio_path])
-            
-            extracted_files.append(audio_path)
-
-        if controller and controller.is_cancelled: return []
-
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-        if controller: controller.process = process
-
-        start_time = time.time()
-        last_emit = 0
-        
-        def fmt_b(size):
-            power = 2**10
-            n = 0
-            power_labels = {0 : '', 1: 'K', 2: 'M', 3: 'G', 4: 'T'}
-            while size > power:
-                size /= power
-                n += 1
-            return f"{size:.2f} {power_labels[n]}B"
-
-        while True:
-            if controller and controller.is_cancelled:
-                process.terminate()
+            if cancelled():
                 return []
 
-            line = process.stderr.readline()
-            if not line and process.poll() is not None: break
-            
-            if line and socketio and download_id and total_duration > 0:
-                time_match = re.search(r"time=(\d+):(\d+):(\d+)\.(\d+)", line)
-                if time_match:
-                    now = time.time()
-                    if now - last_emit >= 0.8:
-                        try:
-                            h, m, s, ms = map(int, time_match.groups())
-                            current_seconds = h*3600 + m*60 + s + (ms/100.0)
-                            percentage = (current_seconds / total_duration) * 100
-                            percentage = min(max(percentage, 0), 99.9)
-                            downloaded_bytes = int(total_estimated_size * (percentage / 100))
-                            elapsed = now - start_time
-                            speed = downloaded_bytes / max(elapsed, 0.1)
-                            remaining = total_estimated_size - downloaded_bytes
-                            eta = remaining / speed if speed > 0 else 0
-                            
-                            status = {
-                                "download_id": download_id,
-                                "filename": f"Extracting {len(audio_streams)} Audio Tracks",
-                                "source_filename": getattr(controller, "source_filename", ""),
-                                "file_id": getattr(controller, "file_id", ""),
-                                "mode": "extract",
-                                "phase": "extracting",
-                                "percentage": percentage,
-                                "speed": format_speed(speed),
-                                "eta": format_time(eta),
-                                "downloaded": fmt_b(downloaded_bytes),
-                                "total_size": fmt_b(total_estimated_size)
-                            }
-                            controller.last_status = status
-                            socketio.emit("download_progress", status)
-                            last_emit = now
-                        except: pass
+            codec = str(stream.get("codec_name", "unknown")).lower()
+            tags = stream.get("tags") or {}
+            lang = str(tags.get("language") or f"track{i+1}").strip()
+            lang = re.sub(r"[^A-Za-z0-9_-]+", "_", lang)[:40] or f"track{i+1}"
 
-        process.wait()
-        if controller and controller.is_cancelled: return []
-        return [f for f in extracted_files if os.path.exists(f) and os.path.getsize(f) > 0]
+            # Stream-copy only when the codec/container pairing is valid.
+            # Unknown codecs are transcoded instead of being copied into an
+            # arbitrary .m4a container (which can make ffmpeg fail instantly).
+            copy_codecs = set(ext_map)
+            if convert_hq and codec in HQ_CODECS:
+                extension = ".m4a"
+                codec_args = ["-c:a", "aac", "-b:a", "192k"]
+            elif codec in copy_codecs:
+                extension = ext_map[codec]
+                codec_args = ["-c:a", "copy"]
+            else:
+                extension = ".m4a"
+                codec_args = ["-c:a", "aac", "-b:a", "192k"]
 
-    except Exception as e:
-        logger.exception(f"Stream Extraction Error for {video_url}")
+            audio_filename = f"audio-track-{lang}{extension}"
+            audio_path = os.path.join(target_dir, audio_filename)
+
+            # Avoid stale/partial output from an earlier failed attempt.
+            try:
+                if os.path.exists(audio_path):
+                    os.remove(audio_path)
+            except OSError:
+                pass
+
+            cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-rw_timeout", "180000000",
+                *final_headers_args,
+                "-i", video_url,
+                "-map", f"0:a:{i}", "-vn",
+                *codec_args,
+                "-progress", "pipe:1", "-nostats",
+                audio_path
+            ]
+
+            logger.info(
+                "Manual extraction track %s/%s: %s codec=%s lang=%s",
+                i + 1, len(audio_streams), video_url, codec, lang
+            )
+
+            process = None
+            try:
+                process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1
+                )
+                if controller:
+                    controller.process = process
+
+                last_emit = 0.0
+                start_time = time.time()
+                last_progress_time = start_time
+                selector = selectors.DefaultSelector()
+                selector.register(process.stdout, selectors.EVENT_READ)
+                current_seconds = 0.0
+
+                try:
+                    while True:
+                        if cancelled():
+                            process.terminate()
+                            try:
+                                process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait(timeout=5)
+                            return []
+
+                        events = selector.select(timeout=1.0)
+                        now = time.time()
+
+                        if events:
+                            for key, _ in events:
+                                line = key.fileobj.readline()
+                                if not line:
+                                    continue
+                                last_progress_time = now
+                                line = line.strip()
+                                if line.startswith("out_time_ms="):
+                                    try:
+                                        current_seconds = max(
+                                            0.0,
+                                            int(line.split("=", 1)[1]) / 1_000_000
+                                        )
+                                    except (ValueError, IndexError):
+                                        continue
+
+                                    if total_duration > 0:
+                                        track_pct = min(
+                                            current_seconds / total_duration * 100, 100
+                                        )
+                                    else:
+                                        track_pct = 0.0
+
+                                    overall_pct = (
+                                        (i + track_pct / 100.0) /
+                                        len(audio_streams) * 100
+                                    )
+
+                                    if socketio and download_id and now - last_emit >= 0.8:
+                                        elapsed = max(now - start_time, 0.1)
+                                        track_estimated = max(
+                                            int(total_duration * estimated_bitrate / 8), 1
+                                        )
+                                        est_done = min(
+                                            total_estimated_size,
+                                            completed_estimated +
+                                            int(track_estimated * track_pct / 100)
+                                        )
+                                        speed = max(est_done - completed_estimated, 0) / elapsed
+                                        remaining = max(total_estimated_size - est_done, 0)
+                                        eta = remaining / speed if speed > 0 else 0
+                                        status = {
+                                            "download_id": download_id,
+                                            "filename": (
+                                                f"Extracting audio {i+1}/{len(audio_streams)}: "
+                                                f"{audio_filename}"
+                                            ),
+                                            "source_filename": getattr(controller, "source_filename", ""),
+                                            "file_id": getattr(controller, "file_id", ""),
+                                            "mode": "extract",
+                                            "phase": "extracting",
+                                            "percentage": min(overall_pct, 99.9),
+                                            "speed": format_speed(speed),
+                                            "eta": format_time(eta),
+                                            "downloaded": est_done,
+                                            "total_size": total_estimated_size
+                                        }
+                                        if controller:
+                                            controller.last_status = status
+                                        socketio.emit("download_progress", status)
+                                        last_emit = now
+
+                        if process.poll() is not None:
+                            # Process exited; consume any final buffered progress.
+                            try:
+                                while True:
+                                    line = process.stdout.readline()
+                                    if not line:
+                                        break
+                            except Exception:
+                                pass
+                            break
+
+                        if now - last_progress_time > 180:
+                            logger.error(
+                                "ffmpeg progress timeout on track %s/%s",
+                                i + 1, len(audio_streams)
+                            )
+                            process.terminate()
+                            try:
+                                process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait(timeout=5)
+                            raise RuntimeError(
+                                f"Audio extraction timed out on track {i+1}"
+                            )
+                finally:
+                    selector.close()
+
+                return_code = process.wait(timeout=10)
+                if return_code != 0:
+                    logger.error(
+                        "ffmpeg failed for track %s: rc=%s",
+                        i + 1, return_code
+                    )
+                    try:
+                        if os.path.exists(audio_path):
+                            os.remove(audio_path)
+                    except OSError:
+                        pass
+                    continue
+
+                if os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+                    extracted_files.append(audio_path)
+                else:
+                    logger.error("ffmpeg reported success but output is missing: %s", audio_path)
+
+                completed_estimated += max(
+                    int(total_duration * estimated_bitrate / 8), 1
+                )
+
+            except subprocess.TimeoutExpired:
+                if process:
+                    try:
+                        process.kill()
+                        process.wait(timeout=5)
+                    except Exception:
+                        pass
+                raise RuntimeError(f"Audio extraction timed out on track {i+1}")
+            finally:
+                if controller:
+                    controller.process = None
+
+        return extracted_files
+
+    except Exception:
+        logger.exception("Stream Extraction Error for %s", video_url)
         return []
 
 def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
-    logger.info(f"extraction_task started: download_id={download_id}, file_id={file_id}, filename={filename}")
-    controller = DownloadController(download_id, f"drive://{file_id}", mode='extract')
+    logger.info(
+        "extraction_task started: download_id=%s file_id=%s filename=%s",
+        download_id, file_id, filename
+    )
+    controller = DownloadController(download_id, f"drive://{file_id}", mode="extract")
     controller.file_id = file_id
     controller.source_filename = filename
     controller.last_status = {
-        "download_id": download_id,
-        "filename": filename,
-        "source_filename": filename,
-        "file_id": file_id,
-        "mode": "extract",
-        "phase": "extracting",
-        "percentage": 0,
-        "speed": "Starting...",
-        "eta": "--",
-        "downloaded": 0,
-        "total_size": 0
+        "download_id": download_id, "filename": filename,
+        "source_filename": filename, "file_id": file_id,
+        "mode": "extract", "phase": "extracting", "percentage": 0,
+        "speed": "Starting...", "eta": "--", "downloaded": 0, "total_size": 0
     }
     active_downloads[download_id] = controller
-    if socketio:
-        socketio.emit("download_progress", controller.last_status)
-    
-    service = get_gdrive_service()
+
+    def emit_error(message):
+        if socketio and not controller.is_cancelled:
+            socketio.emit("download_error", {
+                "download_id": download_id, "filename": filename,
+                "file_id": file_id, "mode": "extract", "error": str(message)
+            })
+
     try:
-        file_meta = service.files().get(fileId=file_id, fields='parents').execute()
-        parents = file_meta.get('parents', [])
-        folder_id = parents[0] if parents else None
-    except Exception:
-        logger.exception(f"extraction_task: failed to get parents for file_id={file_id}")
-        folder_id = None
-
-    if not folder_id:
         if socketio:
-            socketio.emit("download_error", {"download_id": download_id, "error": "Parent folder not found"})
-        logger.error(f"extraction_task: folder_id not found for file_id={file_id}")
-        return
+            socketio.emit("download_progress", controller.last_status)
 
-    local_storage_path = os.path.join(DOWNLOAD_DIR, folder_id)
-    if not os.path.exists(local_storage_path):
+        service = get_gdrive_service()
+        if not service:
+            emit_error("Google Drive authentication/service unavailable")
+            return
+
+        try:
+            file_meta = service.files().get(fileId=file_id, fields="parents,name").execute()
+            parents = file_meta.get("parents") or []
+            folder_id = parents[0] if parents else None
+        except Exception as e:
+            logger.exception("extraction_task: failed to get parent for %s", file_id)
+            emit_error(f"Unable to read source file: {e}")
+            return
+
+        if not folder_id:
+            emit_error("Parent folder not found")
+            return
+
+        if controller.is_cancelled:
+            return
+
+        local_storage_path = os.path.join(DOWNLOAD_DIR, f"extract_{download_id}")
         os.makedirs(local_storage_path, exist_ok=True)
 
-    try:
         creds = get_credentials()
         if not creds:
-            if socketio:
-                socketio.emit("download_error", {"download_id": download_id, "error": "Auth Failed"})
-            logger.error("extraction_task: credentials missing")
+            emit_error("Google Drive authentication failed")
             return
 
         headers = {"Authorization": f"Bearer {creds.token}"}
         drive_url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
-        
         extracted_paths = extract_audio_from_url(
-            drive_url, socketio, download_id, headers=headers, 
+            drive_url, socketio, download_id, headers=headers,
             convert_hq=convert_hq, controller=controller, output_dir=local_storage_path
         )
-        
-        if controller.is_cancelled or not extracted_paths:
-            logger.info(f"extraction_task: cancelled or no audio extracted for {file_id}")
+
+        if controller.is_cancelled:
+            return
+        if not extracted_paths:
+            emit_error("No audio track could be extracted from this video")
             return
 
         successful_uploads = 0
-        
+        extracted_langs = []
         for i, audio_path in enumerate(extracted_paths):
             if controller.is_cancelled:
-                break
-            
+                return
+            if not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
+                logger.warning("Skipping missing/empty output: %s", audio_path)
+                continue
+
             original_a_name = os.path.basename(audio_path)
             a_size = os.path.getsize(audio_path)
-            
             name_part, extension = os.path.splitext(original_a_name)
             a_name = f"{name_part}-{file_id}{extension}"
-            
             lang_match = re.search(r"audio-track-([a-z0-9]+)", original_a_name, re.I)
             lang_tag = lang_match.group(1).upper() if lang_match else f"TRK{i+1}"
+            extracted_langs.append(lang_tag)
 
             upload_start_time = time.time()
-            last_upload_emit = 0
+            last_upload_emit = 0.0
 
-            def upload_callback(status):
+            def upload_callback(upload_status):
                 nonlocal last_upload_emit
                 now = time.time()
-                if now - last_upload_emit >= 0.5:
-                    u_bytes = int(status.progress() * a_size)
-                    pct = status.progress() * 100
-                    elapsed = now - upload_start_time
-                    up_speed = u_bytes / max(elapsed, 0.1)
-                    remaining = a_size - u_bytes
-                    eta_val = remaining / up_speed if up_speed > 0 else 0
+                if now - last_upload_emit < 0.5:
+                    return
+                pct = max(0.0, min(1.0, upload_status.progress()))
+                u_bytes = int(pct * a_size)
+                elapsed = max(now - upload_start_time, 0.1)
+                up_speed = u_bytes / elapsed
+                eta_val = (a_size - u_bytes) / up_speed if up_speed > 0 else 0
+                status_payload = {
+                    "download_id": download_id, "filename": a_name,
+                    "source_filename": filename, "file_id": file_id,
+                    "mode": "extract", "phase": "uploading",
+                    "percentage": pct * 100, "speed": format_speed(up_speed),
+                    "eta": format_time(eta_val), "downloaded": u_bytes, "total_size": a_size
+                }
+                controller.last_status = status_payload
+                if socketio:
+                    socketio.emit("download_progress", status_payload)
+                last_upload_emit = now
 
-                    status = {
-                        "download_id": download_id,
-                        "filename": a_name,
-                        "source_filename": getattr(controller, "source_filename", ""),
-                        "file_id": getattr(controller, "file_id", ""),
-                        "mode": "extract",
-                        "phase": "uploading",
-                        "percentage": pct,
-                        "speed": format_speed(up_speed),
-                        "eta": format_time(eta_val),
-                        "downloaded": u_bytes,
-                        "total_size": a_size
-                    }
-                    controller.last_status = status
-                    socketio.emit("download_progress", status)
-                    last_upload_emit = now
+            res = upload_file_to_drive(
+                audio_path, a_name, download_id, upload_callback, parent_id=folder_id
+            )
+            if not res:
+                raise RuntimeError(f"Upload failed for {a_name}")
 
-            res = upload_file_to_drive(audio_path, a_name, download_id, upload_callback, parent_id=folder_id)
-            
-            if res:
-                successful_uploads += 1
-                download_history.append({
-                    "name": a_name, 
-                    "size": a_size, 
-                    "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                    "gdrive_id": res.get("id"), 
-                    "gdrive_link": res.get("webViewLink"),
-                    "folder_id": folder_id, 
-                    "storage": "drive",
-                    "lang": lang_tag,
-                    "parent_video_id": file_id
-                })
-            
-        if successful_uploads > 0:
-            for entry in download_history:
-                if entry.get('gdrive_id') == file_id:
-                    entry['has_audio'] = True
-                    if 'audio_langs' not in entry:
-                        entry['audio_langs'] = []
-                    current_langs = set(entry.get('audio_langs', []))
-                    for path in extracted_paths:
-                        fname = os.path.basename(path)
-                        l_match = re.search(r"audio-track-([a-z0-9]+)", fname, re.I)
-                        if l_match:
-                            current_langs.add(l_match.group(1).upper())
-                    entry['audio_langs'] = list(current_langs)
-                    break
+            successful_uploads += 1
+            download_history.append({
+                "name": a_name, "size": a_size,
+                "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "gdrive_id": res.get("id"), "gdrive_link": res.get("webViewLink"),
+                "folder_id": folder_id, "storage": "drive", "lang": lang_tag,
+                "parent_video_id": file_id
+            })
+
+        if successful_uploads == 0:
+            emit_error("Audio was extracted but no track could be uploaded")
+            return
+
+        for entry in download_history:
+            if entry.get("gdrive_id") == file_id:
+                entry["has_audio"] = True
+                current_langs = set(entry.get("audio_langs", []))
+                current_langs.update(extracted_langs)
+                entry["audio_langs"] = list(current_langs)
+                break
 
         sync_history_to_drive()
-        
-        if os.path.exists(local_storage_path):
-            shutil.rmtree(local_storage_path)
-
         if socketio:
-            socketio.emit("download_complete", {"download_id": download_id, "filename": filename, "file_id": file_id, "mode": "extract"})
+            socketio.emit("download_progress", {
+                "download_id": download_id, "filename": filename,
+                "source_filename": filename, "file_id": file_id,
+                "mode": "extract", "phase": "finalizing", "percentage": 99.9,
+                "speed": "", "eta": "--", "downloaded": 0, "total_size": 0
+            })
+            socketio.emit("download_complete", {
+                "download_id": download_id, "filename": filename,
+                "file_id": file_id, "mode": "extract"
+            })
             socketio.emit("library_update")
-        logger.info(f"extraction_task completed successfully for {file_id}")
+        logger.info("extraction_task completed successfully for %s", file_id)
 
     except Exception as e:
-        logger.exception(f"extraction_task failed for {file_id}")
-        if socketio:
-            socketio.emit("download_error", {"download_id": download_id, "error": str(e), "file_id": file_id, "mode": "extract"})
+        logger.exception("extraction_task failed for %s", file_id)
+        emit_error(e)
     finally:
+        try:
+            local_path = locals().get("local_storage_path")
+            if local_path and os.path.isdir(local_path):
+                shutil.rmtree(local_path, ignore_errors=True)
+        except Exception:
+            logger.exception("Extraction temp cleanup failed for %s", file_id)
         active_downloads.pop(download_id, None)
-
 
 def format_bytes_val(size):
     if not size: return "0 B"
@@ -1308,7 +1490,7 @@ def get_folder_audio(file_id):
 
 @curl_bp.route("/delete_subtitle", methods=["POST"])
 def delete_subtitle_route():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     file_id = data.get('file_id')
     logger.info(f"delete_subtitle_route: file_id={file_id}")
     
@@ -1689,7 +1871,7 @@ def stop_auto_extract_folder():
 
 @curl_bp.route("/extract_audio_manual", methods=["POST"])
 def extract_audio_manual():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     file_id = data.get('file_id')
     filename = data.get('filename')
     convert_hq = data.get('convert_hq', False)
@@ -1699,7 +1881,27 @@ def extract_audio_manual():
         logger.warning("extract_audio_manual: missing parameters")
         return jsonify({'success': False, 'error': 'Missing file ID or name'})
     
-    download_id = f"ext_{uuid.uuid4().hex[:6]}"
+    # Prevent duplicate ffmpeg jobs for the same source file. The lock closes
+    # the race where two rapid clicks both inspect active_downloads before
+    # either worker has inserted its controller.
+    with manual_extraction_lock:
+        for existing_id, existing_controller in list(active_downloads.items()):
+            if (
+                getattr(existing_controller, "mode", None) == "extract"
+                and getattr(existing_controller, "file_id", None) == file_id
+                and not getattr(existing_controller, "is_cancelled", False)
+            ):
+                logger.warning(
+                    "extract_audio_manual: already running file_id=%s download_id=%s",
+                    file_id, existing_id
+                )
+                return jsonify({
+                    'success': True,
+                    'already_running': True,
+                    'download_id': existing_id
+                })
+
+        download_id = f"ext_{uuid.uuid4().hex[:8]}"
     threading.Thread(target=extraction_task, args=(download_id, file_id, filename, socketio_instance, convert_hq), daemon=True).start()
     return jsonify({'success': True, 'download_id': download_id})
     
