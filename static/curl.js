@@ -1645,7 +1645,8 @@ let isHoveringControls = false;
 let isOverlay = false; 
 let isRotated = false;
 let zoomIdx = 0;
-let subOffset = 0; 
+let subOffset = 0;
+let subtitleSyncSaveTimer = null;
 const zoomModes = ['contain', 'fill', 'cover', 'smart-crop']; 
 const zoomIcons = ['fa-expand', 'fa-arrows-alt-h', 'fa-compress-arrows-alt', 'fa-crop'];
 
@@ -2546,6 +2547,10 @@ async function loadExistingSubs(driveId) {
                 for(let i=0; i<video.textTracks.length; i++) {
                     video.textTracks[i].mode = (video.textTracks[i].label === firstSub.name) ? 'showing' : 'hidden';
                 }
+                if (subOffset !== 0) {
+                    setTimeout(() => applySubOffsetToVisibleTracks(subOffset), 100);
+                }
+                updateSubSyncDisplay();
             }, 100);
         }
     } catch (e) { 
@@ -2571,9 +2576,9 @@ function buildSubMenu(subs) {
             <button class="sub-nav-arrow" onclick="toggleSubInput('url')"><i class="fas fa-chevron-right"></i></button>
         </div>
         <div class="sub-sync-row">
-            <button class="sync-btn" onclick="adjustSubOffset(-0.1)" title="Delay -0.5s" style="font-size: 8px;"><i class="fas fa-minus"></i></button>
-            <span class="sync-val">SYNC</span>
-            <button class="sync-btn" onclick="adjustSubOffset(0.1)" title="Advance +0.5s" style="font-size: 8px;"><i class="fas fa-plus"></i></button>
+            <button class="sync-btn" onclick="adjustSubOffset(-0.1)" title="Subtitle -0.1s" style="font-size: 8px;"><i class="fas fa-minus"></i></button>
+            <span class="sync-val" id="subSyncValue">SYNC 0.0s</span>
+            <button class="sync-btn" onclick="adjustSubOffset(0.1)" title="Subtitle +0.1s" style="font-size: 8px;"><i class="fas fa-plus"></i></button>
         </div>
         <div class="menu-opt off-center ${offSelectedClass}" onclick="toggleSub(false, this)" style="font-size: 10px; padding: 2px;">Off</div>
     `;
@@ -2584,8 +2589,75 @@ function buildSubMenu(subs) {
     }
 }
 
+function updateSubSyncDisplay() {
+    const el = document.getElementById('subSyncValue');
+    if (!el) return;
+    const value = Number(subOffset || 0);
+    el.textContent = `SYNC ${value > 0 ? '+' : ''}${value.toFixed(1)}s`;
+}
+
+async function getPersistentSubOffset(driveId) {
+    if (!driveId) return 0;
+    try {
+        const res = await fetch(`/subtitle_sync/${encodeURIComponent(driveId)}`);
+        const data = await res.json();
+        if (data && data.success) {
+            const offset = Number(data.offset);
+            if (Number.isFinite(offset)) {
+                localStorage.setItem(`sub_sync_${driveId}`, offset.toFixed(1));
+                return Math.round(offset * 10) / 10;
+            }
+        }
+    } catch (e) {
+        console.warn('Persistent subtitle sync unavailable, using local fallback', e);
+    }
+
+    const fallback = parseFloat(localStorage.getItem(`sub_sync_${driveId}`));
+    return Number.isFinite(fallback) ? Math.round(fallback * 10) / 10 : 0;
+}
+
+function persistSubOffset(driveId, offset) {
+    if (!driveId) return;
+    localStorage.setItem(`sub_sync_${driveId}`, Number(offset).toFixed(1));
+
+    clearTimeout(subtitleSyncSaveTimer);
+    subtitleSyncSaveTimer = setTimeout(async () => {
+        try {
+            const res = await fetch(`/subtitle_sync/${encodeURIComponent(driveId)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ offset: Number(offset.toFixed(1)) })
+            });
+            const data = await res.json();
+            if (!data.success) throw new Error(data.error || 'Save failed');
+            // Server is authoritative after a successful save.
+            localStorage.setItem(`sub_sync_${driveId}`, Number(data.offset).toFixed(1));
+        } catch (e) {
+            console.error('Failed to persist subtitle sync:', e);
+            showToast('Subtitle sync saved locally; server save failed', 'warning');
+        }
+    }, 150);
+}
+
+function applySubOffsetToVisibleTracks(targetOffset, retries = 20) {
+    const tracks = video.textTracks;
+    let applied = false;
+    for (let i = 0; i < tracks.length; i++) {
+        if (tracks[i].mode === 'showing' && tracks[i].cues) {
+            Array.from(tracks[i].cues).forEach(cue => {
+                cue.startTime += targetOffset;
+                cue.endTime += targetOffset;
+            });
+            applied = true;
+        }
+    }
+    if (!applied && targetOffset !== 0 && retries > 0) {
+        setTimeout(() => applySubOffsetToVisibleTracks(targetOffset, retries - 1), 100);
+    }
+}
+
 function adjustSubOffset(amount) {
-    subOffset += amount;
+    subOffset = Math.round((subOffset + amount) * 10) / 10;
     const tracks = video.textTracks;
     for (let i = 0; i < tracks.length; i++) {
         if (tracks[i].mode === 'showing' && tracks[i].cues) {
@@ -2595,8 +2667,13 @@ function adjustSubOffset(amount) {
             });
         }
     }
+    updateSubSyncDisplay();
     showToast(`Sync: ${subOffset > 0 ? '+' : ''}${subOffset.toFixed(1)}s`, 'primary');
+
+    const driveId = video.getAttribute('data-drive-id');
+    if (driveId) persistSubOffset(driveId, subOffset);
 }
+
 
 function toggleSubInput(mode) {
     const uploadLabel = document.getElementById('subUploadLabel');

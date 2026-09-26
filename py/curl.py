@@ -61,12 +61,15 @@ VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.3
 DOWNLOAD_DIR = "downloads"
 COOKIES_FILE = "cookies.txt"
 HISTORY_FILENAME = "bolt_history.json"
+SUBTITLE_SYNC_FILENAME = "bolt_subtitle_sync.json"
 DOWNLOADS_FOLDER_NAME = "downloads"
 TOKEN_PATH = 'token.json'
 SCOPES = ['https://www.googleapis.com/auth/drive']
 
 active_downloads = {}
 download_history = []
+subtitle_syncs = {}
+subtitle_sync_lock = threading.Lock()
 
 # Root-folder auto extraction jobs. Each job processes files sequentially.
 auto_extraction_jobs = {}
@@ -153,6 +156,78 @@ def sync_history_to_drive():
         logger.exception("sync_history_to_drive failed")
 
 load_history_from_drive()
+
+# ==========================================
+# PERSISTENT SUBTITLE SYNC
+# ==========================================
+def _load_subtitle_syncs_from_drive():
+    """Load per-video subtitle offsets from a small Drive-backed JSON file."""
+    global subtitle_syncs
+    service = get_gdrive_service()
+    if not service:
+        subtitle_syncs = {}
+        return
+    try:
+        results = service.files().list(
+            q=f"name='{SUBTITLE_SYNC_FILENAME}' and trashed=false",
+            fields="files(id)",
+            pageSize=10
+        ).execute()
+        files = results.get('files', [])
+        if not files:
+            subtitle_syncs = {}
+            return
+
+        file_id = files[0]['id']
+        fh = io.BytesIO()
+        downloader = MediaIoBaseDownload(fh, service.files().get_media(fileId=file_id))
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        fh.seek(0)
+        raw = fh.read().decode('utf-8')
+        data = json.loads(raw) if raw.strip() else {}
+        subtitle_syncs = {str(k): float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except Exception:
+        logger.exception("Failed to load subtitle syncs from Drive")
+        subtitle_syncs = {}
+
+
+def _save_subtitle_syncs_to_drive():
+    """Persist the complete per-video subtitle offset map to Google Drive."""
+    service = get_gdrive_service()
+    if not service:
+        return False
+    temp_path = None
+    try:
+        temp_path = os.path.join(DOWNLOAD_DIR, f".subtitle_sync_{uuid.uuid4().hex}.json")
+        with open(temp_path, 'w', encoding='utf-8') as f:
+            json.dump(subtitle_syncs, f, indent=2, sort_keys=True)
+
+        media = MediaFileUpload(temp_path, mimetype='application/json')
+        results = service.files().list(
+            q=f"name='{SUBTITLE_SYNC_FILENAME}' and trashed=false",
+            fields="files(id)",
+            pageSize=10
+        ).execute()
+        files = results.get('files', [])
+        if files:
+            service.files().update(fileId=files[0]['id'], media_body=media).execute()
+        else:
+            service.files().create(body={'name': SUBTITLE_SYNC_FILENAME}, media_body=media).execute()
+        return True
+    except Exception:
+        logger.exception("Failed to save subtitle syncs to Drive")
+        return False
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+
+
+_load_subtitle_syncs_from_drive()
 
 # ==========================================
 # 4. UTILITY FUNCTIONS
@@ -1368,6 +1443,45 @@ def delete_file_route():
     
     logger.error(f"delete_file: Drive deletion failed for {file_id}")
     return jsonify({'success': False, 'error': 'Drive deletion failed'})
+
+# ==========================================
+# 10. SUBTITLE SYNC & SUBTITLES
+# ==========================================
+@curl_bp.route("/subtitle_sync/<video_file_id>", methods=["GET"])
+def get_subtitle_sync(video_file_id):
+    """Return the persistent subtitle offset for one video."""
+    try:
+        with subtitle_sync_lock:
+            offset = float(subtitle_syncs.get(str(video_file_id), 0.0))
+        return jsonify({'success': True, 'offset': offset})
+    except Exception as e:
+        logger.exception("get_subtitle_sync failed for %s", video_file_id)
+        return jsonify({'success': False, 'offset': 0.0, 'error': str(e)}), 500
+
+
+@curl_bp.route("/subtitle_sync/<video_file_id>", methods=["POST"])
+def save_subtitle_sync(video_file_id):
+    """Save one video's subtitle offset so it follows the video across devices."""
+    data = request.get_json(silent=True) or {}
+    try:
+        offset = float(data.get('offset', 0.0))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'Invalid subtitle offset'}), 400
+
+    # Keep accidental/corrupt values from creating an unusable player state.
+    if not (-3600.0 <= offset <= 3600.0):
+        return jsonify({'success': False, 'error': 'Subtitle offset out of range'}), 400
+
+    offset = round(offset, 1)
+    with subtitle_sync_lock:
+        subtitle_syncs[str(video_file_id)] = offset
+        saved = _save_subtitle_syncs_to_drive()
+
+    if not saved:
+        return jsonify({'success': False, 'error': 'Could not persist subtitle sync'}), 500
+    logger.info("Saved subtitle sync: video=%s offset=%ss", video_file_id, offset)
+    return jsonify({'success': True, 'offset': offset})
+
 
 # ==========================================
 # 10. SUBTITLES & AUDIO
