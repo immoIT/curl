@@ -1609,10 +1609,13 @@ document.addEventListener('keydown', (e) => {
         lastDpadInteractionAt = Date.now();
         isHoveringControls = false;
 
-        // Always restart the countdown, even when controls are already
-        // visible. This fixes the case where focus moves onto the seekbar.
+        // Every D-pad move is fresh user activity: clear the currently
+        // scheduled hide and restart the countdown from this key event.
+        // This is important when focus moves between controls/seekbar while
+        // the controls are already visible.
         e.preventDefault();
         e.stopPropagation();
+        clearTimeout(controlHideTimer);
         showControls(5000);
     }
 });
