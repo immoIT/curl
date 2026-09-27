@@ -1461,17 +1461,24 @@ function showControls(delay) {
     }
 
     const autoHideTime = (typeof delay === 'number') ? delay : 5000;
+    
+    // Check if controls are currently hidden before we remove the class
+    const wasHidden = controls.classList.contains('ui-hidden');
 
     controls.classList.remove('ui-hidden');
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
 
-    // Always restore focus to Play/Pause when controls are shown.
-    // Previous is intentionally never a focus target.
+    // Clear focus from Previous if it got it somehow.
     const prevBtn = document.getElementById('prevVideoBtn');
     if (prevBtn && document.activeElement === prevBtn) prevBtn.blur();
-    if (centerPlayBtn && (isDpadNavigationActive || document.activeElement === document.body || document.activeElement === prevBtn)) {
+    
+    // FIX: Removed 'isDpadNavigationActive' from this focus condition.
+    // Now it will ONLY focus on Play/Pause if the controls were previously hidden 
+    // OR if the focus is lost to the document body. 
+    // This allows natural D-pad navigation once the UI is visible.
+    if (centerPlayBtn && (wasHidden || document.activeElement === document.body || document.activeElement === prevBtn)) {
         requestAnimationFrame(() => centerPlayBtn.focus({ preventScroll: true }));
     }
 
@@ -1703,5 +1710,4 @@ document.addEventListener('keydown', (e) => {
         }
     }
 });
-
 // =========================================================
