@@ -1636,7 +1636,7 @@ document.getElementById('subFileInput').addEventListener('change', async functio
     }
 });
 
-// FIX: Added extensive keycodes for Android TVs (19-23) and removed strict preventDefault for D-pad navigation
+// FIX: Added explicit focus on centerPlayBtn when D-pad wakes up the controls
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
@@ -1646,7 +1646,7 @@ document.addEventListener('keydown', (e) => {
     const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
                       e.keyCode === 8 || e.keyCode === 10009;
 
-    // TV/D-pad: arrow keys + OK/Enter (Added 19, 20, 21, 22, 23 for Android TVs)
+    // TV/D-pad: arrow keys + OK/Enter (Added 19-23 for Android TVs)
     const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 ||
                       e.keyCode === 39 || e.keyCode === 40 ||
                       e.keyCode === 19 || e.keyCode === 20 ||
@@ -1670,8 +1670,20 @@ document.addEventListener('keydown', (e) => {
             }
         }
     } else if (isDpadKey) {
-        // ALLOW native browser spatial focus change to occur naturally.
-        resetDpadHideTimer();
+        // Agar controls hidden hain, toh pehla press sirf unhein show karega aur Play/Pause par focus karega
+        if (controls.classList.contains('ui-hidden')) {
+            e.preventDefault();
+            e.stopPropagation();
+            resetDpadHideTimer();
+            
+            // UI visible hone ke liye thoda delay (50ms) dekar focus set karna zaroori hai
+            setTimeout(() => {
+                if (centerPlayBtn) centerPlayBtn.focus();
+            }, 50);
+        } else {
+            // Controls already visible hain, toh normal navigation hone dein
+            resetDpadHideTimer();
+        }
     }
 });
 
