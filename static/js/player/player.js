@@ -834,6 +834,7 @@ function setupPlayerControls() {
         // Previous must never become the D-pad/keyboard focus target.
         prevBtn.tabIndex = -1;
         prevBtn.setAttribute('aria-hidden', 'true');
+        prevBtn.addEventListener('focus', () => prevBtn.blur());
         prevBtn.innerHTML = '<i class="bi bi-skip-backward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
         prevBtn.onclick = (e) => { e.stopPropagation(); playPrevVideo(); };
         centerWrapper.insertBefore(prevBtn, centerPlayBtn);
@@ -1653,7 +1654,90 @@ document.getElementById('subFileInput').addEventListener('change', async functio
     }
 });
 
-// FIX: Added explicit focus on centerPlayBtn when D-pad wakes up the controls
+// D-pad spatial navigation -------------------------------------------------
+// Do not rely on browser/Android-TV native spatial navigation. The player
+// dynamically creates the center controls, so native arrow navigation can
+// stop after Play/Pause receives focus. Previous is deliberately excluded
+// from the focus graph.
+function getDpadFocusableControls() {
+    if (!controls || controls.classList.contains('ui-hidden')) return [];
+
+    const selector = 'button, input, [tabindex]:not([tabindex="-1"])';
+    const elements = Array.from(wrapper.querySelectorAll(selector));
+
+    return elements.filter((el) => {
+        if (!el || el.disabled) return false;
+        if (el.id === 'prevVideoBtn') return false;
+        if (el.getAttribute('aria-hidden') === 'true') return false;
+        if (el.offsetParent === null) return false;
+
+        // Ignore controls hidden by one of the player's ui-hidden states.
+        if (el.closest('.ui-hidden')) return false;
+
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    });
+}
+
+function moveDpadFocus(direction) {
+    const focusables = getDpadFocusableControls();
+    if (!focusables.length) return false;
+
+    const current = document.activeElement;
+    if (!current || !focusables.includes(current)) {
+        if (centerPlayBtn && focusables.includes(centerPlayBtn)) {
+            centerPlayBtn.focus({ preventScroll: true });
+            return true;
+        }
+        focusables[0].focus({ preventScroll: true });
+        return true;
+    }
+
+    const currentRect = current.getBoundingClientRect();
+    const cx = currentRect.left + currentRect.width / 2;
+    const cy = currentRect.top + currentRect.height / 2;
+
+    let best = null;
+    let bestScore = Infinity;
+
+    for (const candidate of focusables) {
+        if (candidate === current) continue;
+
+        const rect = candidate.getBoundingClientRect();
+        const tx = rect.left + rect.width / 2;
+        const ty = rect.top + rect.height / 2;
+        const dx = tx - cx;
+        const dy = ty - cy;
+
+        // Candidate must actually be in the requested direction.
+        if (direction === 'left' && dx >= -1) continue;
+        if (direction === 'right' && dx <= 1) continue;
+        if (direction === 'up' && dy >= -1) continue;
+        if (direction === 'down' && dy <= 1) continue;
+
+        const primary = (direction === 'left' || direction === 'right')
+            ? Math.abs(dx)
+            : Math.abs(dy);
+        const secondary = (direction === 'left' || direction === 'right')
+            ? Math.abs(dy)
+            : Math.abs(dx);
+
+        // Prefer controls on the same row/column, while still allowing
+        // movement to the nearest sensible control when rows differ.
+        const score = primary + secondary * 2.5;
+        if (score < bestScore) {
+            bestScore = score;
+            best = candidate;
+        }
+    }
+
+    if (!best) return false;
+
+    best.focus({ preventScroll: true });
+    return true;
+}
+
+// FIX: Explicit D-pad navigation + Play/Pause focus when controls wake up.
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
@@ -1698,8 +1782,23 @@ document.addEventListener('keydown', (e) => {
                 if (centerPlayBtn) centerPlayBtn.focus();
             }, 50);
         } else {
-            // Controls already visible hain, toh normal navigation hone dein
             resetDpadHideTimer();
+
+            // Native spatial navigation is unreliable in Android WebViews/TV
+            // browsers. Handle the four D-pad directions ourselves. Previous
+            // is intentionally omitted from the focus graph.
+            let direction = null;
+            if (e.key === 'ArrowLeft' || e.keyCode === 37 || e.keyCode === 21) direction = 'left';
+            else if (e.key === 'ArrowRight' || e.keyCode === 39 || e.keyCode === 22) direction = 'right';
+            else if (e.key === 'ArrowUp' || e.keyCode === 38 || e.keyCode === 19) direction = 'up';
+            else if (e.key === 'ArrowDown' || e.keyCode === 40 || e.keyCode === 20) direction = 'down';
+
+            if (direction) {
+                if (moveDpadFocus(direction)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }
         }
     }
 });
