@@ -68,7 +68,6 @@ function hideSkeleton() {
     }
 }
 
-
 function onWaiting() {
     if (!video.paused && !video.ended) {
         showSkeleton();
@@ -348,7 +347,6 @@ async function selectAudioTrack(trackObj, element) {
     }
 }
 
-
 function cycleAudio() {
     if (availableAudioTracks.length <= 1) {
         showToast("No other audio tracks", "info");
@@ -382,8 +380,6 @@ function setPlayerSyncing(isSyncing) {
     }
 }
 
-
-
 function snapSync() {
     if (isExternalAudioActive()) {
         externalAudio.currentTime = video.currentTime;
@@ -406,7 +402,6 @@ function manualSnapSync() {
     // Check readiness immediately, no manual timeout delay
     ensureMediaReady();
 }
-
 
 function ensureMediaReady() {
     setPlayerSyncing(true);
@@ -456,7 +451,6 @@ function ensureMediaReady() {
         if (checkReady()) clearInterval(interval);
     }, 50);
 }
-
 
 video.addEventListener('play', () => {
     if (isExternalAudioActive()) {
@@ -554,9 +548,11 @@ if (controls) {
     });
 }
 
-// Real pointer/touch input exits D-pad hover suppression.
+// FIX: Improved pointermove check for smart TVs sending fake 0-delta mouse events
 wrapper.addEventListener('pointermove', (e) => {
     if (e.pointerType && e.pointerType !== 'mouse') return;
+    if (Math.abs(e.movementX) === 0 && Math.abs(e.movementY) === 0) return;
+
     clearTimeout(dpadHideTimer);
     dpadHideTimer = null;
     isDpadNavigationActive = false;
@@ -571,6 +567,13 @@ wrapper.addEventListener('touchstart', () => {
     lastDpadInteractionAt = 0;
     isHoveringControls = false;
 }, { passive: true });
+
+// FIX: Track focus events (essential for D-Pad tracking on buttons)
+wrapper.addEventListener('focusin', (e) => {
+    if (isDpadNavigationActive || document.activeElement !== document.body) {
+        resetDpadHideTimer();
+    }
+});
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {
     // When moving inside the player playlist, keep the language/audio selection
@@ -766,11 +769,6 @@ function buildPlaylistForVideo(files) {
 }
 
 function playNextVideo() {
-    // =================================================================
-    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
-    // =================================================================
-    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
-    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -791,11 +789,6 @@ function playNextVideo() {
 }
 
 function playPrevVideo() {
-    // =================================================================
-    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
-    // =================================================================
-    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
-    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -1643,6 +1636,7 @@ document.getElementById('subFileInput').addEventListener('change', async functio
     }
 });
 
+// FIX: Added extensive keycodes for Android TVs (19-23) and removed strict preventDefault for D-pad navigation
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
@@ -1652,9 +1646,12 @@ document.addEventListener('keydown', (e) => {
     const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
                       e.keyCode === 8 || e.keyCode === 10009;
 
-    // TV/D-pad: arrow keys + OK/Enter
+    // TV/D-pad: arrow keys + OK/Enter (Added 19, 20, 21, 22, 23 for Android TVs)
     const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 ||
                       e.keyCode === 39 || e.keyCode === 40 ||
+                      e.keyCode === 19 || e.keyCode === 20 ||
+                      e.keyCode === 21 || e.keyCode === 22 ||
+                      e.keyCode === 23 ||
                       e.key === 'Enter' ||
                       (typeof e.key === 'string' && e.key.indexOf('Arrow') === 0);
 
@@ -1673,13 +1670,7 @@ document.addEventListener('keydown', (e) => {
             }
         }
     } else if (isDpadKey) {
-        // Android TV: D-pad/spatial focus can synthesize :hover/mouseenter
-        // on controls (especially the seekbar). Mark the interaction as
-        // remote navigation so synthetic hover can never block auto-hide.
-        // Every D-pad movement resets the inactivity countdown. This also
-        // prevents a focused button/seekbar from keeping the controls stuck.
-        e.preventDefault();
-        e.stopPropagation();
+        // ALLOW native browser spatial focus change to occur naturally.
         resetDpadHideTimer();
     }
 });
