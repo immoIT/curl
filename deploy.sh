@@ -134,7 +134,6 @@ if [ -n "${GOOGLE_CLIENT_SECRETS_JSON_B64:-}" ]; then
 
 fi
 
-# Remove old files from project directory if they still exist
 rm -f ~/curl/token.json ~/curl/client_secrets.json
 
 echo "Google credentials prepared in temporary buffer."
@@ -178,7 +177,6 @@ sudo docker create \
     -p "$APP_PORT:$APP_PORT" \
     curl-app
 
-# Resolve the container's working directory (defaults to /app if unset)
 CONTAINER_WORKDIR="$(sudo docker inspect --format '{{.Config.WorkingDir}}' curl_container 2>/dev/null || echo "")"
 TARGET_DIR="${CONTAINER_WORKDIR:-/app}"
 
@@ -190,7 +188,6 @@ if [ -f "$SECRETS_DIR/client_secrets.json" ]; then
     sudo docker cp "$SECRETS_DIR/client_secrets.json" "curl_container:${TARGET_DIR%/}/client_secrets.json"
 fi
 
-# Immediately purge credentials from the host machine
 rm -rf "$SECRETS_DIR"
 echo "Host credentials wiped. Secrets exist exclusively inside the container."
 
@@ -268,9 +265,9 @@ body {
         Verdana,
         sans-serif;
 
-    background-color: #0f172a;
+    background-color: 
 
-    color: #f8fafc;
+    color: 
 
     display: flex;
 
@@ -285,7 +282,7 @@ body {
 
 .container {
 
-    background: #1e293b;
+    background: 
 
     padding: 50px;
 
@@ -295,7 +292,7 @@ body {
         0 10px 25px rgba(0,0,0,0.5);
 
     border-top:
-        5px solid #ef4444;
+        5px solid 
 }
 
 h1 {
@@ -304,7 +301,7 @@ h1 {
 
     margin: 0;
 
-    color: #ef4444;
+    color: 
 }
 
 h2 {
@@ -315,7 +312,7 @@ h2 {
 
     font-weight: 500;
 
-    color: #94a3b8;
+    color: 
 }
 
 </style>
@@ -488,24 +485,37 @@ sudo docker run -d \
     --url "http://127.0.0.1:${GATEKEEPER_PORT}"
 
 echo ""
-echo "Waiting for tunnel..."
-
-sleep 8
+echo "Waiting for tunnel initialization..."
+sleep 3
 
 # ============================================================
-# 19. GET TUNNEL URL
+# 19. GET TUNNEL URL (WITH RETRY LOOP)
 # ============================================================
 
-TUNNEL_URL="$(
-    sudo docker logs cloudflared3 2>&1 |
-    grep -oE 'https://[^[:space:]]+trycloudflare\.com' |
-    tail -n 1
-)"
+MAX_RETRIES=15
+RETRY_COUNT=0
+TUNNEL_URL=""
+
+while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+    TUNNEL_URL="$(
+        sudo docker logs cloudflared3 2>&1 |
+        grep -oE 'https://[^[:space:]]+trycloudflare\.com' |
+        tail -n 1
+    )"
+
+    if [ -n "$TUNNEL_URL" ]; then
+        break
+    fi
+
+    echo "Tunnel URL not ready yet. Retrying in 2 seconds... ($((RETRY_COUNT + 1))/$MAX_RETRIES)"
+    sleep 2
+    RETRY_COUNT=$((RETRY_COUNT + 1))
+done
 
 if [ -z "$TUNNEL_URL" ]; then
 
     echo ""
-    echo "ERROR: Could not retrieve Cloudflare Tunnel URL."
+    echo "ERROR: Could not retrieve Cloudflare Tunnel URL after retries."
 
     echo ""
     echo "Cloudflared logs:"
@@ -618,7 +628,6 @@ echo "Worker name: $WORKER_NAME"
 echo ""
 
 # IMPORTANT:
-# set +e prevents Bash from hiding the actual Wrangler error.
 
 set +e
 
@@ -794,7 +803,6 @@ echo "Temporary secrets cleaned."
 # 31. REMOVE TEMP ENVIRONMENT FILE
 # ============================================================
 
-# Using the cleanup function that was set earlier, we don't strictly need these, but they are fine to run.
 rm -f "$DEPLOY_ENV"
 rm -rf "$SECRETS_DIR"
 

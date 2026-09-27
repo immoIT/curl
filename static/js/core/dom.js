@@ -1,4 +1,4 @@
-// Shared DOM helpers for the refactored frontend.
+
 function getEl(id) {
     return document.getElementById(id);
 }

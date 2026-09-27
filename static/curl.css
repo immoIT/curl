@@ -2,13 +2,12 @@
    1. LAYOUT & SIDEBAR STYLES
    ========================================= */
 
-/* Adjust body padding for sticky header */
 body {
     background-color: var(--bs-body-bg);
     color: var(--bs-body-color);
     transition: background-color 0.3s ease;
     font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-    padding-top: 56px; /* Bootstrap navbar default height */
+    padding-top: 56px; 
 }
 
 @media (min-width: 768px) {
@@ -19,7 +18,7 @@ body {
 
 /* --- Sidebar Structure --- */
 .sidebar {
-    /* Desktop: Use sticky to fill the grid column (col-lg-2) perfectly */
+    
     position: -webkit-sticky;
     position: sticky;
     top: 56px;
@@ -29,7 +28,7 @@ body {
     box-shadow: inset -1px 0 0 rgba(0, 0, 0, .1);
     transition: all 0.3s ease;
     background-color: var(--bs-body-bg);
-    overflow-y: auto; /* Allows scrolling inside the menu if it's long */
+    overflow-y: auto; 
 }
 
 [data-bs-theme="dark"] .sidebar {
@@ -38,15 +37,14 @@ body {
 
 @media (max-width: 767.98px) {
       .sidebar {
-        /* Mobile: Use fixed position for Offcanvas */
+        
         position: fixed;
         top: 0;
         padding-top: 0;
         height: 100%;
-        /* z-index 1045 ensures it stays above the dark backdrop */
-        z-index: 1045; 
         
-        /* FULL FILL: Force 100% width to remove minor right-side space */
+        z-index: 1045; 
+
         width: 100% !important;
         max-width: 100% !important;
         --bs-offcanvas-width: 100%; 
@@ -59,24 +57,22 @@ body {
     font-weight: 500;
     color: var(--bs-body-color);
     background-color: var(--bs-body-bg); 
-    border: 1px solid rgba(0,0,0,0.08); /* Box border */
-    border-radius: 0.5rem; /* Rounded corners (same as Last Played) */
+    border: 1px solid rgba(0,0,0,0.08); 
+    border-radius: 0.5rem; 
     padding: 0.5rem 0.75rem; 
-    margin: 0.35rem 1rem; /* Margins to create floating box effect */
+    margin: 0.35rem 1rem; 
     display: flex;
     align-items: center;
     gap: 12px;
     transition: all 0.2s ease;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.02); /* Light shadow */
+    box-shadow: 0 2px 4px rgba(0,0,0,0.02); 
 }
 
-/* Dark mode adjustments for boxes */
 [data-bs-theme="dark"] #sidebarMenu .nav-link {
     border-color: rgba(255,255,255,0.05);
     background-color: var(--bs-tertiary-bg);
 }
 
-/* Make icons primary colored to match Last Played design */
 #sidebarMenu .nav-link i {
     font-size: 1.25rem;
     color: var(--bs-primary); 
@@ -85,7 +81,7 @@ body {
 
 /* Hover effect */
 #sidebarMenu .nav-link:hover {
-    background-color: var(--bs-secondary-bg); /* Matches bg-body-secondary */
+    background-color: var(--bs-secondary-bg); 
     transform: translateY(-2px);
     box-shadow: 0 4px 8px rgba(0,0,0,0.05);
     color: var(--bs-body-color);
@@ -106,7 +102,6 @@ body {
 #sidebarMenu .nav-link.active i {
     color: var(--bs-primary);
 }
-
 
 .sidebar-heading {
     font-size: .75rem;
@@ -130,7 +125,6 @@ body {
     color: var(--bs-body-color);
     font-weight: 600;
 }
-
 
 /* =========================================
    2. NAVBAR & GLOBAL UI
@@ -235,17 +229,15 @@ body {
     background: var(--bs-body-bg); 
     border: 1px solid rgba(0,0,0,0.08);
     border-radius: 0.75rem; 
-    
-    /* Changed padding: Reduced vertical padding to 0.75rem (approx 12px) */
+
     padding: 0.75rem 1rem; 
     
-    margin-bottom: 0.75rem; /* Slightly reduced bottom margin between items too */
+    margin-bottom: 0.75rem; 
     border-left: 5px solid var(--bs-primary); 
     box-shadow: 0 2px 4px rgba(0,0,0,0.02);
     transition: all 0.3s ease; 
     position: relative;
 }
-
 
 [data-bs-theme="dark"] .download-item {
     background: var(--bs-tertiary-bg); 
@@ -368,12 +360,10 @@ body {
     100% { opacity: 0.7; transform: scale(0.98); } 
 }
 
-
 /* =========================================
    3. PLAYER STYLES
    ========================================= */
 
-/* Force Modal to cover the whole screen */
 #playerModal .modal-dialog {
     max-width: 100%;
     margin: 0;
@@ -381,18 +371,16 @@ body {
     padding: 0;
 }
 
-/* Make the content container transparent and full height */
 #playerModal .modal-content {
     height: 100%;
     border: none;
     border-radius: 0;
-    /* Gray Background with 80% Opacity */
+    
     background-color: rgba(50, 50, 50, 0.8) !important; 
     backdrop-filter: blur(5px);
     -webkit-backdrop-filter: blur(5px);
 }
 
-/* Center the player in the middle of the screen */
 #playerModal .modal-body {
     display: flex;
     justify-content: center;
@@ -414,8 +402,7 @@ body {
     border: 1px solid rgba(255,255,255,0.3); 
     color: white;
     border-radius: 50%; 
-    
-    /* Reduced Dimensions */
+
     width: 30px; 
     height: 30px; 
     font-size: 12px; 
@@ -427,13 +414,11 @@ body {
     transition: all 0.2s ease;
 }
 
-
 .close-player-btn:hover { 
     background: var(--bs-danger); 
     transform: rotate(90deg); 
 }
 
-/* Hide close button when wrapper is in Landscape (fixed position) */
 #wrapper[style*="fixed"] .close-player-btn {
     display: none !important;
 }
@@ -448,8 +433,7 @@ body {
     z-index: 150;
     width: 80px;
     height: 80px;
-    
-    /* Transparent Background with slight dark tint */
+
     background: rgba(0, 0, 0, 0.25);
     color: white;
     
@@ -459,29 +443,25 @@ body {
     justify-content: center;
     font-size: 32px;
     cursor: pointer;
-    
-    /* Stronger Border for visibility */
+
     border: 2px solid rgba(255, 255, 255, 0.8);
     box-shadow: 0 0 25px rgba(0, 0, 0, 0.3);
     
     transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
     pointer-events: auto;
-    
-    /* Blur effect behind the button */
+
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
 }
 
 .center-play-btn:hover {
     transform: translate(-50%, -50%) scale(1.15);
-    
-    /* Slightly darker on hover, keeping transparency */
+
     background: rgba(0, 0, 0, 0.5);
     border-color: #fff;
     box-shadow: 0 0 30px rgba(255, 255, 255, 0.15);
 }
 
-/* Mobile adjustment */
 @media (max-width: 768px) {
     .center-play-btn {
         width: 60px; 
@@ -490,7 +470,6 @@ body {
         border-width: 2px;
     }
 }
-
 
 /* --- Player Wrapper & Video --- */
 .player-wrapper {
@@ -515,7 +494,6 @@ body {
     border-radius: 0;
 }
 
-/* Remove Cast Flashing */
 .cast-overlay, .video-cast-indicator, 
 video::-webkit-media-controls-overlay-cast-button,
 video::-internal-media-controls-cast-button {
@@ -544,7 +522,6 @@ video {
     background: transparent;
 }
 
-/* UPDATED: Centered Video Spinner */
 .spinner {
     position: absolute; 
     top: 50%; 
@@ -740,9 +717,9 @@ input[type=range] {
 
 .popup-menu {
     position: absolute;
-    bottom: 145%; /* Slightly raised from the icon */
-    left: 50%;    /* Move left edge to the center of the button */
-    transform: translateX(-50%); /* Shift back by 50% of its own width to center perfectly */
+    bottom: 145%; 
+    left: 50%;    
+    transform: translateX(-50%); 
     
     background: rgba(20,20,20,0.95);
     border-radius: 6px;
@@ -751,7 +728,7 @@ input[type=range] {
     flex-direction: column;
     gap: 2px;
     min-width: 120px;
-    max-width: 160px; /* Limit width for long filenames */
+    max-width: 160px; 
     z-index: 200;
     margin-bottom: 8px;
     border: 1px solid rgba(255,255,255,0.1);
@@ -763,12 +740,10 @@ input[type=range] {
     animation: fadeUp 0.2s ease;
 }
 
-/* Updated Animation to include X-axis centering */
 @keyframes fadeUp { 
     from { opacity: 0; transform: translate(-50%, 10px); } 
     to { opacity: 1; transform: translate(-50%, 0); } 
 }
-
 
 .menu-opt { 
     padding: 6px 10px; 
@@ -871,7 +846,7 @@ input[type=range] {
     flex-grow: 1;
     text-align: center;
     position: relative;
-    height: 24px; /* Fixed height to prevent jumping */
+    height: 24px; 
     display: flex;
     align-items: center;
     justify-content: center;
@@ -889,7 +864,6 @@ input[type=range] {
     transform: scale(1.1);
 }
 
-/* Sync Row: - 0.5 + */
 .sub-sync-row {
     display: flex;
     align-items: center;
@@ -924,7 +898,6 @@ input[type=range] {
     letter-spacing: 0.5px;
 }
 
-/* NEW: Subtitle Item Row Layout */
 .sub-item-row {
     display: flex;
     align-items: center;
@@ -933,9 +906,8 @@ input[type=range] {
     gap: 6px;
 }
 
-/* NEW: Small Text for Subtitle Names (Truncated) */
 .sub-name-text {
-    font-size: 9.5px; /* Matches btn-text size */
+    font-size: 9.5px; 
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
@@ -945,7 +917,6 @@ input[type=range] {
     margin-left: 4px;
 }
 
-/* NEW: Delete Button in Sub Menu */
 .btn-sub-delete {
     color: var(--bs-danger);
     font-size: 10px;
@@ -957,14 +928,13 @@ input[type=range] {
     opacity: 1;
 }
 
-/* Center the 'Off' button in subtitle menu */
 .off-center {
     text-align: center;
     justify-content: center;
     display: flex;
     width: 100%;
 }
-/* Add to Section 3: PLAYER STYLES */
+
 .fa-sync-alt.sync-active {
     animation: fa-spin 1s linear;
 }
@@ -988,18 +958,17 @@ input[type=range] {
     min-width: 140px;
     max-width: 180px;
     padding: 6px;
-    background: rgba(15, 15, 15, 0.95); /* High contrast background */
+    background: rgba(15, 15, 15, 0.95); 
     backdrop-filter: blur(8px);
     border: 1px solid rgba(255,255,255,0.1);
 }
 
 #subListContainer {
-    max-height: 120px; /* Force scroll for long lists */
+    max-height: 120px; 
     overflow-y: auto;
     padding-right: 4px; 
 }
 
-/* Scrollbar styling for webkit browsers */
 #subListContainer::-webkit-scrollbar {
     width: 4px;
 }
@@ -1058,16 +1027,15 @@ input[type=range] {
     text-decoration: none;
 }
 
-/* Lightning Icon in a Compact Round Circle */
 .brand-icon-wrapper {
-    width: 30px; /* Reduced from 40px */
+    width: 30px; 
     height: 30px;
     background: linear-gradient(135deg, var(--bs-primary) 0%, var(--bs-info) 100%);
     border-radius: 50%; 
     display: flex; 
     align-items: center;
     justify-content: center;
-    font-size: 1rem; /* Reduced from 1.3rem */
+    font-size: 1rem; 
     color: white; 
     box-shadow: 0 0 6px rgba(var(--bs-primary-rgb), 0.3);
     z-index: 5; 
@@ -1079,24 +1047,23 @@ input[type=range] {
     flex-direction: column; 
     justify-content: center; 
     line-height: 1;
-    padding-left: 8px; /* Adjusted spacing */
+    padding-left: 8px; 
     position: relative;
 }
 
-/* Background Decorative Line */
 .brand-text::before {
     content: "";
     position: absolute;
-    top: 4px; /* Adjusted for smaller text */
+    top: 4px; 
     left: -15px; 
     width: calc(100% + 20px); 
-    height: 1.5px; /* Thinner line */
+    height: 1.5px; 
     background: linear-gradient(90deg, var(--bs-primary) 0%, var(--bs-info) 70%, transparent 100%);
     z-index: 1; 
 }
 
 .brand-main {
-    font-size: 0.9rem; /* Compact size */
+    font-size: 0.9rem; 
     font-weight: 900; 
     letter-spacing: 0.3px; 
     text-transform: uppercase;
@@ -1108,7 +1075,7 @@ input[type=range] {
 }
 
 .brand-sub {
-    font-size: 0.45rem; /* Smaller sub-text */
+    font-size: 0.45rem; 
     font-weight: 600; 
     letter-spacing: 1.5px; 
     text-transform: uppercase;
@@ -1126,14 +1093,14 @@ body {
     transition: background-color 0.3s ease;
     font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
     padding-top: 56px;
-    font-size: 0.875rem; /* Reduced base size */
+    font-size: 0.875rem; 
 }
 
 /* --- Sidebar Navigation Links --- */
 .sidebar-nav .nav-link {
-    font-weight: 400; /* Lighter weight for "App" feel */
+    font-weight: 400; 
     color: var(--bs-body-color);
-    padding: 0.5rem 1.25rem; /* Compact padding */
+    padding: 0.5rem 1.25rem; 
     font-size: 0.85rem; 
     display: flex;
     align-items: center;
@@ -1143,7 +1110,7 @@ body {
 }
 
 .sidebar-heading {
-    font-size: .65rem; /* Smaller utility headings */
+    font-size: .65rem; 
     letter-spacing: 0.5px;
     font-weight: 700;
     text-transform: uppercase;
@@ -1166,7 +1133,7 @@ body {
 }
 
 .brand-icon-wrapper {
-    width: 28px; /* Further reduced */
+    width: 28px; 
     height: 28px;
     background: linear-gradient(135deg, var(--bs-primary) 0%, var(--bs-info) 100%);
     border-radius: 50%; 
@@ -1179,7 +1146,7 @@ body {
 }
 
 .brand-main {
-    font-size: 0.85rem; /* Compact native title */
+    font-size: 0.85rem; 
     font-weight: 800; 
     letter-spacing: 0.2px; 
     text-transform: uppercase;
@@ -1189,7 +1156,7 @@ body {
 }
 
 .brand-sub {
-    font-size: 0.4rem; /* Tiny tagline */
+    font-size: 0.4rem; 
     font-weight: 600; 
     letter-spacing: 1px; 
     opacity: 0.6; 
@@ -1202,7 +1169,7 @@ body {
 }
 
 .download-meta { 
-    font-size: 0.75rem; /* Smaller meta text */
+    font-size: 0.75rem; 
 }
 
 /* =========================================
@@ -1214,7 +1181,7 @@ body {
 }
 
 .btn-text {
-    font-size: 9px; /* Absolute small for tools */
+    font-size: 9px; 
     letter-spacing: 0;
 }
 
@@ -1234,63 +1201,54 @@ body {
     box-shadow: 0 0 10px rgba(var(--bs-primary-rgb), 0.5);
 }
 
-/* Ensure buttons don't look like standard blue links */
 .btn-link.item-focus-target {
     color: inherit;
     text-decoration: none;
 }
 
-/* Optional: Make the scrollbar more visible for TV users */
 #savedFilesList::-webkit-scrollbar {
     width: 8px;
     display: block;
 }
 /* --- Download Items Sizing Fix --- */
 .download-item {
-    padding: 0.6rem 0.85rem; /* Padding thoda aur kam kiya */
+    padding: 0.6rem 0.85rem; 
     margin-bottom: 0.6rem;
 }
 
-/* Filename text ko chota aur clean karne ke liye */
 .download-item .filename {
-    font-size: 0.85rem !important; /* Base font size ke barabar */
+    font-size: 0.85rem !important; 
     font-weight: 600;
     line-height: 1.2;
-    max-width: 250px; /* Mobile par overlap na ho */
+    max-width: 250px; 
 }
 
-/* Status icon (download/upload arrow) ko chota karne ke liye */
 .download-item .status-text i {
-    font-size: 1.1rem !important; /* Pehle fs-4/fs-5 tha jo bada lag raha tha */
+    font-size: 1.1rem !important; 
 }
 
-/* Progress bar ki height kam ki */
 .download-item .progress {
     height: 0.4rem; 
     margin: 0.5rem 0;
 }
 
-/* Meta Data (Size, Speed, ETA) ki sizing fix */
 .download-meta { 
-    font-size: 0.7rem !important; /* Chota aur professional look */
+    font-size: 0.7rem !important; 
     font-weight: 400;
     opacity: 0.8;
 }
 
-/* Percentage text ko meta data ke saath align kiya */
 .download-meta .percent {
     font-size: 0.75rem !important;
     font-weight: 700;
 }
 
-/* Torrent Seeds/Peers info ko bhi chota kiya */
 .torrent-meta {
     font-size: 0.7rem !important;
     padding: 2px 6px !important;
     margin-top: 5px !important;
 }
 
-/* Action buttons (Pause/Cancel) ko aur compact kiya */
 .download-btn-col .btn-sm {
     padding: 0.1rem 0.4rem;
     font-size: 0.75rem;
@@ -1314,7 +1272,7 @@ body {
     top: 0; 
     right: 0; 
     bottom: 0; 
-    width: 50%; /* Restricts to the right half so it never overlaps the lock */
+    width: 50%; 
     background-color: var(--bs-danger);
     display: flex;
     align-items: center;
@@ -1338,7 +1296,7 @@ body {
     top: 0; 
     left: 0; 
     bottom: 0; 
-    width: 50%; /* Restricts to the left half so it never overlaps the delete */
+    width: 50%; 
     background-color: var(--bs-warning);
     display: flex;
     align-items: center;
@@ -1373,7 +1331,6 @@ body {
     border-color: rgba(255,255,255,0.08) !important;
 }
 
-/* Hides locked folders when the library is locked */
 .locked-item-hidden {
     display: none !important;
 }
@@ -1518,7 +1475,7 @@ body {
     50% { opacity: 1; }
     100% { opacity: 0.6; }
 }
-/* Root-folder automatic extraction toggle */
+
 .auto-extract-toggle {
     border-radius: 999px !important;
     font-weight: 700;

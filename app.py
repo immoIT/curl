@@ -7,7 +7,7 @@ ASYNC_MODE = 'threading'
 
 try:
     import eventlet
-    # We still keep socket/dns False to avoid the YouTube DNS resolution error
+    
     eventlet.monkey_patch() 
     ASYNC_MODE = 'eventlet'
     print(f"System: Eventlet detected and loaded. Async Mode set to: {ASYNC_MODE}")
@@ -26,15 +26,12 @@ try:
     app = Flask(__name__)
     app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'bolt-downloader-secure-key')
 
-    # Initialize SocketIO
     print(f"System: Initializing SocketIO with async_mode='{ASYNC_MODE}'...")
     socketio = SocketIO(app, cors_allowed_origins="*", async_mode=ASYNC_MODE)
 
-    # Register the Blueprint (Connects routes)
     print("System: Registering 'curl_bp' Blueprint...")
     app.register_blueprint(curl_bp)
 
-    # Register Socket Events (Connects socket logic)
     print("System: Registering SocketIO event handlers...")
     register_socket_events(socketio)
     
@@ -52,8 +49,7 @@ if __name__ == "__main__":
     print(f"--- Mode: {ASYNC_MODE} | Debug: True | Reloader: False ---")
     
     try:
-        # FIX: Set use_reloader=False to prevent the WERKZEUG_SERVER_FD KeyError
-        # We keep debug=True for logs, but disable the reloader which causes the crash
+
         socketio.run(app, host=HOST, port=PORT, debug=True, use_reloader=False)
     except KeyboardInterrupt:
         print("\nSystem: Shutdown signal received (Ctrl+C).")

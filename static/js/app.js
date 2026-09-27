@@ -1,10 +1,4 @@
-/*
- * Bolt frontend entry point.
- *
- * Replace the old monolithic curl.js script with this file. It loads the
- * refactored modules in dependency order while preserving the original
- * classic-script/global function behavior.
- */
+
 
 (function () {
     const modules = [
@@ -43,9 +37,8 @@
                 await loadScript(src);
             }
 
-            // library.js contains the original subtitle input setup as a callable
-            // initializer so it also works when modules are loaded dynamically
-            // after DOMContentLoaded.
+            
+            
             if (typeof setupSubtitleUpload === 'function') {
                 setupSubtitleUpload();
             }
@@ -53,9 +46,8 @@
                 setupLastPlayedSidebar();
             }
 
-            // Publish the functions used by inline onclick handlers in the
-            // existing templates. This keeps the refactor compatible with
-            // dynamically rendered library/download/player controls.
+            
+            
             const publicHandlers = [
                 'pasteText', 'debounceDirectUrl', 'enableEditMode', 'validateAndConvert',
                 'copyGDriveLink', 'debounceConvertGDrive', 'fetchYoutubeInfo',
@@ -75,7 +67,6 @@
                 }
             });
 
-            // Render the library once all library dependencies are loaded.
             if (typeof loadSavedFiles === 'function') {
                 loadSavedFiles();
             }

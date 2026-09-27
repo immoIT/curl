@@ -1,4 +1,4 @@
-// Library item and audio-track deletion controls.
+
 
 function deleteFile(fileId, filename) {
     showConfirm({

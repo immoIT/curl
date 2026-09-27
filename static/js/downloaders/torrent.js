@@ -1,4 +1,4 @@
-// Torrent downloader form handling.
+
 
 if(document.getElementById('torrentForm')) {
     document.getElementById('torrentForm').addEventListener('submit', (e) => {

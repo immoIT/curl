@@ -1,4 +1,4 @@
-// Pause, resume, cancel, confirmation, and file deletion controls.
+
 
 function handleComplete(data) {
     if(cancelledIds.has(data.download_id)) return;
@@ -80,7 +80,6 @@ function handlePaused(data) {
     }
 }
 
-
 function handleError(data) {
      if(cancelledIds.has(data.download_id)) return;
 
@@ -155,7 +154,6 @@ function resumeDownload(id) {
     }
     socket.emit('resume_download', {download_id: id}); 
 }
-
 
 function cancelDownload(id) { 
     const el = document.getElementById(`download-${id}`);

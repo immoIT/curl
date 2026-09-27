@@ -1,4 +1,4 @@
-// Saved-file library rendering and file metadata helpers.
+
 
 function getFileIcon(filename) {
     if (!filename) return 'bi-file-earmark-fill text-secondary';
@@ -50,7 +50,7 @@ function isVideo(filename) {
 }
 
 function buildIntentLink(fileUrl, title) {
-    let rawUrl = fileUrl.replace(/^https?:\/\//, '');
+    let rawUrl = fileUrl.replace(/^https?:\/\
     const scheme = fileUrl.startsWith('https') ? 'https' : 'http';
     return `intent://${rawUrl}#Intent;scheme=${scheme};action=android.intent.action.VIEW;type=video/*;S.title=${encodeURIComponent(title)};end`;
 }
@@ -97,7 +97,6 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
     renderSkeleton();
     const startTime = Date.now();
 
-    // Always fetch the complete tree. Page changes below are local only.
     fetch(`/list_files?sort=${currentSortOrder}&locked=false`)
     .then(r => r.json())
     .then(data => {
@@ -304,7 +303,6 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
                         </div>`;
                     }
                 };
-
 
         let html = pageFiles.map(f => generateHtml(f)).join('');
 

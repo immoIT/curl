@@ -18,7 +18,6 @@ socket.on('connect', () => {
     const ac = document.getElementById('activeCount');
     if(ac) ac.innerText = 0;
 
-    // Fetch locked folders from server and sync localStorage
     fetch('/get_locks')
         .then(r => r.json())
         .then(serverLocks => {
@@ -32,8 +31,6 @@ socket.on('connect', () => {
     loadSavedFiles();
     socket.emit('request_active_downloads');
 });
-
-
 
 socket.on('disconnect', () => {
     const status = document.getElementById('connectionStatus');

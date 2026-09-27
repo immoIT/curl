@@ -1,4 +1,4 @@
-// Active-download dashboard rendering and progress updates.
+
 
 function createDownloadItem(data) {
     const div = document.createElement('div');
@@ -42,8 +42,6 @@ function createDownloadItem(data) {
     return div;
 }
 
-// Keep the Library's Extract button synchronized with the server-side extraction task.
-// The Socket.IO reconnect path restores this state after a browser refresh.
 function updateExtractionButton(fileId, isExtracting) {
     if (!fileId) return;
 

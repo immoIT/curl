@@ -1,4 +1,4 @@
-// Direct URL downloader form handling.
+
 
 if(document.getElementById('downloadForm')) {
     document.getElementById('downloadForm').addEventListener('submit', (e) => {

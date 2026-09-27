@@ -1,5 +1,5 @@
 # ==========================================
-# curl.py - FULL UPDATED VERSION WITH LOGGING AND PERSISTENT LOCKS
+
 # ==========================================
 
 from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context
@@ -71,7 +71,6 @@ download_history = []
 subtitle_syncs = {}
 subtitle_sync_lock = threading.Lock()
 
-# Root-folder auto extraction jobs. Each job processes files sequentially.
 auto_extraction_jobs = {}
 auto_extraction_lock = threading.Lock()
 manual_extraction_lock = threading.Lock()
@@ -135,7 +134,6 @@ def load_history_from_drive():
         logger.exception("Error loading history from Drive")
         download_history = []
 
-
 def sync_history_to_drive():
     global download_history
     service = get_gdrive_service()
@@ -192,7 +190,6 @@ def _load_subtitle_syncs_from_drive():
         logger.exception("Failed to load subtitle syncs from Drive")
         subtitle_syncs = {}
 
-
 def _save_subtitle_syncs_to_drive():
     """Persist the complete per-video subtitle offset map to Google Drive."""
     service = get_gdrive_service()
@@ -225,7 +222,6 @@ def _save_subtitle_syncs_to_drive():
                 os.remove(temp_path)
             except OSError:
                 pass
-
 
 _load_subtitle_syncs_from_drive()
 
@@ -296,10 +292,8 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
         if header_str:
             final_headers_args = ["-headers", header_str]
 
-    # Google Drive media is a real HTTP byte stream. Keep FFmpeg on the
-    # remote source: enable HTTP range seeking/reconnects first, then fall
-    # back to non-seekable streaming if a server/proxy rejects range seeks.
-    # No full local source copy is required.
+    
+
     http_options_seekable = [
         "-seekable", "1",
         "-reconnect", "1",
@@ -321,8 +315,7 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
         return bool(controller and controller.is_cancelled)
 
     try:
-        # Probe with a hard timeout.  Drive/HTTP probing must never hold the
-        # manual extraction task forever.
+
         probe_cmd = [
             "ffprobe", "-v", "error",
             "-rw_timeout", "90000000",
@@ -408,9 +401,8 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
             lang = str(tags.get("language") or f"track{i+1}").strip()
             lang = re.sub(r"[^A-Za-z0-9_-]+", "_", lang)[:40] or f"track{i+1}"
 
-            # Stream-copy only when the codec/container pairing is valid.
-            # Unknown codecs are transcoded instead of being copied into an
-            # arbitrary .m4a container (which can make ffmpeg fail instantly).
+            
+            
             copy_codecs = set(ext_map)
             if convert_hq and codec in HQ_CODECS:
                 extension = ".m4a"
@@ -425,7 +417,6 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
             audio_filename = f"audio-track-{lang}{extension}"
             audio_path = os.path.join(target_dir, audio_filename)
 
-            # Avoid stale/partial output from an earlier failed attempt.
             try:
                 if os.path.exists(audio_path):
                     os.remove(audio_path)
@@ -639,10 +630,8 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False):
         if controller.is_cancelled:
             return
 
-        # Stream the Drive media directly into FFmpeg.  FFmpeg first tries
-        # HTTP range seeking (required by many MKV probes) and then retries
-        # the same remote stream with seeking disabled if a proxy/server
-        # rejects range requests. No full local source copy is created.
+        
+
         creds = get_credentials()
         if not creds:
             emit_error("Google Drive authentication failed")
@@ -820,7 +809,6 @@ def upload_file_to_drive(filepath, filename, download_id, progress_callback=None
         logger.exception(f"upload_file_to_drive failed for {filename}")
         return None
 
-
 def delete_drive_file(file_id):
     service = get_gdrive_service()
     if not service:
@@ -912,7 +900,6 @@ def format_time(seconds):
 # 5. LOCK MANAGEMENT (SERVER-SIDE)
 # ==========================================
 
-# Base directory for persistent storage
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOCKED_FOLDERS_FILE = os.path.join(BASE_DIR, "locked_folders.json")
 
@@ -1098,7 +1085,6 @@ def youtube_download_task():
     threading.Thread(target=task, daemon=True).start()
     return jsonify(success=True)
 
-
 # ==========================================
 # 8. FILENAME & METADATA DETECTION
 # ==========================================
@@ -1203,8 +1189,7 @@ def list_files_route():
         logger.error("list_files: root folder not found")
         return jsonify({'files': [], 'total_pages': 0})
 
-    # Fetch locked folders from server storage
-    # ONLY apply lock filtering if the library is actually locked on the frontend!
+    
     locked_folders = get_locked_folders() if is_locked_param else []
 
     try:
@@ -1254,12 +1239,11 @@ def list_files_route():
         return [(1, int(part)) if part.isdigit() else (0, part) for part in re.split(r'(\d+)', text) if part]
 
     def library_name_sort_key(node):
-        # Root Library folders use natural name sorting.
+        
         return (0 if node.get('is_folder', False) else 1, natural_sort_key(node.get('name', '')))
 
     def library_child_sort_key(node):
-        # Inside any Library folder/sub-folder, keep folders first and sort
-        # actual files by size (largest first). Name is only the tie-breaker.
+
         if node.get('is_folder', False):
             return (0, natural_sort_key(node.get('name', '')))
         return (1, -int(node.get('size', 0) or 0), natural_sort_key(node.get('name', '')))
@@ -1310,14 +1294,13 @@ def list_files_route():
                 if item_id in child_item.get('parents', []):
                     if 'audio-track-' in child_item.get('name', ''):
                         continue
-                    # Skip locked child folders ONLY IF the library is locked
+                    
                     if child_id in locked_folders:
                         continue
                     child_node = build_tree(child_id, processed)
                     if child_node: child_items.append(child_node)
+
             
-            # Inside folders/sub-folders: folders stay first and files are
-            # sorted by size (largest first), with name as a tie-breaker.
             node["children"] = sorted(child_items, key=library_child_sort_key)
             
         return node
@@ -1326,7 +1309,7 @@ def list_files_route():
     for item_id, item in item_map.items():
         if root_folder_id in item.get('parents', []):
             if "audio-track-" not in item.get('name', ''):
-                # Skip locked folders at root level ONLY IF the library is locked
+                
                 if item_id in locked_folders:
                     continue
                 tree = build_tree(item_id)
@@ -1342,9 +1325,8 @@ def list_files_route():
     
     if page < 1: page = 1
     if page > total_pages: page = total_pages
+
     
-    # Pagination is handled in the browser. Fetch the complete Library tree
-    # once so changing pages does not trigger another Google Drive request.
     logger.info(f"list_files: fetched all items={len(visible_files)}, pages={total_pages}")
     return jsonify({
         'files': visible_files,
@@ -1352,8 +1334,6 @@ def list_files_route():
         'total_pages': total_pages,
         'items_per_page': items_per_page
     })
-
-
 
 def add_to_history(file_res):
     global download_history
@@ -1458,7 +1438,6 @@ def get_subtitle_sync(video_file_id):
         logger.exception("get_subtitle_sync failed for %s", video_file_id)
         return jsonify({'success': False, 'offset': 0.0, 'error': str(e)}), 500
 
-
 @curl_bp.route("/subtitle_sync/<video_file_id>", methods=["POST"])
 def save_subtitle_sync(video_file_id):
     """Save one video's subtitle offset so it follows the video across devices."""
@@ -1468,7 +1447,6 @@ def save_subtitle_sync(video_file_id):
     except (TypeError, ValueError):
         return jsonify({'success': False, 'error': 'Invalid subtitle offset'}), 400
 
-    # Keep accidental/corrupt values from creating an unusable player state.
     if not (-3600.0 <= offset <= 3600.0):
         return jsonify({'success': False, 'error': 'Subtitle offset out of range'}), 400
 
@@ -1481,7 +1459,6 @@ def save_subtitle_sync(video_file_id):
         return jsonify({'success': False, 'error': 'Could not persist subtitle sync'}), 500
     logger.info("Saved subtitle sync: video=%s offset=%ss", video_file_id, offset)
     return jsonify({'success': True, 'offset': offset})
-
 
 # ==========================================
 # 10. SUBTITLES & AUDIO
@@ -1588,8 +1565,6 @@ def upload_sub_url():
         logger.exception(f"upload_sub_url error for {url}")
         return jsonify({'success': False, 'error': str(e)})
 
-
-
 @curl_bp.route("/get_folder_audio/<file_id>", methods=["GET"])
 def get_folder_audio(file_id):
     logger.info(f"get_folder_audio for file_id={file_id}")
@@ -1652,7 +1627,6 @@ def delete_subtitle_route():
     else:
         logger.error(f"delete_subtitle: failed to delete {file_id}")
         return jsonify({'success': False, 'error': 'Drive deletion failed'})
-
 
 # ==========================================
 # 11. MEDIA STREAMING & METADATA
@@ -1775,13 +1749,10 @@ def stream_local_audio(folder_id, filename):
         
     return Response(open(file_path, "rb"), mimetype="audio/mpeg")
 
-
-
 def _natural_sort_key(value):
     text = str(value or '').strip().casefold()
     return [(1, int(part)) if part.isdigit() else (0, part)
             for part in re.split(r'(\d+)', text) if part]
-
 
 def _get_root_extraction_queue(root_folder_id):
     """Return videos in deterministic folder order for one Library root.
@@ -1794,7 +1765,6 @@ def _get_root_extraction_queue(root_folder_id):
     if not service:
         raise RuntimeError("Google Drive service unavailable")
 
-    # Fetch the complete descendant tree once.
     item_map = {}
     pending = [root_folder_id]
 
@@ -1837,7 +1807,7 @@ def _get_root_extraction_queue(root_folder_id):
 
     def has_audio(item, siblings):
         file_id = item.get("id")
-        # This is the same naming convention used by extraction_task.
+        
         for sibling in siblings:
             if sibling.get("mimeType") == "application/vnd.google-apps.folder":
                 continue
@@ -1864,7 +1834,6 @@ def _get_root_extraction_queue(root_folder_id):
             key=lambda x: _natural_sort_key(x.get("name", ""))
         )
 
-        # Process the current folder's files, then descend into folders in order.
         for item in files:
             if is_video(item):
                 queue.append({
@@ -1879,7 +1848,6 @@ def _get_root_extraction_queue(root_folder_id):
 
     walk(root_folder_id)
     return queue
-
 
 def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_event):
     logger.info(
@@ -1897,8 +1865,7 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
                 logger.info("Auto extraction stopped before item %s/%s", index, total)
                 break
 
-            # Re-check Drive immediately before processing so a file that was
-            # extracted by another task while this queue was running is skipped.
+            
             try:
                 service = get_gdrive_service()
                 siblings = service.files().list(
@@ -1933,8 +1900,7 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
                     "status": "extracting"
                 })
 
-            # Run synchronously here: the next file cannot start until this
-            # extraction has completed, preserving first-folder -> last-folder order.
+            
             download_id = f"auto_ext_{uuid.uuid4().hex[:8]}"
             extraction_task(
                 download_id,
@@ -1970,7 +1936,6 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
         with auto_extraction_lock:
             auto_extraction_jobs.pop(root_folder_id, None)
 
-
 @curl_bp.route("/auto_extract_folder/start", methods=["POST"])
 def start_auto_extract_folder():
     data = request.get_json(silent=True) or {}
@@ -1998,7 +1963,6 @@ def start_auto_extract_folder():
 
     return jsonify({"success": True, "already_running": False})
 
-
 @curl_bp.route("/auto_extract_folder/stop", methods=["POST"])
 def stop_auto_extract_folder():
     data = request.get_json(silent=True) or {}
@@ -2014,7 +1978,6 @@ def stop_auto_extract_folder():
 
     return jsonify({"success": True, "running": bool(job)})
 
-
 @curl_bp.route("/extract_audio_manual", methods=["POST"])
 def extract_audio_manual():
     data = request.get_json(silent=True) or {}
@@ -2026,10 +1989,9 @@ def extract_audio_manual():
     if not file_id or not filename:
         logger.warning("extract_audio_manual: missing parameters")
         return jsonify({'success': False, 'error': 'Missing file ID or name'})
+
     
-    # Prevent duplicate ffmpeg jobs for the same source file. The lock closes
-    # the race where two rapid clicks both inspect active_downloads before
-    # either worker has inserted its controller.
+    
     with manual_extraction_lock:
         for existing_id, existing_controller in list(active_downloads.items()):
             if (
@@ -2055,10 +2017,8 @@ def safe_zip_name(name: str) -> str:
     name = (name or "").strip()
     name = re.sub(r'[<>:"/\|?*\x00- ]', "_", name)
     name = re.sub(r"\s+", " ", name).strip()
-    # FIX: Enforce a strict 150-character limit to avoid OS path length crashes
+    
     return (name[:150]) or "download"
-
-
 
 def extract_all_zips(zip_path: str, extract_root: str) -> list:
     """
@@ -2088,7 +2048,6 @@ def extract_all_zips(zip_path: str, extract_root: str) -> list:
     extract_one(zip_path, extract_root)
     logger.info(f"extract_all_zips: finished, found {len(all_files)} non‑ZIP files")
     return all_files
-
 
 def ensure_drive_folder(service, root_parent_id: str, relative_folder_path: str, cache: dict):
     """Create nested Drive folders for a relative path and return the final folder id."""
@@ -2128,7 +2087,6 @@ def ensure_drive_folder(service, root_parent_id: str, relative_folder_path: str,
 
     return current_parent
 
-
 def zip_extraction_url_task(controller, socketio=None):
     download_id = controller.download_id
     url = controller.url
@@ -2146,7 +2104,7 @@ def zip_extraction_url_task(controller, socketio=None):
             creds = get_credentials()
             if creds:
                 url = f"https://www.googleapis.com/drive/v3/files/{gid}?alt=media"
-                controller.url = url  # Update url for download
+                controller.url = url  
                 controller.session.headers.update({"Authorization": f"Bearer {creds.token}"})
                 if not controller.final_filename:
                     meta = get_file_metadata(gid)
@@ -2167,13 +2125,12 @@ def zip_extraction_url_task(controller, socketio=None):
         name_part, ext_part = os.path.splitext(raw_filename)
         if ext_part.lower() != '.zip':
             ext_part = '.zip'
-            
-        # Truncate to prevent OS path length limits ([Errno 36])
+
         if len(name_part) > 150:
             name_part = name_part[:150]
             
         filename = name_part + ext_part
-        controller.final_filename = filename # Keep controller in sync
+        controller.final_filename = filename 
         
         logger.info(f"ZIP: final filename = {filename}")
 
@@ -2423,14 +2380,11 @@ def zip_extraction_url_task(controller, socketio=None):
                 'error': str(e)
             })
     finally:
-        # Cleanup (commented to keep temp files for inspection)
-        # try:
-        #     if zip_path and os.path.exists(zip_path):
-        #         os.remove(zip_path)
-        #     if extract_root and os.path.exists(extract_root):
-        #         shutil.rmtree(extract_root, ignore_errors=True)
-        # except Exception as e:
-        #     logger.exception("ZIP cleanup error")
+
+        
+
+        
+
         logger.info(f"ZIP: cleanup skipped – keeping {zip_path} and {extract_root} for inspection")
         active_downloads.pop(download_id, None)
 
@@ -2834,7 +2788,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
             try: shutil.rmtree(task_meta_dir, ignore_errors=True)
             except: pass
 
-
 def download_with_smart_filename(controller, socketio_instance):
     download_id = controller.download_id
     url = controller.url
@@ -2976,8 +2929,6 @@ def download_with_smart_filename(controller, socketio_instance):
         if not controller.is_paused and not controller.is_cancelled:
             if socketio_instance:
                 socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
-
-
 
 # ==========================================
 # 14. BACKGROUND TASKS

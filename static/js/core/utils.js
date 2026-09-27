@@ -1,4 +1,4 @@
-// Input, validation, formatting, and clipboard utilities.
+
 
 function formatBytes(bytes, decimals = 2) {
     if (!+bytes) return '0 B';
