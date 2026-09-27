@@ -23,6 +23,7 @@ let audioSyncComplete = false;
 let playerModalInstance = null;
 let hideTimer;
 let controlHideTimer;
+let dpadHideTimer = null;
 let isHoveringControls = false;
 
 // Android TV / remote navigation can synthesize mouseenter/:hover while a
@@ -66,7 +67,6 @@ function hideSkeleton() {
         // They will only appear when the user clicks/taps.
     }
 }
-
 
 function onWaiting() {
     if (!video.paused && !video.ended) {
@@ -347,7 +347,6 @@ async function selectAudioTrack(trackObj, element) {
     }
 }
 
-
 function cycleAudio() {
     if (availableAudioTracks.length <= 1) {
         showToast("No other audio tracks", "info");
@@ -381,8 +380,6 @@ function setPlayerSyncing(isSyncing) {
     }
 }
 
-
-
 function snapSync() {
     if (isExternalAudioActive()) {
         externalAudio.currentTime = video.currentTime;
@@ -405,7 +402,6 @@ function manualSnapSync() {
     // Check readiness immediately, no manual timeout delay
     ensureMediaReady();
 }
-
 
 function ensureMediaReady() {
     setPlayerSyncing(true);
@@ -455,7 +451,6 @@ function ensureMediaReady() {
         if (checkReady()) clearInterval(interval);
     }, 50);
 }
-
 
 video.addEventListener('play', () => {
     if (isExternalAudioActive()) {
@@ -553,19 +548,30 @@ if (controls) {
     });
 }
 
-// Real pointer/touch input exits D-pad hover suppression.
+// RESTORED ORIGINAL POINTERMOVE LOGIC
 wrapper.addEventListener('pointermove', (e) => {
     if (e.pointerType && e.pointerType !== 'mouse') return;
+    clearTimeout(dpadHideTimer);
+    dpadHideTimer = null;
     isDpadNavigationActive = false;
     lastDpadInteractionAt = 0;
     isHoveringControls = controls ? controls.matches(':hover') : false;
 });
 
 wrapper.addEventListener('touchstart', () => {
+    clearTimeout(dpadHideTimer);
+    dpadHideTimer = null;
     isDpadNavigationActive = false;
     lastDpadInteractionAt = 0;
     isHoveringControls = false;
 }, { passive: true });
+
+// FIX: Track focus events (essential for D-Pad tracking on buttons)
+wrapper.addEventListener('focusin', (e) => {
+    if (isDpadNavigationActive || document.activeElement !== document.body) {
+        resetDpadHideTimer();
+    }
+});
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {
     // When moving inside the player playlist, keep the language/audio selection
@@ -761,11 +767,6 @@ function buildPlaylistForVideo(files) {
 }
 
 function playNextVideo() {
-    // =================================================================
-    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
-    // =================================================================
-    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
-    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -786,11 +787,6 @@ function playNextVideo() {
 }
 
 function playPrevVideo() {
-    // =================================================================
-    // CONTROLS VISIBILITY CHECK (CLICK ACCIDENT PREVENTION)
-    // =================================================================
-    // Agar controls container par 'ui-hidden' class maujood hai (yaani controls screen par gayab hain),
-    // toh user ka click ignore kiya jayega aur function yahi se bina kuch kiye return ho jayega.
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -833,6 +829,7 @@ function setupPlayerControls() {
         prevBtn.id = 'prevVideoBtn';
         prevBtn.className = 'btn text-white border-0 bg-transparent custom-ctrl-btn';
         prevBtn.style.pointerEvents = 'auto';
+        // FIX: Removed tabIndex = -1 to allow D-pad to reach this button
         prevBtn.innerHTML = '<i class="bi bi-skip-backward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
         prevBtn.onclick = (e) => { e.stopPropagation(); playPrevVideo(); };
         centerWrapper.insertBefore(prevBtn, centerPlayBtn);
@@ -1358,6 +1355,35 @@ function toggleSub(enable, el) {
  * - Video paused ho to hide nahi karta (user controls use kar raha)
  * ------------------------------------------------------------ */
 const CONTROL_HIDE_RETRY_MS = 800;
+const DPAD_HIDE_DELAY = 5000;
+
+// D-pad navigation has its own inactivity timer. Every arrow/OK press
+// restarts this timer. When navigation stops, the timer expires and the
+// controls are allowed to hide even if the focused button reports :hover.
+function resetDpadHideTimer() {
+    clearTimeout(dpadHideTimer);
+
+    isDpadNavigationActive = true;
+    lastDpadInteractionAt = Date.now();
+    isHoveringControls = false;
+
+    // Keep the controls visible immediately and reset the normal hide timer.
+    showControls(DPAD_HIDE_DELAY);
+
+    dpadHideTimer = setTimeout(() => {
+        dpadHideTimer = null;
+        isDpadNavigationActive = false;
+        lastDpadInteractionAt = 0;
+        isHoveringControls = false;
+
+        // Focus may still be on a control, but D-pad focus is not real pointer
+        // hover. Force the normal auto-hide path after D-pad inactivity.
+        if (!video.paused) {
+            clearTimeout(controlHideTimer);
+            hideControls(true);
+        }
+    }, DPAD_HIDE_DELAY);
+}
 
 function isPointerOverControls() {
     // Android TV may synthesize :hover/mouseenter for the focused control.
@@ -1374,6 +1400,32 @@ function isPointerOverControls() {
 
 function attemptControlHide() {
     const isMenuOpen = document.querySelector('.popup-menu.active');
+
+    // D-pad navigation owns the hide countdown. Any normal auto-hide timer
+    // that was scheduled by showControls(), mouse/focus events, etc. must not
+    // be allowed to hide the controls while the remote is still navigating.
+    if (isDpadNavigationActive) {
+        const elapsed = Date.now() - lastDpadInteractionAt;
+        const remaining = Math.max(0, DPAD_HIDE_DELAY - elapsed);
+
+        clearTimeout(controlHideTimer);
+
+        if (remaining > 0) {
+            controlHideTimer = setTimeout(attemptControlHide, remaining);
+        } else {
+            // The dedicated D-pad timer normally handles this, but keeping
+            // this path here makes the protection race-safe.
+            dpadHideTimer = null;
+            isDpadNavigationActive = false;
+            lastDpadInteractionAt = 0;
+            isHoveringControls = false;
+
+            if (!video.paused && !isMenuOpen) {
+                hideControls(true);
+            }
+        }
+        return;
+    }
 
     if (isMenuOpen) {
         controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
@@ -1405,13 +1457,33 @@ function showControls(delay) {
     }
 
     const autoHideTime = (typeof delay === 'number') ? delay : 5000;
+    
+    // Check if controls are currently hidden before we remove the class
+    const wasHidden = controls.classList.contains('ui-hidden');
 
     controls.classList.remove('ui-hidden');
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
+    
+    // FIX: Removed aggressive blurring of left side controls
+    // Only force focus to Play/Pause if controls were completely hidden OR focus was lost completely
+    if (centerPlayBtn && (wasHidden || document.activeElement === document.body)) {
+        requestAnimationFrame(() => centerPlayBtn.focus({ preventScroll: true }));
+    }
 
     wrapper.style.cursor = "default";
+
+    // While navigating with a D-pad, only the D-pad inactivity clock is
+    // authoritative. Do not replace it with a normal pointer auto-hide timer.
+    if (isDpadNavigationActive) {
+        clearTimeout(controlHideTimer);
+        const elapsed = Date.now() - lastDpadInteractionAt;
+        const remaining = Math.max(0, DPAD_HIDE_DELAY - elapsed);
+        controlHideTimer = setTimeout(attemptControlHide, remaining);
+        return;
+    }
+
     scheduleControlHide(autoHideTime);
 }
 
@@ -1419,6 +1491,12 @@ function hideControls(force = false) {
     const isMenuOpen = document.querySelector('.popup-menu.active');
     
     if (!force && (isMenuOpen || video.paused)) return;
+
+    // Clear any focus from ALL player controls when they hide, so TV doesn't get confused
+    const active = document.activeElement;
+    if (active && (active.closest('#controls') || active.closest('#centerControlsWrapper') || active.closest('#closePlayerBtn'))) {
+        active.blur();
+    }
 
     controls.classList.add('ui-hidden');
     videoTitle.classList.add('ui-hidden');
@@ -1445,6 +1523,11 @@ if(centerPlayBtn) centerPlayBtn.addEventListener('click', (e) => {
     e.stopPropagation(); 
     togglePlayPause(); 
 });
+
+// PREVENT D-pad/keyboard focus on the progress bar
+if (progressBg) {
+    progressBg.tabIndex = -1;
+}
 
 progressBg.addEventListener('click', (e) => {
     const rect = progressBg.getBoundingClientRect();
@@ -1572,6 +1655,7 @@ document.getElementById('subFileInput').addEventListener('change', async functio
     }
 });
 
+// FIX: Added explicit focus on centerPlayBtn when D-pad wakes up the controls
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
@@ -1581,9 +1665,12 @@ document.addEventListener('keydown', (e) => {
     const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
                       e.keyCode === 8 || e.keyCode === 10009;
 
-    // TV/D-pad: arrow keys + OK/Enter
+    // TV/D-pad: arrow keys + OK/Enter (Added 19-23 for Android TVs)
     const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 ||
                       e.keyCode === 39 || e.keyCode === 40 ||
+                      e.keyCode === 19 || e.keyCode === 20 ||
+                      e.keyCode === 21 || e.keyCode === 22 ||
+                      e.keyCode === 23 ||
                       e.key === 'Enter' ||
                       (typeof e.key === 'string' && e.key.indexOf('Arrow') === 0);
 
@@ -1602,19 +1689,20 @@ document.addEventListener('keydown', (e) => {
             }
         }
     } else if (isDpadKey) {
-        // Android TV: D-pad/spatial focus can synthesize :hover/mouseenter
-        // on controls (especially the seekbar). Mark the interaction as
-        // remote navigation so synthetic hover can never block auto-hide.
-        isDpadNavigationActive = true;
-        lastDpadInteractionAt = Date.now();
-        isHoveringControls = false;
-
-        // Always restart the countdown, even when controls are already
-        // visible. This fixes the case where focus moves onto the seekbar.
-        e.preventDefault();
-        e.stopPropagation();
-        showControls(5000);
+        // Agar controls hidden hain, toh pehla press sirf unhein show karega aur Play/Pause par focus karega
+        if (controls.classList.contains('ui-hidden')) {
+            e.preventDefault();
+            e.stopPropagation();
+            resetDpadHideTimer();
+            
+            // UI visible hone ke liye thoda delay (50ms) dekar focus set karna zaroori hai
+            setTimeout(() => {
+                if (centerPlayBtn) centerPlayBtn.focus();
+            }, 50);
+        } else {
+            // Controls already visible hain, toh normal navigation hone dein
+            resetDpadHideTimer();
+        }
     }
 });
-
 // =========================================================

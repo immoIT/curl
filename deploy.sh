@@ -488,24 +488,37 @@ sudo docker run -d \
     --url "http://127.0.0.1:${GATEKEEPER_PORT}"
 
 echo ""
-echo "Waiting for tunnel..."
-
-sleep 8
+echo "Waiting for tunnel initialization..."
+sleep 3
 
 # ============================================================
-# 19. GET TUNNEL URL
+# 19. GET TUNNEL URL (WITH RETRY LOOP)
 # ============================================================
 
-TUNNEL_URL="$(
-    sudo docker logs cloudflared3 2>&1 |
-    grep -oE 'https://[^[:space:]]+trycloudflare\.com' |
-    tail -n 1
-)"
+MAX_RETRIES=15
+RETRY_COUNT=0
+TUNNEL_URL=""
+
+while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+    TUNNEL_URL="$(
+        sudo docker logs cloudflared3 2>&1 |
+        grep -oE 'https://[^[:space:]]+trycloudflare\.com' |
+        tail -n 1
+    )"
+
+    if [ -n "$TUNNEL_URL" ]; then
+        break
+    fi
+
+    echo "Tunnel URL not ready yet. Retrying in 2 seconds... ($((RETRY_COUNT + 1))/$MAX_RETRIES)"
+    sleep 2
+    RETRY_COUNT=$((RETRY_COUNT + 1))
+done
 
 if [ -z "$TUNNEL_URL" ]; then
 
     echo ""
-    echo "ERROR: Could not retrieve Cloudflare Tunnel URL."
+    echo "ERROR: Could not retrieve Cloudflare Tunnel URL after retries."
 
     echo ""
     echo "Cloudflared logs:"
