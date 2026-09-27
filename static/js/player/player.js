@@ -831,6 +831,9 @@ function setupPlayerControls() {
         prevBtn.id = 'prevVideoBtn';
         prevBtn.className = 'btn text-white border-0 bg-transparent custom-ctrl-btn';
         prevBtn.style.pointerEvents = 'auto';
+        // Previous must never become the D-pad/keyboard focus target.
+        prevBtn.tabIndex = -1;
+        prevBtn.setAttribute('aria-hidden', 'true');
         prevBtn.innerHTML = '<i class="bi bi-skip-backward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
         prevBtn.onclick = (e) => { e.stopPropagation(); playPrevVideo(); };
         centerWrapper.insertBefore(prevBtn, centerPlayBtn);
@@ -1464,6 +1467,14 @@ function showControls(delay) {
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
 
+    // Always restore focus to Play/Pause when controls are shown.
+    // Previous is intentionally never a focus target.
+    const prevBtn = document.getElementById('prevVideoBtn');
+    if (prevBtn && document.activeElement === prevBtn) prevBtn.blur();
+    if (centerPlayBtn && (isDpadNavigationActive || document.activeElement === document.body || document.activeElement === prevBtn)) {
+        requestAnimationFrame(() => centerPlayBtn.focus({ preventScroll: true }));
+    }
+
     wrapper.style.cursor = "default";
 
     // While navigating with a D-pad, only the D-pad inactivity clock is
@@ -1483,6 +1494,12 @@ function hideControls(force = false) {
     const isMenuOpen = document.querySelector('.popup-menu.active');
     
     if (!force && (isMenuOpen || video.paused)) return;
+
+    // Clear any focus from Previous (or any hidden player control).
+    const active = document.activeElement;
+    if (active && (active.id === 'prevVideoBtn' || (controls && controls.contains(active)))) {
+        active.blur();
+    }
 
     controls.classList.add('ui-hidden');
     videoTitle.classList.add('ui-hidden');
