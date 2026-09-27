@@ -23,6 +23,7 @@ let audioSyncComplete = false;
 let playerModalInstance = null;
 let hideTimer;
 let controlHideTimer;
+let dpadHideTimer = null;
 let isHoveringControls = false;
 
 // Android TV / remote navigation can synthesize mouseenter/:hover while a
@@ -556,12 +557,16 @@ if (controls) {
 // Real pointer/touch input exits D-pad hover suppression.
 wrapper.addEventListener('pointermove', (e) => {
     if (e.pointerType && e.pointerType !== 'mouse') return;
+    clearTimeout(dpadHideTimer);
+    dpadHideTimer = null;
     isDpadNavigationActive = false;
     lastDpadInteractionAt = 0;
     isHoveringControls = controls ? controls.matches(':hover') : false;
 });
 
 wrapper.addEventListener('touchstart', () => {
+    clearTimeout(dpadHideTimer);
+    dpadHideTimer = null;
     isDpadNavigationActive = false;
     lastDpadInteractionAt = 0;
     isHoveringControls = false;
@@ -1358,6 +1363,35 @@ function toggleSub(enable, el) {
  * - Video paused ho to hide nahi karta (user controls use kar raha)
  * ------------------------------------------------------------ */
 const CONTROL_HIDE_RETRY_MS = 800;
+const DPAD_HIDE_DELAY = 5000;
+
+// D-pad navigation has its own inactivity timer. Every arrow/OK press
+// restarts this timer. When navigation stops, the timer expires and the
+// controls are allowed to hide even if the focused button reports :hover.
+function resetDpadHideTimer() {
+    clearTimeout(dpadHideTimer);
+
+    isDpadNavigationActive = true;
+    lastDpadInteractionAt = Date.now();
+    isHoveringControls = false;
+
+    // Keep the controls visible immediately and reset the normal hide timer.
+    showControls(DPAD_HIDE_DELAY);
+
+    dpadHideTimer = setTimeout(() => {
+        dpadHideTimer = null;
+        isDpadNavigationActive = false;
+        lastDpadInteractionAt = 0;
+        isHoveringControls = false;
+
+        // Focus may still be on a control, but D-pad focus is not real pointer
+        // hover. Force the normal auto-hide path after D-pad inactivity.
+        if (!video.paused) {
+            clearTimeout(controlHideTimer);
+            hideControls(true);
+        }
+    }, DPAD_HIDE_DELAY);
+}
 
 function isPointerOverControls() {
     // Android TV may synthesize :hover/mouseenter for the focused control.
@@ -1605,15 +1639,11 @@ document.addEventListener('keydown', (e) => {
         // Android TV: D-pad/spatial focus can synthesize :hover/mouseenter
         // on controls (especially the seekbar). Mark the interaction as
         // remote navigation so synthetic hover can never block auto-hide.
-        isDpadNavigationActive = true;
-        lastDpadInteractionAt = Date.now();
-        isHoveringControls = false;
-
-        // Always restart the countdown, even when controls are already
-        // visible. This fixes the case where focus moves onto the seekbar.
+        // Every D-pad movement resets the inactivity countdown. This also
+        // prevents a focused button/seekbar from keeping the controls stuck.
         e.preventDefault();
         e.stopPropagation();
-        showControls(5000);
+        resetDpadHideTimer();
     }
 });
 
