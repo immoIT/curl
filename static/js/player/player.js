@@ -831,9 +831,6 @@ function setupPlayerControls() {
         prevBtn.id = 'prevVideoBtn';
         prevBtn.className = 'btn text-white border-0 bg-transparent custom-ctrl-btn';
         prevBtn.style.pointerEvents = 'auto';
-        // Previous must never become the D-pad/keyboard focus target.
-        prevBtn.tabIndex = -1;
-        prevBtn.setAttribute('aria-hidden', 'true');
         prevBtn.innerHTML = '<i class="bi bi-skip-backward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
         prevBtn.onclick = (e) => { e.stopPropagation(); playPrevVideo(); };
         centerWrapper.insertBefore(prevBtn, centerPlayBtn);
@@ -1461,26 +1458,11 @@ function showControls(delay) {
     }
 
     const autoHideTime = (typeof delay === 'number') ? delay : 5000;
-    
-    // Check if controls are currently hidden before we remove the class
-    const wasHidden = controls.classList.contains('ui-hidden');
 
     controls.classList.remove('ui-hidden');
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
-
-    // Clear focus from Previous if it got it somehow.
-    const prevBtn = document.getElementById('prevVideoBtn');
-    if (prevBtn && document.activeElement === prevBtn) prevBtn.blur();
-    
-    // FIX: Removed 'isDpadNavigationActive' from this focus condition.
-    // Now it will ONLY focus on Play/Pause if the controls were previously hidden 
-    // OR if the focus is lost to the document body. 
-    // This allows natural D-pad navigation once the UI is visible.
-    if (centerPlayBtn && (wasHidden || document.activeElement === document.body || document.activeElement === prevBtn)) {
-        requestAnimationFrame(() => centerPlayBtn.focus({ preventScroll: true }));
-    }
 
     wrapper.style.cursor = "default";
 
@@ -1501,12 +1483,6 @@ function hideControls(force = false) {
     const isMenuOpen = document.querySelector('.popup-menu.active');
     
     if (!force && (isMenuOpen || video.paused)) return;
-
-    // Clear any focus from Previous (or any hidden player control).
-    const active = document.activeElement;
-    if (active && (active.id === 'prevVideoBtn' || (controls && controls.contains(active)))) {
-        active.blur();
-    }
 
     controls.classList.add('ui-hidden');
     videoTitle.classList.add('ui-hidden');
@@ -1660,7 +1636,7 @@ document.getElementById('subFileInput').addEventListener('change', async functio
     }
 });
 
-// FIX: Added explicit focus on centerPlayBtn when D-pad wakes up the controls
+// FIX: Added extensive keycodes for Android TVs (19-23) and removed strict preventDefault for D-pad navigation
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
@@ -1670,7 +1646,7 @@ document.addEventListener('keydown', (e) => {
     const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
                       e.keyCode === 8 || e.keyCode === 10009;
 
-    // TV/D-pad: arrow keys + OK/Enter (Added 19-23 for Android TVs)
+    // TV/D-pad: arrow keys + OK/Enter (Added 19, 20, 21, 22, 23 for Android TVs)
     const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 ||
                       e.keyCode === 39 || e.keyCode === 40 ||
                       e.keyCode === 19 || e.keyCode === 20 ||
@@ -1694,20 +1670,9 @@ document.addEventListener('keydown', (e) => {
             }
         }
     } else if (isDpadKey) {
-        // Agar controls hidden hain, toh pehla press sirf unhein show karega aur Play/Pause par focus karega
-        if (controls.classList.contains('ui-hidden')) {
-            e.preventDefault();
-            e.stopPropagation();
-            resetDpadHideTimer();
-            
-            // UI visible hone ke liye thoda delay (50ms) dekar focus set karna zaroori hai
-            setTimeout(() => {
-                if (centerPlayBtn) centerPlayBtn.focus();
-            }, 50);
-        } else {
-            // Controls already visible hain, toh normal navigation hone dein
-            resetDpadHideTimer();
-        }
+        // ALLOW native browser spatial focus change to occur naturally.
+        resetDpadHideTimer();
     }
 });
+
 // =========================================================
