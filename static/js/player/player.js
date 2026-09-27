@@ -829,9 +829,7 @@ function setupPlayerControls() {
         prevBtn.id = 'prevVideoBtn';
         prevBtn.className = 'btn text-white border-0 bg-transparent custom-ctrl-btn';
         prevBtn.style.pointerEvents = 'auto';
-        // Previous must never become the D-pad/keyboard focus target.
-        prevBtn.tabIndex = -1;
-        prevBtn.setAttribute('aria-hidden', 'true');
+        // FIX: Removed tabIndex = -1 to allow D-pad to reach this button
         prevBtn.innerHTML = '<i class="bi bi-skip-backward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
         prevBtn.onclick = (e) => { e.stopPropagation(); playPrevVideo(); };
         centerWrapper.insertBefore(prevBtn, centerPlayBtn);
@@ -1467,16 +1465,10 @@ function showControls(delay) {
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
-
-    // Clear focus from Previous if it got it somehow.
-    const prevBtn = document.getElementById('prevVideoBtn');
-    if (prevBtn && document.activeElement === prevBtn) prevBtn.blur();
     
-    // FIX: Removed 'isDpadNavigationActive' from this focus condition.
-    // Now it will ONLY focus on Play/Pause if the controls were previously hidden 
-    // OR if the focus is lost to the document body. 
-    // This allows natural D-pad navigation once the UI is visible.
-    if (centerPlayBtn && (wasHidden || document.activeElement === document.body || document.activeElement === prevBtn)) {
+    // FIX: Removed aggressive blurring of left side controls
+    // Only force focus to Play/Pause if controls were completely hidden OR focus was lost completely
+    if (centerPlayBtn && (wasHidden || document.activeElement === document.body)) {
         requestAnimationFrame(() => centerPlayBtn.focus({ preventScroll: true }));
     }
 
@@ -1500,9 +1492,9 @@ function hideControls(force = false) {
     
     if (!force && (isMenuOpen || video.paused)) return;
 
-    // Clear any focus from Previous (or any hidden player control).
+    // Clear any focus from ALL player controls when they hide, so TV doesn't get confused
     const active = document.activeElement;
-    if (active && (active.id === 'prevVideoBtn' || (controls && controls.contains(active)))) {
+    if (active && (active.closest('#controls') || active.closest('#centerControlsWrapper') || active.closest('#closePlayerBtn'))) {
         active.blur();
     }
 
