@@ -1409,6 +1409,32 @@ function isPointerOverControls() {
 function attemptControlHide() {
     const isMenuOpen = document.querySelector('.popup-menu.active');
 
+    // D-pad navigation owns the hide countdown. Any normal auto-hide timer
+    // that was scheduled by showControls(), mouse/focus events, etc. must not
+    // be allowed to hide the controls while the remote is still navigating.
+    if (isDpadNavigationActive) {
+        const elapsed = Date.now() - lastDpadInteractionAt;
+        const remaining = Math.max(0, DPAD_HIDE_DELAY - elapsed);
+
+        clearTimeout(controlHideTimer);
+
+        if (remaining > 0) {
+            controlHideTimer = setTimeout(attemptControlHide, remaining);
+        } else {
+            // The dedicated D-pad timer normally handles this, but keeping
+            // this path here makes the protection race-safe.
+            dpadHideTimer = null;
+            isDpadNavigationActive = false;
+            lastDpadInteractionAt = 0;
+            isHoveringControls = false;
+
+            if (!video.paused && !isMenuOpen) {
+                hideControls(true);
+            }
+        }
+        return;
+    }
+
     if (isMenuOpen) {
         controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
         return;
@@ -1446,6 +1472,17 @@ function showControls(delay) {
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
 
     wrapper.style.cursor = "default";
+
+    // While navigating with a D-pad, only the D-pad inactivity clock is
+    // authoritative. Do not replace it with a normal pointer auto-hide timer.
+    if (isDpadNavigationActive) {
+        clearTimeout(controlHideTimer);
+        const elapsed = Date.now() - lastDpadInteractionAt;
+        const remaining = Math.max(0, DPAD_HIDE_DELAY - elapsed);
+        controlHideTimer = setTimeout(attemptControlHide, remaining);
+        return;
+    }
+
     scheduleControlHide(autoHideTime);
 }
 
