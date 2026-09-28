@@ -1655,6 +1655,175 @@ document.getElementById('subFileInput').addEventListener('change', async functio
     }
 });
 
+/* ------------------------------------------------------------
+ * PLAYER D-PAD FOCUS NAVIGATION
+ *
+ * Native <input type="range"> consumes arrow keys for its value, while
+ * subtitle/audio popup options are plain <div>s and therefore are not part
+ * of the browser's focus order. On Android/TV this can make focus appear
+ * stuck on the volume or CC area.
+ *
+ * Keep volume Up/Down for volume adjustment, but use Left/Right to leave the
+ * slider. For normal player controls, explicitly move focus to the nearest
+ * control in the requested direction. Popup menu options get the same
+ * directional navigation without trapping focus inside the popup.
+ * ------------------------------------------------------------ */
+function getPlayerFocusableElements() {
+    if (!controls) return [];
+
+    const selectors = [
+        'button:not([disabled])',
+        'input:not([disabled]):not([type="hidden"])',
+        '.menu-opt[tabindex="0"]'
+    ];
+
+    return [...controls.querySelectorAll(selectors.join(','))]
+        .filter(el => {
+            const style = window.getComputedStyle(el);
+            const rect = el.getBoundingClientRect();
+            return style.display !== 'none' &&
+                   style.visibility !== 'hidden' &&
+                   rect.width > 0 && rect.height > 0 &&
+                   !el.closest('.popup-menu:not(.active)');
+        });
+}
+
+function getDirectionalPlayerTarget(current, direction) {
+    const all = getPlayerFocusableElements();
+    if (!current || !all.length) return null;
+
+    const currentRect = current.getBoundingClientRect();
+    const cx = currentRect.left + currentRect.width / 2;
+    const cy = currentRect.top + currentRect.height / 2;
+
+    const candidates = all
+        .filter(el => el !== current)
+        .map(el => {
+            const r = el.getBoundingClientRect();
+            const x = r.left + r.width / 2;
+            const y = r.top + r.height / 2;
+            const dx = x - cx;
+            const dy = y - cy;
+
+            let primary;
+            let secondary;
+            let valid = false;
+
+            if (direction === 'left') {
+                valid = dx < -2;
+                primary = -dx;
+                secondary = Math.abs(dy);
+            } else if (direction === 'right') {
+                valid = dx > 2;
+                primary = dx;
+                secondary = Math.abs(dy);
+            } else if (direction === 'up') {
+                valid = dy < -2;
+                primary = -dy;
+                secondary = Math.abs(dx);
+            } else {
+                valid = dy > 2;
+                primary = dy;
+                secondary = Math.abs(dx);
+            }
+
+            if (!valid) return null;
+
+            // Strongly prefer controls on the same row/column, but still
+            // allow movement when the layout is responsive.
+            const score = primary + secondary * 2.5;
+            return { el, score, primary, secondary };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.score - b.score);
+
+    return candidates.length ? candidates[0].el : null;
+}
+
+function movePlayerFocus(direction) {
+    const current = document.activeElement;
+    if (!current || !controls.contains(current)) return false;
+
+    const target = getDirectionalPlayerTarget(current, direction);
+    if (!target) return false;
+
+    target.focus({ preventScroll: true });
+    return true;
+}
+
+function normalizePopupMenuFocus() {
+    document.querySelectorAll('.popup-menu .menu-opt').forEach(opt => {
+        // Menu options are created dynamically, so make them keyboard/TV
+        // focusable whenever they are actual selectable entries.
+        if (!opt.id || opt.id !== 'subListContainer') {
+            opt.tabIndex = 0;
+        }
+    });
+}
+
+// Observe dynamically-created audio/subtitle menu entries.
+if (controls) {
+    const playerMenuObserver = new MutationObserver(normalizePopupMenuFocus);
+    playerMenuObserver.observe(controls, { childList: true, subtree: true });
+    normalizePopupMenuFocus();
+}
+
+/* ------------------------------------------------------------
+ * Explicit directional handling for TV/Android D-pad.
+ * ------------------------------------------------------------ */
+document.addEventListener('keydown', (e) => {
+    const playerModalEl = document.getElementById('playerModal');
+    const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
+    if (!isPlayerOpen || !controls || !controls.contains(document.activeElement)) return;
+
+    const key = e.key;
+    const current = document.activeElement;
+    const isRange = current instanceof HTMLInputElement && current.type === 'range';
+
+    // Volume slider: keep native Up/Down volume behavior. Left/Right leave
+    // the slider and move to the neighbouring player control.
+    if (isRange && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        resetDpadHideTimer();
+        return;
+    }
+
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return;
+
+    const direction = key.replace('Arrow', '').toLowerCase();
+
+    // If a popup option currently has focus, arrows navigate its siblings
+    // first. At the edge, continue into the normal player controls instead
+    // of trapping focus inside the menu.
+    if (current.classList && current.classList.contains('menu-opt')) {
+        const menu = current.closest('.popup-menu.active');
+        if (menu) {
+            const options = [...menu.querySelectorAll('.menu-opt[tabindex="0"]')]
+                .filter(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
+
+            const idx = options.indexOf(current);
+            if (idx !== -1 && (direction === 'up' || direction === 'down')) {
+                const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
+                if (options[nextIdx]) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    options[nextIdx].focus({ preventScroll: true });
+                    resetDpadHideTimer();
+                    return;
+                }
+            }
+        }
+    }
+
+    if (movePlayerFocus(direction)) {
+        e.preventDefault();
+        e.stopPropagation();
+        resetDpadHideTimer();
+    }
+}, true);
+
 // FIX: Added explicit focus on centerPlayBtn when D-pad wakes up the controls
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
