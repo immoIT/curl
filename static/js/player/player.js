@@ -1448,6 +1448,39 @@ function scheduleControlHide(delay) {
     controlHideTimer = setTimeout(attemptControlHide, delay);
 }
 
+function setPlayerControlsFocusable(enabled) {
+    if (!controls) return;
+
+    controls.querySelectorAll('button, [role="button"], input, select, textarea, a, [tabindex]').forEach(el => {
+        if (enabled) {
+            if (el.dataset.playerSavedTabindex !== undefined) {
+                const saved = el.dataset.playerSavedTabindex;
+                if (saved === '') el.removeAttribute('tabindex');
+                else el.setAttribute('tabindex', saved);
+                delete el.dataset.playerSavedTabindex;
+            }
+        } else {
+            if (el.dataset.playerSavedTabindex === undefined) {
+                el.dataset.playerSavedTabindex = el.getAttribute('tabindex') ?? '';
+            }
+            el.setAttribute('tabindex', '-1');
+        }
+    });
+}
+
+function clearHiddenPlayerFocus() {
+    const active = document.activeElement;
+    if (!active) return;
+
+    const insidePlayerControls = controls && controls.contains(active);
+    const insideCenterControls = document.getElementById('centerControlsWrapper')?.contains(active);
+    const insideCloseButton = closePlayerBtn?.contains(active);
+
+    if (insidePlayerControls || insideCenterControls || insideCloseButton) {
+        active.blur();
+    }
+}
+
 function showControls(delay) {
     if (isSkeletonVisible) return;
 
@@ -1462,6 +1495,7 @@ function showControls(delay) {
     const wasHidden = controls.classList.contains('ui-hidden');
 
     controls.classList.remove('ui-hidden');
+    setPlayerControlsFocusable(true);
     videoTitle.classList.remove('ui-hidden');
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
@@ -1492,11 +1526,16 @@ function hideControls(force = false) {
     
     if (!force && (isMenuOpen || video.paused)) return;
 
-    // Clear any focus from ALL player controls when they hide, so TV doesn't get confused
-    const active = document.activeElement;
-    if (active && (active.closest('#controls') || active.closest('#centerControlsWrapper') || active.closest('#closePlayerBtn'))) {
-        active.blur();
-    }
+    // A hidden control must never retain keyboard/D-pad focus.
+    // opacity/pointer-events alone do not remove it from the focus order.
+    clearHiddenPlayerFocus();
+    setPlayerControlsFocusable(false);
+
+    // Close transient popup menus as part of hiding the controls. Otherwise a
+    // menu option can retain its selected/focused state while the whole UI is hidden.
+    document.querySelectorAll('#controls .popup-menu.active').forEach(menu => {
+        menu.classList.remove('active');
+    });
 
     controls.classList.add('ui-hidden');
     videoTitle.classList.add('ui-hidden');
@@ -1753,8 +1792,17 @@ function movePlayerFocus(direction) {
 
 function normalizePopupMenuFocus() {
     document.querySelectorAll('.popup-menu .menu-opt').forEach(opt => {
-        // Menu options are created dynamically, so make them keyboard/TV
-        // focusable whenever they are actual selectable entries.
+        // Dynamically-created menu options must also become non-focusable while
+        // the whole player control bar is hidden.
+        if (controls && controls.classList.contains('ui-hidden')) {
+            if (opt.dataset.playerSavedTabindex === undefined) {
+                opt.dataset.playerSavedTabindex = opt.getAttribute('tabindex') ?? '0';
+            }
+            opt.tabIndex = -1;
+            return;
+        }
+
+        // Visible menu options are explicit keyboard/TV targets.
         if (!opt.id || opt.id !== 'subListContainer') {
             opt.tabIndex = 0;
         }
@@ -1774,7 +1822,12 @@ if (controls) {
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
-    if (!isPlayerOpen || !controls || !controls.contains(document.activeElement)) return;
+    if (!isPlayerOpen || !controls) return;
+
+    // Never navigate a hidden player control. The wake-up handler below owns
+    // the first D-pad press while the controls are hidden.
+    if (controls.classList.contains('ui-hidden')) return;
+    if (!controls.contains(document.activeElement)) return;
 
     const key = e.key;
     const current = document.activeElement;

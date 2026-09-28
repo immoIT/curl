@@ -568,7 +568,17 @@ video {
 /* --- UI Controls --- */
 .ui-hidden { 
     opacity: 0; 
-    pointer-events: none; 
+    pointer-events: none;
+    visibility: hidden;
+}
+
+/* Hidden player UI is also removed from pointer/visual interaction.
+   JavaScript additionally removes focus/tab targets while hidden. */
+#controls.ui-hidden,
+#centerControlsWrapper.ui-hidden,
+#closePlayerBtn.ui-hidden {
+    visibility: hidden;
+    pointer-events: none;
 }
 
 .video-title {
