@@ -1705,7 +1705,18 @@ def stream_drive_content(file_id, as_attachment=False):
     if not as_attachment and range_header: 
         headers['Range'] = range_header
         
-    req = requests.get(url, headers=headers, stream=True)
+    try:
+        # Keep the upstream Drive connection alive for long media streams.
+        # A finite connect/read timeout prevents a dead upstream socket from
+        # hanging the Flask worker forever while still allowing long gaps.
+        req = requests.get(url, headers=headers, stream=True, timeout=(15, 120))
+    except requests.RequestException as e:
+        logger.exception(f"stream_drive_content: upstream request failed for {file_id}")
+        return "Upstream media request failed", 502
+
+    if req.status_code >= 400:
+        logger.error(f"stream_drive_content: upstream returned {req.status_code} for {file_id}")
+        return "Upstream media request failed", req.status_code
     
     if not as_attachment and filename.endswith('.srt'):
         logger.info("stream_drive_content: converting srt to vtt")
