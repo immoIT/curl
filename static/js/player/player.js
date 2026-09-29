@@ -44,8 +44,156 @@ let externalAudioActive = false;
 let externalAudioTrackKey = null;
 let availableAudioTracks = []; 
 let currentAudioIdx = 0;
-let syncInterval; 
-const SYNC_THRESHOLD = 0.050;
+let syncInterval;
+let audioSyncRaf = null;
+let audioContext = null;
+let videoAudioNode = null;
+let externalAudioNode = null;
+let videoGainNode = null;
+let externalAudioGainNode = null;
+let audioGraphInitialized = false;
+let audioContextResumePromise = null;
+const SYNC_THRESHOLD = 0.020;
+const SYNC_HARD_SNAP = 0.250;
+const SYNC_MAX_RATE_ADJUST = 0.020;
+const SYNC_POLL_MS = 50;
+let lastAudioSyncAt = 0;
+
+// Web Audio provides one shared audio timeline for the video element and the
+// optional external audio element. It does NOT magically lock video.currentTime
+// to audio.currentTime, so a lightweight PLL-style controller below keeps the
+// external track phase-locked during playback. The graph is created once per
+// HTMLMediaElement and reused when the external track URL changes.
+function initAudioGraph() {
+    if (audioGraphInitialized) return true;
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextCtor) {
+        console.warn('Web Audio API is unavailable; using legacy audio sync.');
+        return false;
+    }
+
+    try {
+        audioContext = new AudioContextCtor();
+        videoAudioNode = audioContext.createMediaElementSource(video);
+        externalAudioNode = audioContext.createMediaElementSource(externalAudio);
+        videoGainNode = audioContext.createGain();
+        externalAudioGainNode = audioContext.createGain();
+        videoAudioNode.connect(videoGainNode);
+        externalAudioNode.connect(externalAudioGainNode);
+        videoGainNode.connect(audioContext.destination);
+        externalAudioGainNode.connect(audioContext.destination);
+        updateAudioGraphRouting();
+        audioGraphInitialized = true;
+        return true;
+    } catch (err) {
+        console.warn('Web Audio graph initialization failed; using legacy sync:', err);
+        try {
+            if (videoAudioNode) videoAudioNode.disconnect();
+            if (externalAudioNode) externalAudioNode.disconnect();
+            if (videoGainNode) videoGainNode.disconnect();
+            if (externalAudioGainNode) externalAudioGainNode.disconnect();
+            if (audioContext) audioContext.close();
+        } catch (_) {}
+        audioContext = null;
+        videoAudioNode = null;
+        externalAudioNode = null;
+        videoGainNode = null;
+        externalAudioGainNode = null;
+        audioGraphInitialized = false;
+        return false;
+    }
+}
+
+function updateAudioGraphRouting() {
+    if (!audioGraphInitialized && (!videoGainNode || !externalAudioGainNode)) return;
+
+    const externalMode = externalAudioActive &&
+        externalAudioTrackKey !== null &&
+        String(window.preferredAudioLabel || '').trim().toUpperCase() !== 'D' &&
+        !!externalAudio.src;
+
+    if (videoGainNode) {
+        videoGainNode.gain.value = externalMode || video.muted ? 0 : video.volume;
+    }
+    if (externalAudioGainNode) {
+        externalAudioGainNode.gain.value = externalMode && !externalAudio.muted
+            ? externalAudio.volume
+            : 0;
+    }
+}
+
+async function resumeAudioContext() {
+    if (!audioContext || audioContext.state === 'running') return;
+    if (audioContextResumePromise) return audioContextResumePromise;
+    audioContextResumePromise = audioContext.resume().catch(err => {
+        console.warn('AudioContext resume failed:', err);
+    }).finally(() => {
+        audioContextResumePromise = null;
+    });
+    return audioContextResumePromise;
+}
+
+function resetExternalAudioRate() {
+    if (isExternalAudioActive()) {
+        externalAudio.playbackRate = video.playbackRate;
+    }
+}
+
+function stopRealtimeAudioSync() {
+    if (audioSyncRaf !== null) {
+        cancelAnimationFrame(audioSyncRaf);
+        audioSyncRaf = null;
+    }
+    resetExternalAudioRate();
+}
+
+function runRealtimeAudioSync(now = performance.now()) {
+    audioSyncRaf = requestAnimationFrame(runRealtimeAudioSync);
+
+    if (!isExternalAudioActive() || video.paused || externalAudio.paused || !audioSyncComplete) {
+        return;
+    }
+    if (now - lastAudioSyncAt < SYNC_POLL_MS) return;
+    lastAudioSyncAt = now;
+
+    const drift = externalAudio.currentTime - video.currentTime;
+    const absDrift = Math.abs(drift);
+
+    if (!Number.isFinite(drift)) return;
+
+    // A large discontinuity normally means a seek/buffer jump. Correct it
+    // immediately rather than waiting for the gradual PLL correction.
+    if (absDrift >= SYNC_HARD_SNAP) {
+        try { externalAudio.currentTime = video.currentTime; } catch (_) {}
+        externalAudio.playbackRate = video.playbackRate;
+        return;
+    }
+
+    // Within ~20 ms the streams are effectively lip-synced. Return to the
+    // requested playback rate so speed controls remain authoritative.
+    if (absDrift <= SYNC_THRESHOLD) {
+        if (externalAudio.playbackRate !== video.playbackRate) {
+            externalAudio.playbackRate = video.playbackRate;
+        }
+        return;
+    }
+
+    // Audio ahead of video => slow it slightly. Audio behind => speed it up.
+    // The adjustment is deliberately tiny to avoid audible pitch/timing jumps.
+    const correction = Math.max(
+        -SYNC_MAX_RATE_ADJUST,
+        Math.min(SYNC_MAX_RATE_ADJUST, -drift * 0.12)
+    );
+    const correctedRate = video.playbackRate * (1 + correction);
+    externalAudio.playbackRate = Math.max(0.25, Math.min(16, correctedRate));
+}
+
+function startRealtimeAudioSync() {
+    if (!audioSyncRaf) {
+        lastAudioSyncAt = 0;
+        audioSyncRaf = requestAnimationFrame(runRealtimeAudioSync);
+    }
+}
 
 // Skeleton control functions
 function showSkeleton() {
@@ -180,6 +328,9 @@ function loadExternalAudioTracks(driveId) {
     }
 }
 
+// Build the graph lazily after the DOM media elements exist. Calling this again is safe.
+initAudioGraph();
+
 function isExternalAudioActive() {
     return externalAudioActive &&
            externalAudioTrackKey !== null &&
@@ -188,8 +339,10 @@ function isExternalAudioActive() {
 }
 
 function stopExternalAudio(resetSource = true) {
+    stopRealtimeAudioSync();
     externalAudioActive = false;
     externalAudioTrackKey = null;
+    updateAudioGraphRouting();
     try { externalAudio.pause(); } catch (e) {}
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
@@ -207,7 +360,9 @@ async function playExternalAudioOnce(selectionToken) {
     }
 
     try {
-        if (Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
+        initAudioGraph();
+        await resumeAudioContext();
+        if (Math.abs(externalAudio.currentTime - video.currentTime) > SYNC_THRESHOLD) {
             externalAudio.currentTime = video.currentTime;
         }
         externalAudio.playbackRate = video.playbackRate;
@@ -238,6 +393,7 @@ async function selectAudioTrack(trackObj, element) {
     window.preferredAudioLabel = trackObj?.label || 'D';
     externalAudioActive = false;
     externalAudioTrackKey = null;
+    updateAudioGraphRouting();
 
     if (element) {
         document.querySelectorAll('#audioMenu .menu-opt').forEach(opt => opt.classList.remove('selected'));
@@ -251,10 +407,14 @@ async function selectAudioTrack(trackObj, element) {
     video.pause();
     stopExternalAudio(true);
 
+    initAudioGraph();
+    await resumeAudioContext();
+
     // D/native audio is a hard exclusive mode: no external source, no external
     // playback flag, and native video audio is unmuted.
     if (selectedLabel === 'D' || !trackObj?.driveId) {
         video.muted = false;
+        updateAudioGraphRouting();
         audioSyncComplete = true;
         setPlayerSyncing(false);
         hideSkeleton();
@@ -271,8 +431,10 @@ async function selectAudioTrack(trackObj, element) {
     externalAudioTrackKey = selectedTrackKey;
     externalAudioActive = true;
     externalAudio.src = audioSrc;
+    updateAudioGraphRouting();
     externalAudio.load();
     video.muted = true;
+    updateAudioGraphRouting();
 
     const audioReady = new Promise((resolve, reject) => {
         const onReady = () => {
@@ -327,6 +489,7 @@ async function selectAudioTrack(trackObj, element) {
             externalAudio.currentTime = video.currentTime;
         }
         audioSyncComplete = true;
+        startRealtimeAudioSync();
         setPlayerSyncing(false);
         hideSkeleton();
         showToast("Audio Synced Successfully", "success");
@@ -382,8 +545,9 @@ function setPlayerSyncing(isSyncing) {
 
 function snapSync() {
     if (isExternalAudioActive()) {
-        externalAudio.currentTime = video.currentTime;
+        try { externalAudio.currentTime = video.currentTime; } catch (_) {}
         externalAudio.playbackRate = video.playbackRate;
+        lastAudioSyncAt = performance.now();
     }
 }
 
@@ -426,6 +590,7 @@ function ensureMediaReady() {
                         await playExternalAudioOnce(operationToken);
                     }
                     if (operationToken === audioSelectionToken) {
+                        startRealtimeAudioSync();
                         setPlayerSyncing(false);
                         video.wasPlayingBeforeSeek = false;
                     }
@@ -453,6 +618,8 @@ function ensureMediaReady() {
 }
 
 video.addEventListener('play', () => {
+    initAudioGraph();
+    resumeAudioContext();
     if (isExternalAudioActive()) {
         snapSync();
         playExternalAudioOnce(audioSelectionToken);
@@ -461,6 +628,7 @@ video.addEventListener('play', () => {
 });
 
 video.addEventListener('pause', () => {
+    stopRealtimeAudioSync();
     if (isExternalAudioActive()) externalAudio.pause();
     showControls();
 });
@@ -492,9 +660,13 @@ video.addEventListener('ratechange', () => {
 
 video.addEventListener('volumechange', () => {
     if (isExternalAudioActive()) externalAudio.volume = video.volume;
+    updateAudioGraphRouting();
 });
 
+externalAudio.addEventListener('volumechange', updateAudioGraphRouting);
+
 video.addEventListener('seeking', () => {
+    stopRealtimeAudioSync();
     if (isExternalAudioActive()) externalAudio.pause();
     setPlayerSyncing(true);
 });
@@ -529,9 +701,12 @@ video.addEventListener('waiting', () => {
 
 video.addEventListener('playing', () => {
     setPlayerSyncing(false);
+    initAudioGraph();
+    resumeAudioContext();
     if (isExternalAudioActive() && externalAudio.paused && !video.paused) {
         snapSync();
         playExternalAudioOnce(audioSelectionToken);
+        startRealtimeAudioSync();
     }
 });
 
@@ -574,6 +749,7 @@ wrapper.addEventListener('focusin', (e) => {
 });
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {
+    initAudioGraph();
     // When moving inside the player playlist, keep the language/audio selection
     // from the video that just finished or from the currently playing video.
     // A fresh click from the Library still starts with its explicit language
@@ -692,6 +868,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
 }
 
 function closePlayer() {
+    stopRealtimeAudioSync();
     video.pause();
     try {
         video.currentTime = 0;

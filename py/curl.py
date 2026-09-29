@@ -1723,12 +1723,17 @@ def stream_drive_content(file_id, as_attachment=False):
     disposition = 'attachment' if as_attachment else 'inline'
     response_headers.append(('Content-Disposition', f'{disposition}; filename="{ascii_name}"'))
     
-    return Response(
+    response = Response(
         stream_with_context(req.iter_content(chunk_size=256*1024)), 
         status=req.status_code, 
         headers=response_headers, 
         content_type=content_type
     )
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
+    response.headers['Access-Control-Allow-Headers'] = 'Range, Content-Type'
+    response.headers['Accept-Ranges'] = 'bytes'
+    return response
 
 @curl_bp.route('/stream/<filename>')
 def stream_file(filename):
@@ -1737,7 +1742,12 @@ def stream_file(filename):
     if not os.path.exists(file_path):
         logger.warning(f"stream_file: {filename} not found")
         return "File not found", 404
-    return Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
+    response = Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
+    response.headers['Access-Control-Allow-Headers'] = 'Range, Content-Type'
+    response.headers['Accept-Ranges'] = 'bytes'
+    return response
 
 # ==========================================
 # 12. MANUAL EXTRACTION TASK
@@ -1771,9 +1781,17 @@ def stream_local_audio(folder_id, filename):
         rv.headers.add('Content-Range', f'bytes {start}-{end}/{size}')
         rv.headers.add('Accept-Ranges', 'bytes')
         rv.headers.add('Content-Length', str(length))
+        rv.headers.add('Access-Control-Allow-Origin', '*')
+        rv.headers.add('Access-Control-Allow-Methods', 'GET, OPTIONS')
+        rv.headers.add('Access-Control-Allow-Headers', 'Range, Content-Type')
         return rv
         
-    return Response(open(file_path, "rb"), mimetype="audio/mpeg")
+    rv = Response(open(file_path, "rb"), mimetype="audio/mpeg")
+    rv.headers.add('Access-Control-Allow-Origin', '*')
+    rv.headers.add('Access-Control-Allow-Methods', 'GET, OPTIONS')
+    rv.headers.add('Access-Control-Allow-Headers', 'Range, Content-Type')
+    rv.headers.add('Accept-Ranges', 'bytes')
+    return rv
 
 
 
