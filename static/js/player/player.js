@@ -39,6 +39,8 @@ const zoomModes = ['contain', 'fill', 'cover', 'smart-crop'];
 const zoomIcons = ['fa-expand', 'fa-arrows-alt-h', 'fa-compress-arrows-alt', 'fa-crop'];
 
 let externalAudio = new Audio();
+externalAudio.preload = 'auto';
+externalAudio.volume = 1;
 let audioSelectionToken = 0;
 let externalAudioActive = false;
 let externalAudioTrackKey = null;
@@ -55,7 +57,7 @@ let audioGraphInitialized = false;
 let audioContextResumePromise = null;
 const SYNC_THRESHOLD = 0.020;
 const SYNC_HARD_SNAP = 0.250;
-const SYNC_MAX_RATE_ADJUST = 0.020;
+const SYNC_MAX_RATE_ADJUST = 0.008;
 const SYNC_POLL_MS = 50;
 let lastAudioSyncAt = 0;
 
@@ -78,10 +80,35 @@ function initAudioGraph() {
         externalAudioNode = audioContext.createMediaElementSource(externalAudio);
         videoGainNode = audioContext.createGain();
         externalAudioGainNode = audioContext.createGain();
+
+        // Keep media output deterministic. The player is a stereo mix here;
+        // only ONE of the two media paths is ever allowed to reach destination.
+        try {
+            videoAudioNode.channelCount = 2;
+            videoAudioNode.channelCountMode = 'explicit';
+            videoAudioNode.channelInterpretation = 'speakers';
+            externalAudioNode.channelCount = 2;
+            externalAudioNode.channelCountMode = 'explicit';
+            externalAudioNode.channelInterpretation = 'speakers';
+            videoGainNode.channelCount = 2;
+            videoGainNode.channelCountMode = 'explicit';
+            videoGainNode.channelInterpretation = 'speakers';
+            externalAudioGainNode.channelCount = 2;
+            externalAudioGainNode.channelCountMode = 'explicit';
+            externalAudioGainNode.channelInterpretation = 'speakers';
+            audioContext.destination.channelCount = 2;
+            audioContext.destination.channelCountMode = 'explicit';
+            audioContext.destination.channelInterpretation = 'speakers';
+        } catch (_) {}
+
         videoAudioNode.connect(videoGainNode);
         externalAudioNode.connect(externalAudioGainNode);
         videoGainNode.connect(audioContext.destination);
         externalAudioGainNode.connect(audioContext.destination);
+
+        // Start silent until the routing state is explicitly selected.
+        videoGainNode.gain.value = 0;
+        externalAudioGainNode.gain.value = 0;
         updateAudioGraphRouting();
         audioGraphInitialized = true;
         return true;
@@ -113,11 +140,16 @@ function updateAudioGraphRouting() {
         !!externalAudio.src;
 
     if (videoGainNode) {
-        videoGainNode.gain.value = externalMode || video.muted ? 0 : video.volume;
+        // IMPORTANT: never allow native video audio through while an external
+        // track is active. This prevents the original + external track being
+        // heard together (echo/double audio).
+        videoGainNode.gain.value = externalMode ? 0 : (video.muted ? 0 : video.volume);
     }
     if (externalAudioGainNode) {
+        // Web Audio gain is the single volume control for the external track.
+        // Keep HTMLMediaElement.volume at 1 to avoid applying volume twice.
         externalAudioGainNode.gain.value = externalMode && !externalAudio.muted
-            ? externalAudio.volume
+            ? video.volume
             : 0;
     }
 }
@@ -182,7 +214,7 @@ function runRealtimeAudioSync(now = performance.now()) {
     // The adjustment is deliberately tiny to avoid audible pitch/timing jumps.
     const correction = Math.max(
         -SYNC_MAX_RATE_ADJUST,
-        Math.min(SYNC_MAX_RATE_ADJUST, -drift * 0.12)
+        Math.min(SYNC_MAX_RATE_ADJUST, -drift * 0.06)
     );
     const correctedRate = video.playbackRate * (1 + correction);
     externalAudio.playbackRate = Math.max(0.25, Math.min(16, correctedRate));
@@ -344,6 +376,8 @@ function stopExternalAudio(resetSource = true) {
     externalAudioTrackKey = null;
     updateAudioGraphRouting();
     try { externalAudio.pause(); } catch (e) {}
+    externalAudio.muted = false;
+    externalAudio.volume = 1;
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
     externalAudio.onended = null;
@@ -431,6 +465,8 @@ async function selectAudioTrack(trackObj, element) {
     externalAudioTrackKey = selectedTrackKey;
     externalAudioActive = true;
     externalAudio.src = audioSrc;
+    externalAudio.volume = 1;
+    externalAudio.muted = false;
     updateAudioGraphRouting();
     externalAudio.load();
     video.muted = true;
@@ -659,7 +695,6 @@ video.addEventListener('ratechange', () => {
 });
 
 video.addEventListener('volumechange', () => {
-    if (isExternalAudioActive()) externalAudio.volume = video.volume;
     updateAudioGraphRouting();
 });
 
