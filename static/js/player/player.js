@@ -39,6 +39,9 @@ const zoomModes = ['contain', 'fill', 'cover', 'smart-crop'];
 const zoomIcons = ['fa-expand', 'fa-arrows-alt-h', 'fa-compress-arrows-alt', 'fa-crop'];
 
 let externalAudio = new Audio();
+// Set CORS before any src is assigned so MediaElementSource can safely consume
+// cross-origin responses as well as same-origin streams.
+externalAudio.crossOrigin = 'anonymous';
 externalAudio.preload = 'auto';
 externalAudio.volume = 1;
 let audioSelectionToken = 0;
@@ -60,6 +63,8 @@ const SYNC_HARD_SNAP = 0.250;
 const SYNC_MAX_RATE_ADJUST = 0.008;
 const SYNC_POLL_MS = 50;
 let lastAudioSyncAt = 0;
+let mediaSyncActionInProgress = false;
+let lastVideoPauseAt = 0;
 
 // Web Audio provides one shared audio timeline for the video element and the
 // optional external audio element. It does NOT magically lock video.currentTime
@@ -151,6 +156,21 @@ function updateAudioGraphRouting() {
         externalAudioGainNode.gain.value = externalMode && !externalAudio.muted
             ? video.volume
             : 0;
+    }
+}
+
+// Keep the two output paths mutually exclusive at the graph level. The gain
+// values above are the normal routing mechanism; these assertions make stale
+// state from a previous track selection harmless.
+function enforceExclusiveAudioOutput() {
+    if (!videoGainNode || !externalAudioGainNode) return;
+    const externalMode = isExternalAudioActive();
+    if (externalMode) {
+        videoGainNode.gain.value = 0;
+        externalAudioGainNode.gain.value = externalAudio.muted ? 0 : video.volume;
+    } else {
+        externalAudioGainNode.gain.value = 0;
+        videoGainNode.gain.value = video.muted ? 0 : video.volume;
     }
 }
 
@@ -449,6 +469,7 @@ async function selectAudioTrack(trackObj, element) {
     if (selectedLabel === 'D' || !trackObj?.driveId) {
         video.muted = false;
         updateAudioGraphRouting();
+        enforceExclusiveAudioOutput();
         audioSyncComplete = true;
         setPlayerSyncing(false);
         hideSkeleton();
@@ -465,12 +486,15 @@ async function selectAudioTrack(trackObj, element) {
     externalAudioTrackKey = selectedTrackKey;
     externalAudioActive = true;
     externalAudio.src = audioSrc;
+    // Keep HTMLMediaElement volume at unity. Actual external-track volume is
+    // controlled only by externalAudioGainNode to avoid double attenuation.
     externalAudio.volume = 1;
     externalAudio.muted = false;
     updateAudioGraphRouting();
     externalAudio.load();
     video.muted = true;
     updateAudioGraphRouting();
+    enforceExclusiveAudioOutput();
 
     const audioReady = new Promise((resolve, reject) => {
         const onReady = () => {
@@ -587,6 +611,47 @@ function snapSync() {
     }
 }
 
+// Keep play/pause state and the media timeline locked together. MediaElement
+// playback cannot be sample-accurately started from JavaScript, so every play
+// operation first aligns the external track to the video's currentTime, then
+// starts both elements from that same position. Pause does the reverse: pause
+// the external element and immediately copy the final video position to it.
+async function syncExternalPlaybackState() {
+    if (!isExternalAudioActive() || mediaSyncActionInProgress) return;
+
+    mediaSyncActionInProgress = true;
+    const token = audioSelectionToken;
+    try {
+        initAudioGraph();
+        await resumeAudioContext();
+        if (token !== audioSelectionToken || !isExternalAudioActive()) return;
+
+        if (video.paused) {
+            try { externalAudio.pause(); } catch (_) {}
+            snapSync();
+            stopRealtimeAudioSync();
+            return;
+        }
+
+        // Align immediately before starting external audio. This is the key
+        // step for accurate resume/play after a pause or seek.
+        snapSync();
+        externalAudio.playbackRate = video.playbackRate;
+        await externalAudio.play();
+        if (token !== audioSelectionToken || !isExternalAudioActive() || video.paused) {
+            try { externalAudio.pause(); } catch (_) {}
+            return;
+        }
+        startRealtimeAudioSync();
+    } catch (e) {
+        if (token === audioSelectionToken && isExternalAudioActive()) {
+            console.warn('External playback-state sync failed:', e);
+        }
+    } finally {
+        mediaSyncActionInProgress = false;
+    }
+}
+
 function manualSnapSync() {
     if (!isExternalAudioActive()) {
         showToast("Using default audio (Sync not required)", "info");
@@ -657,15 +722,20 @@ video.addEventListener('play', () => {
     initAudioGraph();
     resumeAudioContext();
     if (isExternalAudioActive()) {
-        snapSync();
-        playExternalAudioOnce(audioSelectionToken);
+        syncExternalPlaybackState();
     }
     hideControls(true);
 });
 
 video.addEventListener('pause', () => {
+    lastVideoPauseAt = performance.now();
+    if (isExternalAudioActive()) {
+        // Pause and align immediately so a later resume starts at the exact
+        // video position instead of accumulating a pause/resume offset.
+        try { externalAudio.pause(); } catch (_) {}
+        snapSync();
+    }
     stopRealtimeAudioSync();
-    if (isExternalAudioActive()) externalAudio.pause();
     showControls();
 });
 
@@ -691,7 +761,29 @@ video.addEventListener('ended', () => {
 });
 
 video.addEventListener('ratechange', () => {
-    if (isExternalAudioActive()) externalAudio.playbackRate = video.playbackRate;
+    if (isExternalAudioActive()) {
+        externalAudio.playbackRate = video.playbackRate;
+        lastAudioSyncAt = 0;
+    }
+});
+
+// External audio is controlled ONLY by the video playback state machine.
+// Do not call play()/pause() from the external element's own play/pause events:
+// doing so creates a feedback loop during buffering/seek and can cause audible
+// re-start/overlap artifacts that sound like echo.
+externalAudio.addEventListener('pause', () => {
+    if (!isExternalAudioActive() || mediaSyncActionInProgress) return;
+    if (video.paused) snapSync();
+});
+
+externalAudio.addEventListener('play', () => {
+    // If a stale play request survives a track switch/pause, stop it. During
+    // normal playback we deliberately do nothing here; video.play/playing is
+    // the single authority that starts the external track.
+    if (video.paused && isExternalAudioActive() && !mediaSyncActionInProgress) {
+        try { externalAudio.pause(); } catch (_) {}
+        snapSync();
+    }
 });
 
 video.addEventListener('volumechange', () => {
@@ -708,6 +800,8 @@ video.addEventListener('seeking', () => {
 
 video.addEventListener('seeked', () => {
     if (isExternalAudioActive()) {
+        // Re-align immediately after every seek, then resume both elements from
+        // the same timestamp if the video was playing before the seek.
         snapSync();
         ensureMediaReady();
     } else {
@@ -738,9 +832,9 @@ video.addEventListener('playing', () => {
     setPlayerSyncing(false);
     initAudioGraph();
     resumeAudioContext();
-    if (isExternalAudioActive() && externalAudio.paused && !video.paused) {
-        snapSync();
-        playExternalAudioOnce(audioSelectionToken);
+    // Do not start externalAudio here. The video 'play' handler already owns
+    // that transition; starting it from both events causes race/restart timing.
+    if (isExternalAudioActive() && !externalAudio.paused) {
         startRealtimeAudioSync();
     }
 });
@@ -1833,9 +1927,9 @@ function fmt(s) {
     }
 }
 
-volSlider.addEventListener('input', (e) => { 
-    video.volume = e.target.value; 
-    if(isExternalAudioActive()) externalAudio.volume = e.target.value;
+volSlider.addEventListener('input', (e) => {
+    video.volume = Number(e.target.value);
+    updateAudioGraphRouting();
 });
 
 muteBtn.addEventListener('click', () => { 
