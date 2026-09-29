@@ -1244,6 +1244,115 @@ body {
     box-shadow: 0 0 10px rgba(var(--bs-primary-rgb), 0.5);
 }
 
+
+/* =========================================================
+   ANDROID TV PLAYER FOCUS / ROUND CONTROL FIX
+   ---------------------------------------------------------
+   Android TV Chromium can draw its own rectangular focus
+   indicator around native <button> elements. The player
+   controls are icon controls, so use a scoped custom focus
+   ring that follows each control's rounded shape.
+   ========================================================= */
+
+/* Keep the native focus behavior, but replace the browser's
+   rectangular outline with a TV-friendly rounded indicator. */
+#playerModal .controls-container button,
+#playerModal .close-player-btn,
+#playerModal #centerPlayBtn {
+    outline: none !important;
+    -webkit-tap-highlight-color: transparent;
+    border-radius: 50%;
+}
+
+/* Bottom player controls: uniform circular hit/focus targets. */
+#playerModal .controls-container button {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 50%;
+    box-sizing: border-box;
+    position: relative;
+}
+
+/* Android TV / D-pad focus. Use :focus rather than only
+   :focus-visible because TV browsers/remote navigation can
+   report focus without a traditional pointer interaction. */
+#playerModal .controls-container button:focus {
+    color: #fff !important;
+    background: rgba(var(--bs-primary-rgb), 0.18) !important;
+    border-color: rgba(var(--bs-primary-rgb), 0.9) !important;
+    outline: none !important;
+    box-shadow:
+        0 0 0 2px rgba(var(--bs-primary-rgb), 0.95),
+        0 0 0 5px rgba(var(--bs-primary-rgb), 0.28) !important;
+    border-radius: 50% !important;
+    transform: none;
+}
+
+/* Preserve the selected/visible state of the compact language
+   label inside the circular audio button. */
+#playerModal .controls-container button:focus .btn-text {
+    border-color: rgba(255,255,255,0.65);
+}
+
+/* Close button already has a circular shape; make its focus
+   ring follow that circle instead of the default rectangle. */
+#playerModal .close-player-btn:focus {
+    outline: none !important;
+    border-radius: 50% !important;
+    border-color: rgba(var(--bs-primary-rgb), 0.95) !important;
+    box-shadow:
+        0 0 0 2px rgba(var(--bs-primary-rgb), 0.95),
+        0 0 0 5px rgba(var(--bs-primary-rgb), 0.28) !important;
+}
+
+/* Center play is already circular. Do not let focus add a
+   rectangular browser outline or change its centering. */
+#playerModal #centerPlayBtn:focus {
+    outline: none !important;
+    border-radius: 50% !important;
+    box-shadow:
+        0 0 0 3px rgba(var(--bs-primary-rgb), 0.95),
+        0 0 0 7px rgba(var(--bs-primary-rgb), 0.28),
+        0 0 25px rgba(0,0,0,0.3) !important;
+}
+
+/* Popup menu entries are intentionally rounded rectangles,
+   rather than circles, so long language/quality labels remain
+   readable while their focus ring still follows the shape. */
+#playerModal .popup-menu .menu-opt {
+    outline: none !important;
+    border-radius: 8px !important;
+    box-sizing: border-box;
+}
+
+#playerModal .popup-menu .menu-opt:focus {
+    outline: none !important;
+    color: #fff !important;
+    background: rgba(var(--bs-primary-rgb), 0.18) !important;
+    border-radius: 8px !important;
+    box-shadow:
+        0 0 0 2px rgba(var(--bs-primary-rgb), 0.95),
+        0 0 0 4px rgba(var(--bs-primary-rgb), 0.25) !important;
+}
+
+/* The volume range is a native form control and can otherwise
+   keep a rectangular browser focus indicator on TV. */
+#playerModal #volSlider:focus {
+    outline: none !important;
+    border-radius: 999px !important;
+    box-shadow: 0 0 0 2px rgba(var(--bs-primary-rgb), 0.9) !important;
+}
+
+/* Don't let the hidden control bar retain a visible focus ring. */
+#playerModal .controls-container.ui-hidden button:focus,
+#playerModal .controls-container.hide button:focus {
+    outline: none !important;
+    box-shadow: none !important;
+}
+
 /* Ensure buttons don't look like standard blue links */
 .btn-link.item-focus-target {
     color: inherit;
