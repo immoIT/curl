@@ -1723,6 +1723,13 @@ def stream_drive_content(file_id, as_attachment=False):
     disposition = 'attachment' if as_attachment else 'inline'
     response_headers.append(('Content-Disposition', f'{disposition}; filename="{ascii_name}"'))
     
+    # --- Web Audio API CORS Headers ---
+    response_headers.append(('Access-Control-Allow-Origin', '*'))
+    response_headers.append(('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS'))
+    response_headers.append(('Access-Control-Allow-Headers', 'Range, Content-Type, Accept'))
+    response_headers.append(('Access-Control-Expose-Headers', 'Content-Length, Content-Range'))
+    # ----------------------------------
+    
     return Response(
         stream_with_context(req.iter_content(chunk_size=256*1024)), 
         status=req.status_code, 
@@ -1737,7 +1744,17 @@ def stream_file(filename):
     if not os.path.exists(file_path):
         logger.warning(f"stream_file: {filename} not found")
         return "File not found", 404
-    return Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
+        
+    rv = Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
+    
+    # --- Web Audio API CORS Headers ---
+    rv.headers.add('Access-Control-Allow-Origin', '*')
+    rv.headers.add('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
+    rv.headers.add('Access-Control-Allow-Headers', 'Range')
+    rv.headers.add('Access-Control-Expose-Headers', 'Content-Length, Content-Range')
+    # ----------------------------------
+    
+    return rv
 
 # ==========================================
 # 12. MANUAL EXTRACTION TASK
@@ -1771,9 +1788,19 @@ def stream_local_audio(folder_id, filename):
         rv.headers.add('Content-Range', f'bytes {start}-{end}/{size}')
         rv.headers.add('Accept-Ranges', 'bytes')
         rv.headers.add('Content-Length', str(length))
+        
+        # --- Web Audio API CORS Headers ---
+        rv.headers.add('Access-Control-Allow-Origin', '*')
+        rv.headers.add('Access-Control-Expose-Headers', 'Content-Length, Content-Range')
+        # ----------------------------------
         return rv
         
-    return Response(open(file_path, "rb"), mimetype="audio/mpeg")
+    rv = Response(open(file_path, "rb"), mimetype="audio/mpeg")
+    
+    # --- Web Audio API CORS Headers ---
+    rv.headers.add('Access-Control-Allow-Origin', '*')
+    # ----------------------------------
+    return rv
 
 
 

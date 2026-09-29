@@ -26,8 +26,6 @@ let controlHideTimer;
 let dpadHideTimer = null;
 let isHoveringControls = false;
 
-// Android TV / remote navigation can synthesize mouseenter/:hover while a
-// D-pad is moving focus. That must NOT keep the controls permanently visible.
 let isDpadNavigationActive = false;
 let lastDpadInteractionAt = 0;
 let isOverlay = false; 
@@ -38,14 +36,46 @@ let subtitleSyncSaveTimer = null;
 const zoomModes = ['contain', 'fill', 'cover', 'smart-crop']; 
 const zoomIcons = ['fa-expand', 'fa-arrows-alt-h', 'fa-compress-arrows-alt', 'fa-crop'];
 
+// ==========================================
+// AUDIO & SYNC VARIABLES (UPDATED)
+// ==========================================
 let externalAudio = new Audio();
+externalAudio.preload = "auto";
+externalAudio.crossOrigin = "anonymous"; 
 let audioSelectionToken = 0;
 let externalAudioActive = false;
 let externalAudioTrackKey = null;
 let availableAudioTracks = []; 
 let currentAudioIdx = 0;
 let syncInterval; 
-const SYNC_THRESHOLD = 0.050;
+const SYNC_THRESHOLD = 0.150; // Increased threshold for flexible syncing
+
+let audioCtx = null;
+let videoSourceNode = null;
+let externalAudioSourceNode = null;
+let isWebAudioInitialized = false;
+
+function initWebAudioAPI() {
+    if (isWebAudioInitialized) {
+        if (audioCtx && audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+        return;
+    }
+    try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContext();
+        video.crossOrigin = "anonymous";
+        videoSourceNode = audioCtx.createMediaElementSource(video);
+        externalAudioSourceNode = audioCtx.createMediaElementSource(externalAudio);
+        videoSourceNode.connect(audioCtx.destination);
+        externalAudioSourceNode.connect(audioCtx.destination);
+        isWebAudioInitialized = true;
+        console.log("Web Audio API Successfully Initialized");
+    } catch (e) {
+        console.error("Web Audio API Setup Failed (CORS issue ho sakta hai):", e);
+    }
+}
 
 // Skeleton control functions
 function showSkeleton() {
@@ -53,7 +83,6 @@ function showSkeleton() {
         playerSkeleton.classList.remove('hidden');
         isSkeletonVisible = true;
         skeletonHidden = false;
-        // Immediately hide all controls (bottom bar, center play, title, close)
         hideControls(true);
     }
 }
@@ -63,18 +92,24 @@ function hideSkeleton() {
         if (playerSkeleton) playerSkeleton.classList.add('hidden');
         isSkeletonVisible = false;
         skeletonHidden = true;
-        // Do NOT show controls automatically.
-        // They will only appear when the user clicks/taps.
     }
 }
 
+// ==========================================
+// WAITING & PLAYING EVENTS (UPDATED)
+// ==========================================
+let waitingTimer = null;
+
 function onWaiting() {
     if (!video.paused && !video.ended) {
-        showSkeleton();
+        waitingTimer = setTimeout(() => {
+            showSkeleton();
+        }, 300); // 300ms delay to prevent skeleton on minor network drops
     }
 }
 
 function onPlaying() {
+    if (waitingTimer) clearTimeout(waitingTimer);
     if (audioSyncComplete) {
         hideSkeleton();
     }
@@ -83,11 +118,7 @@ function onPlaying() {
 function loadExternalAudioTracks(driveId) {
     const menu = document.getElementById('audioMenu');
     const audioBtn = menu ? menu.previousElementSibling : null;
-    availableAudioTracks = [{
-        label: 'D',
-        localId: null,
-        driveId: null
-    }];
+    availableAudioTracks = [{ label: 'D', localId: null, driveId: null }];
     currentAudioIdx = 0;
     if (audioBtn) {
         audioBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
@@ -163,20 +194,6 @@ function loadExternalAudioTracks(driveId) {
             });
     } catch (err) {
         console.error("Audio Load Error:", err);
-        if (audioBtn) {
-            audioBtn.innerHTML = '<span class="btn-text">D</span>';
-            audioBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); cycleAudio(); };
-        }
-        menu.innerHTML = '';
-        const div = document.createElement('div');
-        div.className = 'menu-opt selected';
-        div.innerText = 'D';
-        div.onclick = () => {
-            selectAudioTrack(availableAudioTracks[0], div);
-            toggleMenu('audioMenu');
-        };
-        menu.appendChild(div);
-        selectAudioTrack(availableAudioTracks[0], null);
     }
 }
 
@@ -205,9 +222,8 @@ async function playExternalAudioOnce(selectionToken) {
     if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused) {
         return false;
     }
-
     try {
-        if (Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
+        if (Math.abs(externalAudio.currentTime - video.currentTime) > SYNC_THRESHOLD) {
             externalAudio.currentTime = video.currentTime;
         }
         externalAudio.playbackRate = video.playbackRate;
@@ -215,8 +231,6 @@ async function playExternalAudioOnce(selectionToken) {
 
         await externalAudio.play();
 
-        // A pending play() can resolve after the user has switched back to D
-        // or another track. Never allow that stale request to keep playing.
         if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused) {
             externalAudio.pause();
             return false;
@@ -231,6 +245,8 @@ async function playExternalAudioOnce(selectionToken) {
 }
 
 async function selectAudioTrack(trackObj, element) {
+    initWebAudioAPI(); 
+
     const selectionToken = ++audioSelectionToken;
     const selectedLabel = String(trackObj?.label || 'D').trim().toUpperCase();
     const selectedTrackKey = trackObj?.driveId ? String(trackObj.driveId) : null;
@@ -251,17 +267,13 @@ async function selectAudioTrack(trackObj, element) {
     video.pause();
     stopExternalAudio(true);
 
-    // D/native audio is a hard exclusive mode: no external source, no external
-    // playback flag, and native video audio is unmuted.
     if (selectedLabel === 'D' || !trackObj?.driveId) {
         video.muted = false;
         audioSyncComplete = true;
         setPlayerSyncing(false);
         hideSkeleton();
         if (selectionToken !== audioSelectionToken) return;
-        try {
-            await video.play();
-        } catch (e) {}
+        try { await video.play(); } catch (e) {}
         if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
         showControls(3000);
         return;
@@ -306,8 +318,6 @@ async function selectAudioTrack(trackObj, element) {
         externalAudio.currentTime = video.currentTime;
         externalAudio.playbackRate = video.playbackRate;
 
-        // Start video first while muted. Only after video playback succeeds do we
-        // start the single external audio element.
         try {
             await video.play();
         } catch (playErr) {
@@ -323,7 +333,7 @@ async function selectAudioTrack(trackObj, element) {
         if (!externalStarted) throw new Error('External audio did not start');
 
         const drift = Math.abs(externalAudio.currentTime - video.currentTime);
-        if (drift > 0.05 && isExternalAudioActive()) {
+        if (drift > SYNC_THRESHOLD && isExternalAudioActive()) {
             externalAudio.currentTime = video.currentTime;
         }
         audioSyncComplete = true;
@@ -370,12 +380,10 @@ function setPlayerSyncing(isSyncing) {
     const bufferingIcon = document.getElementById('bufferingIcon');
     if (isSyncing) {
         if (bufferingIcon) bufferingIcon.style.display = 'block';
-        showSkeleton(); // Shows the skeleton loader during seeking/buffering
         video.style.opacity = '0.5';
         hideControls(true);
     } else {
         if (bufferingIcon) bufferingIcon.style.display = 'none';
-        hideSkeleton(); // Hides the skeleton loader when playback resumes
         video.style.opacity = '1';
     }
 }
@@ -398,8 +406,6 @@ function manualSnapSync() {
     externalAudio.pause();
     externalAudio.currentTime = video.currentTime;
     externalAudio.playbackRate = video.playbackRate;
-    
-    // Check readiness immediately, no manual timeout delay
     ensureMediaReady();
 }
 
@@ -413,7 +419,7 @@ function ensureMediaReady() {
 
         if (videoReady && audioReady) {
             if (isExternalAudioActive()) {
-                if (Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
+                if (Math.abs(externalAudio.currentTime - video.currentTime) > SYNC_THRESHOLD) {
                     externalAudio.currentTime = video.currentTime;
                 }
                 externalAudio.playbackRate = video.playbackRate;
@@ -481,7 +487,6 @@ video.addEventListener('ended', () => {
             return;
         }
     }
-
     closePlayer();
     showToast("Playback completed", "info");
 });
@@ -520,14 +525,10 @@ video.addEventListener('seeked', () => {
     }
 });
 
-video.addEventListener('waiting', () => {
-    if (isExternalAudioActive()) externalAudio.pause();
-    setTimeout(() => {
-        if (video.readyState < 3) setPlayerSyncing(true);
-    }, 500);
-});
+video.addEventListener('waiting', onWaiting);
 
 video.addEventListener('playing', () => {
+    if (waitingTimer) clearTimeout(waitingTimer);
     setPlayerSyncing(false);
     if (isExternalAudioActive() && externalAudio.paused && !video.paused) {
         snapSync();
@@ -537,7 +538,6 @@ video.addEventListener('playing', () => {
 
 if (controls) {
     controls.addEventListener('mouseenter', () => {
-        // Ignore synthetic mouseenter generated by TV spatial/D-pad focus.
         if (isDpadNavigationActive) return;
         isHoveringControls = true;
     });
@@ -548,7 +548,6 @@ if (controls) {
     });
 }
 
-// RESTORED ORIGINAL POINTERMOVE LOGIC
 wrapper.addEventListener('pointermove', (e) => {
     if (e.pointerType && e.pointerType !== 'mouse') return;
     clearTimeout(dpadHideTimer);
@@ -566,7 +565,6 @@ wrapper.addEventListener('touchstart', () => {
     isHoveringControls = false;
 }, { passive: true });
 
-// FIX: Track focus events (essential for D-Pad tracking on buttons)
 wrapper.addEventListener('focusin', (e) => {
     if (isDpadNavigationActive || document.activeElement !== document.body) {
         resetDpadHideTimer();
@@ -574,10 +572,7 @@ wrapper.addEventListener('focusin', (e) => {
 });
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {
-    // When moving inside the player playlist, keep the language/audio selection
-    // from the video that just finished or from the currently playing video.
-    // A fresh click from the Library still starts with its explicit language
-    // selection (or the native/default audio when none was selected).
+    initWebAudioAPI(); 
     const navigationAudioLang = preserveAudioLanguage
         ? (window.preferredAudioLabel || null)
         : audioLang;
@@ -590,7 +585,9 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     subOffset = 0;
     updateSubSyncDisplay();
     setupPlayerControls();
-    syncLastPlayedTracking(filename, driveId, audioId, navigationAudioLang);
+    if (typeof syncLastPlayedTracking === 'function') {
+        syncLastPlayedTracking(filename, driveId, audioId, navigationAudioLang);
+    }
     externalAudioActive = false;
     externalAudioTrackKey = null;
     if (navigationAudioLang) {
@@ -660,8 +657,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
         };
         video.addEventListener('loadedmetadata', onMetaLoad);
     }
-    video.addEventListener('waiting', onWaiting);
-    video.addEventListener('playing', onPlaying);
+    
     if (!driveId) {
         video.oncanplay = function() {
             video.play()
@@ -670,7 +666,6 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
                     if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
                 })
                 .catch(e => {
-                    console.log("Auto-play blocked:", e);
                     hideSkeleton();
                     showControls();
                 });
@@ -680,8 +675,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
             showToast("Failed to load video", "danger");
         };
     } else {
-        video.oncanplay = function() {
-        };
+        video.oncanplay = function() {};
         video.onerror = function() {
             hideSkeleton();
             showToast("Failed to load video", "danger");
@@ -693,11 +687,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
 
 function closePlayer() {
     video.pause();
-    try {
-        video.currentTime = 0;
-    } catch (e) {
-        console.warn("Failed to reset video currentTime:", e);
-    }
+    try { video.currentTime = 0; } catch (e) {}
     video.removeAttribute('src');
     video.load();
     video.removeAttribute('data-drive-id');
@@ -723,17 +713,10 @@ function closePlayer() {
     video.onloadeddata = null;
     video.onerror = null;
     video.oncanplay = null;
-
-    video.removeEventListener('waiting', onWaiting);
-    video.removeEventListener('playing', onPlaying);
-
     audioSyncComplete = false;
-
     hideSkeleton();
 
-    if (playerModalInstance) {
-        playerModalInstance.hide();
-    }
+    if (playerModalInstance) playerModalInstance.hide();
     setTimeout(() => {
         document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
         document.body.classList.remove('modal-open');
@@ -759,7 +742,7 @@ function buildPlaylistForVideo(files) {
     for (let f of files) {
         if (f.is_folder) {
             playlist = playlist.concat(buildPlaylistForVideo(f.children));
-        } else if (isVideo(f.name)) {
+        } else if (typeof isVideo === 'function' && isVideo(f.name)) {
             playlist.push(f);
         }
     }
@@ -767,17 +750,10 @@ function buildPlaylistForVideo(files) {
 }
 
 function playNextVideo() {
-    if (controls.classList.contains('ui-hidden')) {
-        return;
-    }
-
-    if (!window.currentPlaylist || window.currentPlaylist.length === 0) {
-        return;
-    }
-
+    if (controls.classList.contains('ui-hidden')) return;
+    if (!window.currentPlaylist || window.currentPlaylist.length === 0) return;
     const currentDriveId = video.getAttribute('data-drive-id');
     const currentIndex = window.currentPlaylist.findIndex(v => v.gdrive_id === currentDriveId);
-    
     if (currentIndex !== -1 && currentIndex + 1 < window.currentPlaylist.length) {
         const nextVid = window.currentPlaylist[currentIndex + 1];
         openPlayer(nextVid.name, nextVid.gdrive_id, null, null, true);
@@ -787,17 +763,10 @@ function playNextVideo() {
 }
 
 function playPrevVideo() {
-    if (controls.classList.contains('ui-hidden')) {
-        return;
-    }
-
-    if (!window.currentPlaylist || window.currentPlaylist.length === 0) {
-        return;
-    }
-
+    if (controls.classList.contains('ui-hidden')) return;
+    if (!window.currentPlaylist || window.currentPlaylist.length === 0) return;
     const currentDriveId = video.getAttribute('data-drive-id');
     const currentIndex = window.currentPlaylist.findIndex(v => v.gdrive_id === currentDriveId);
-    
     if (currentIndex > 0) {
         const prevVid = window.currentPlaylist[currentIndex - 1];
         openPlayer(prevVid.name, prevVid.gdrive_id, null, null, true);
@@ -809,7 +778,6 @@ function playPrevVideo() {
 function setupPlayerControls() {
     if (centerPlayBtn && !document.getElementById('centerControlsWrapper')) {
         const controlsContainer = centerPlayBtn.parentNode;
-        
         const centerWrapper = document.createElement('div');
         centerWrapper.id = 'centerControlsWrapper';
         centerWrapper.className = 'position-absolute top-50 start-50 translate-middle d-flex align-items-center justify-content-center gap-4 gap-md-5';
@@ -829,7 +797,6 @@ function setupPlayerControls() {
         prevBtn.id = 'prevVideoBtn';
         prevBtn.className = 'btn text-white border-0 bg-transparent custom-ctrl-btn';
         prevBtn.style.pointerEvents = 'auto';
-        // FIX: Removed tabIndex = -1 to allow D-pad to reach this button
         prevBtn.innerHTML = '<i class="bi bi-skip-backward-fill display-5" style="text-shadow: 0 2px 6px rgba(0,0,0,0.8);"></i>';
         prevBtn.onclick = (e) => { e.stopPropagation(); playPrevVideo(); };
         centerWrapper.insertBefore(prevBtn, centerPlayBtn);
@@ -865,20 +832,15 @@ function setupPlayerControls() {
             });
         });
         observer.observe(centerPlayBtn, { attributes: true });
-
         if (centerPlayBtn.classList.contains('ui-hidden')) {
             centerWrapper.classList.add('ui-hidden');
         }
     }
 }
 
-
 function togglePlayPause() {
     if (video.paused) { 
-        if (video.readyState < 3) {
-            setPlayerSyncing(true);
-        }
-        
+        if (video.readyState < 3) setPlayerSyncing(true);
         video.play().then(() => {
             setPlayerSyncing(false);
             if(centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>'; 
@@ -907,9 +869,8 @@ function toggleMenu(id) {
 function cycleZoom() {
     zoomIdx = (zoomIdx + 1) % zoomModes.length;
     const mode = zoomModes[zoomIdx];
-    
     video.style.transform = ''; 
-   if (isRotated) {
+    if (isRotated) {
          if (mode === 'smart-crop') {
             video.style.objectFit = 'contain';
             video.style.transform = 'scale(1.35)';
@@ -935,15 +896,11 @@ function setRotationState(active) {
     isRotated = active;
     const dialog = document.querySelector('#playerModal .modal-dialog');
     const content = document.querySelector('#playerModal .modal-content');
-
     if (isRotated) {
         wrapper.classList.add('player-landscape');
-        
         if(dialog) dialog.style.cssText = 'transform: none !important; max-width: none !important; margin: 0 !important; transition: none !important;';
         if(content) content.style.cssText = 'border: none !important; background: transparent !important;';
-
         wrapper.style.cssText = 'position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 9999 !important; border-radius: 0;';
-
         rotator.style.transform = "rotate(90deg)";
         rotator.style.width = "100vh"; 
         rotator.style.height = "100vw";
@@ -952,20 +909,15 @@ function setRotationState(active) {
         rotator.style.left = "50%";
         rotator.style.marginTop = "-50vw"; 
         rotator.style.marginLeft = "-50vh";
-        
         if (wrapper.requestFullscreen) wrapper.requestFullscreen().catch(() => {});
         if(zoomBtn) zoomBtn.style.display = 'inline-block';
-
     } else {
         wrapper.classList.remove('player-landscape');
-        
         if(dialog) dialog.style.cssText = '';
         if(content) content.style.cssText = '';
         wrapper.style.cssText = ''; 
         rotator.style.cssText = ''; 
-        
         if (document.exitFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
-        
         if(zoomBtn) zoomBtn.style.display = 'none';
         video.style.objectFit = 'contain'; 
         video.style.transform = ''; 
@@ -978,26 +930,20 @@ function toggleOverlay(active) {
     const dialog = document.querySelector('#playerModal .modal-dialog');
     const content = document.querySelector('#playerModal .modal-content');
     const fsBtn = document.getElementById('fsBtn');
-
     if (isOverlay) {
         if (wrapper.requestFullscreen) wrapper.requestFullscreen().catch(console.log);
-        
         if(dialog) dialog.style.cssText = 'transform: none !important; max-width: none !important; margin: 0 !important;';
         if(content) content.style.cssText = 'border: none !important; background: black !important; height: 100vh !important;';
-        
         wrapper.style.cssText = 'position: fixed !important; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 9999; border-radius: 0;';
         rotator.style.cssText = 'width: 100%; height: 100%; transform: none;';
-        
         if(zoomBtn) zoomBtn.style.display = 'inline-block';
         if(fsBtn) fsBtn.innerHTML = '<i class="fas fa-compress"></i>';
     } else {
         if (document.exitFullscreen && document.fullscreenElement) document.exitFullscreen();
-        
         if(dialog) dialog.style.cssText = '';
         if(content) content.style.cssText = '';
         wrapper.style.cssText = '';
         rotator.style.cssText = '';
-        
         if(zoomBtn) zoomBtn.style.display = 'none';
         if(fsBtn) fsBtn.innerHTML = '<i class="fas fa-expand-arrows-alt"></i>';
     }
@@ -1007,39 +953,28 @@ async function togglePiP() {
     try {
         if (video !== document.pictureInPictureElement) await video.requestPictureInPicture();
         else await document.exitPictureInPicture();
-    } catch(e) { showToast('PiP not supported', 'warning'); }
+    } catch(e) { if(typeof showToast === 'function') showToast('PiP not supported', 'warning'); }
 }
 
 async function loadExistingSubs(driveId) {
     if (!driveId) return;
-
     try {
         const res = await fetch(`/get_subs/${driveId}`);
         const subs = await res.json();
-        
         buildSubMenu(subs);
-
-        // Subtitle timing is a property of the video, not this browser.
-        // Load the saved value from the server so it follows the video across
-        // refreshes and other phones/browsers.
         const savedOffset = await getPersistentSubOffset(driveId);
         subOffset = savedOffset;
         updateSubSyncDisplay();
-
         if (Array.isArray(subs) && subs.length > 0) {
             const firstSub = subs[0];
-            
             setTimeout(() => {
                 document.querySelectorAll('#subListContainer .menu-opt').forEach(el => el.classList.remove('selected'));
                 const firstSubEl = document.getElementById(`sub-item-${firstSub.id}`);
                 if (firstSubEl) firstSubEl.classList.add('selected');
-
                 for(let i=0; i<video.textTracks.length; i++) {
                     video.textTracks[i].mode = (video.textTracks[i].label === firstSub.name) ? 'showing' : 'hidden';
                 }
-                if (subOffset !== 0) {
-                    setTimeout(() => applySubOffsetToVisibleTracks(subOffset), 100);
-                }
+                if (subOffset !== 0) setTimeout(() => applySubOffsetToVisibleTracks(subOffset), 100);
                 updateSubSyncDisplay();
             }, 100);
         }
@@ -1050,12 +985,9 @@ async function loadExistingSubs(driveId) {
 
 function buildSubMenu(subs) {
     const container = document.getElementById('subListContainer');
-    
     video.querySelectorAll('track').forEach(t => t.remove());
-
     const hasSubs = Array.isArray(subs) && subs.length > 0;
     const offSelectedClass = hasSubs ? "" : "selected";
-
     const controlsHtml = `
         <div class="sub-switcher-row">
             <button class="sub-nav-arrow" onclick="toggleSubInput('file')"><i class="fas fa-chevron-left"></i></button>
@@ -1073,10 +1005,7 @@ function buildSubMenu(subs) {
         <div class="menu-opt off-center ${offSelectedClass}" onclick="toggleSub(false, this)" style="font-size: 10px; padding: 2px;">Off</div>
     `;
     container.innerHTML = controlsHtml;
-
-    if (hasSubs) {
-        subs.forEach(sub => addSubToMenu(sub.name, sub.id));
-    }
+    if (hasSubs) subs.forEach(sub => addSubToMenu(sub.name, sub.id));
 }
 
 function updateSubSyncDisplay() {
@@ -1099,9 +1028,8 @@ async function getPersistentSubOffset(driveId) {
             }
         }
     } catch (e) {
-        console.warn('Persistent subtitle sync unavailable, using local fallback', e);
+        console.warn('Persistent subtitle sync unavailable', e);
     }
-
     const fallback = parseFloat(localStorage.getItem(`sub_sync_${driveId}`));
     return Number.isFinite(fallback) ? Math.round(fallback * 10) / 10 : 0;
 }
@@ -1109,22 +1037,18 @@ async function getPersistentSubOffset(driveId) {
 function persistSubOffset(driveId, offset) {
     if (!driveId) return;
     localStorage.setItem(`sub_sync_${driveId}`, Number(offset).toFixed(1));
-
     clearTimeout(subtitleSyncSaveTimer);
     subtitleSyncSaveTimer = setTimeout(async () => {
         try {
             const res = await fetch(`/subtitle_sync/${encodeURIComponent(driveId)}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ offset: Number(offset.toFixed(1)) })
             });
             const data = await res.json();
             if (!data.success) throw new Error(data.error || 'Save failed');
-            // Server is authoritative after a successful save.
             localStorage.setItem(`sub_sync_${driveId}`, Number(data.offset).toFixed(1));
         } catch (e) {
             console.error('Failed to persist subtitle sync:', e);
-            showToast('Subtitle sync saved locally; server save failed', 'warning');
         }
     }, 150);
 }
@@ -1158,12 +1082,10 @@ function adjustSubOffset(amount) {
         }
     }
     updateSubSyncDisplay();
-    showToast(`Sync: ${subOffset > 0 ? '+' : ''}${subOffset.toFixed(1)}s`, 'primary');
-
+    if(typeof showToast === 'function') showToast(`Sync: ${subOffset > 0 ? '+' : ''}${subOffset.toFixed(1)}s`, 'primary');
     const driveId = video.getAttribute('data-drive-id');
     if (driveId) persistSubOffset(driveId, subOffset);
 }
-
 
 function toggleSubInput(mode) {
     const uploadLabel = document.getElementById('subUploadLabel');
@@ -1179,29 +1101,22 @@ function toggleSubInput(mode) {
 
 async function fetchSubFromUrl() {
     let url;
-    try {
-        url = await navigator.clipboard.readText();
-        url = url.trim();
-    } catch (err) {
-        showToast("Clipboard access denied", "danger");
+    try { url = await navigator.clipboard.readText(); url = url.trim(); } catch (err) {
+        if(typeof showToast === 'function') showToast("Clipboard access denied", "danger");
         return;
     }
-
     if (!url || !url.startsWith('http')) {
-        showToast("No valid URL in clipboard", "warning");
+        if(typeof showToast === 'function') showToast("No valid URL in clipboard", "warning");
         return;
     }
-
     const videoFileId = video.getAttribute('data-drive-id'); 
     const pasteBtn = document.getElementById('subPasteBtn');
     const bufferingIcon = document.getElementById('bufferingIcon');
-
     if (!videoFileId) return;
 
     const wasPlaying = !video.paused;
     video.pause();
     if (isExternalAudioActive()) externalAudio.pause();
-
     if (bufferingIcon) bufferingIcon.style.display = 'block';
     
     const originalIcon = pasteBtn.innerHTML;
@@ -1210,28 +1125,18 @@ async function fetchSubFromUrl() {
 
     try {
         const res = await fetch('/upload_sub_url', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                url: url,
-                video_file_id: videoFileId 
-            })
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: url, video_file_id: videoFileId })
         });
-        
         const data = await res.json();
         
         if (data.success) {
             video.querySelectorAll('track').forEach(t => t.remove());
             await loadExistingSubs(videoFileId);
-            
-            showToast("Subtitle fetched and uploaded", "success");
-
+            if(typeof showToast === 'function') showToast("Subtitle fetched and uploaded", "success");
             setTimeout(() => {
                 const list = document.getElementById('subListContainer');
-                if (list && list.lastElementChild) {
-                    list.lastElementChild.click();
-                }
-                
+                if (list && list.lastElementChild) list.lastElementChild.click();
                 if (bufferingIcon) bufferingIcon.style.display = 'none';
                 if (wasPlaying) {
                     video.play();
@@ -1239,10 +1144,10 @@ async function fetchSubFromUrl() {
                 }
             }, 200);
         } else {
-            showToast(data.error, "danger");
+            if(typeof showToast === 'function') showToast(data.error, "danger");
         }
     } catch (e) {
-        showToast("Network error during fetch", "danger");
+        if(typeof showToast === 'function') showToast("Network error during fetch", "danger");
     } finally {
         pasteBtn.innerHTML = originalIcon;
         pasteBtn.style.pointerEvents = 'auto';
@@ -1252,79 +1157,46 @@ async function fetchSubFromUrl() {
 
 function addSubToMenu(name, fileId) {
     const container = document.getElementById('subListContainer');
-    
-    Array.from(video.querySelectorAll('track')).forEach(t => {
-        if(t.label === name) t.remove();
-    });
-
+    Array.from(video.querySelectorAll('track')).forEach(t => { if(t.label === name) t.remove(); });
     const div = document.createElement('div');
     div.className = 'menu-opt sub-item-row';
     div.id = `sub-item-${fileId}`;
-    
     div.innerHTML = `
         <span class="sub-name-text">${name}</span>
-        <button class="btn-sub-delete p-0 border-0 bg-transparent" 
-                onclick="event.stopPropagation(); deleteSubtitle('${fileId}', '${name}')">
+        <button class="btn-sub-delete p-0 border-0 bg-transparent" onclick="event.stopPropagation(); deleteSubtitle('${fileId}', '${name}')">
             <i class="bi bi-trash3-fill"></i>
         </button>
     `;
-    
     div.onclick = function() {
-        for(let i=0; i<video.textTracks.length; i++) {
-            video.textTracks[i].mode = (video.textTracks[i].label === name) ? 'showing' : 'hidden';
-        }
+        for(let i=0; i<video.textTracks.length; i++) video.textTracks[i].mode = (video.textTracks[i].label === name) ? 'showing' : 'hidden';
         document.querySelectorAll('#subListContainer .menu-opt').forEach(el => el.classList.remove('selected'));
         div.classList.add('selected');
         toggleMenu('subMenu');
-
-        // The offset has already been loaded from the server when the subtitle
-        // menu was built. A newly selected track still needs the absolute
-        // video-specific offset applied to its cues.
         updateSubSyncDisplay();
-        if (subOffset !== 0) {
-            setTimeout(() => applySubOffsetToVisibleTracks(subOffset), 100);
-        }
+        if (subOffset !== 0) setTimeout(() => applySubOffsetToVisibleTracks(subOffset), 100);
     };
-
     const track = document.createElement("track");
-    track.kind = "captions"; 
-    track.label = name; 
-    track.src = "/stream_drive/" + fileId; 
-    track.srclang = "en"; 
+    track.kind = "captions"; track.label = name; track.src = "/stream_drive/" + fileId; track.srclang = "en"; 
     video.appendChild(track);
-
     container.appendChild(div);
 }
-
 
 async function deleteSubtitle(fileId, name) {
     const item = document.getElementById(`sub-item-${fileId}`);
     if (!item) return;
-    
     const btn = item.querySelector('.btn-sub-delete');
     const originalIcon = btn.innerHTML;
-    
     btn.innerHTML = '<span class="spinner-border spinner-border-sm" style="width:10px; height:10px; border-width:1px;"></span>';
     btn.style.pointerEvents = 'none';
-    
     try {
         const res = await fetch('/delete_subtitle', { 
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ file_id: fileId }) 
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: fileId }) 
         });
-        
         const data = await res.json();
-        
         if (data.success) {
-            Array.from(video.querySelectorAll('track')).forEach(t => {
-                if(t.label === name) t.remove();
-            });
+            Array.from(video.querySelectorAll('track')).forEach(t => { if(t.label === name) t.remove(); });
             item.remove();
-            showToast("Subtitle deleted", "info");
-
-            // Keep the video-specific sync offset. Deleting a subtitle must not
-            // reset the timing preference for this video.
+            if(typeof showToast === 'function') showToast("Subtitle deleted", "info");
             updateSubSyncDisplay();
         } else {
             throw new Error(data.error || "Delete failed");
@@ -1332,10 +1204,9 @@ async function deleteSubtitle(fileId, name) {
     } catch (e) {
         btn.innerHTML = originalIcon;
         btn.style.pointerEvents = 'auto';
-        showToast("Error deleting subtitle", "danger");
+        if(typeof showToast === 'function') showToast("Error deleting subtitle", "danger");
     }
 }
-
 
 function toggleSub(enable, el) {
     for(let i=0; i<video.textTracks.length; i++) video.textTracks[i].mode = 'hidden';
@@ -1346,38 +1217,20 @@ function toggleSub(enable, el) {
     toggleMenu('subMenu');
 }
 
-/* ------------------------------------------------------------
- * FIXED AUTO-HIDE (TV-safe)
- * - ':hover' real pointer position check karta hai (focus/synthetic
- *   events se stuck hovering state nahi banta)
- * - Hover ya popup menu hone par TIMER RETRY karta hai (pehle
- *   one-shot tha: ek baar fail = hamesha dikhte rehte the)
- * - Video paused ho to hide nahi karta (user controls use kar raha)
- * ------------------------------------------------------------ */
 const CONTROL_HIDE_RETRY_MS = 800;
 const DPAD_HIDE_DELAY = 5000;
 
-// D-pad navigation has its own inactivity timer. Every arrow/OK press
-// restarts this timer. When navigation stops, the timer expires and the
-// controls are allowed to hide even if the focused button reports :hover.
 function resetDpadHideTimer() {
     clearTimeout(dpadHideTimer);
-
     isDpadNavigationActive = true;
     lastDpadInteractionAt = Date.now();
     isHoveringControls = false;
-
-    // Keep the controls visible immediately and reset the normal hide timer.
     showControls(DPAD_HIDE_DELAY);
-
     dpadHideTimer = setTimeout(() => {
         dpadHideTimer = null;
         isDpadNavigationActive = false;
         lastDpadInteractionAt = 0;
         isHoveringControls = false;
-
-        // Focus may still be on a control, but D-pad focus is not real pointer
-        // hover. Force the normal auto-hide path after D-pad inactivity.
         if (!video.paused) {
             clearTimeout(controlHideTimer);
             hideControls(true);
@@ -1386,59 +1239,28 @@ function resetDpadHideTimer() {
 }
 
 function isPointerOverControls() {
-    // Android TV may synthesize :hover/mouseenter for the focused control.
-    // During D-pad navigation that is not real pointer hover and must not
-    // prevent the auto-hide timer from hiding the controls.
     if (isDpadNavigationActive) return false;
-
-    try {
-        return controls.matches(':hover');
-    } catch (_) {
-        return isHoveringControls;
-    }
+    try { return controls.matches(':hover'); } catch (_) { return isHoveringControls; }
 }
 
 function attemptControlHide() {
     const isMenuOpen = document.querySelector('.popup-menu.active');
-
-    // D-pad navigation owns the hide countdown. Any normal auto-hide timer
-    // that was scheduled by showControls(), mouse/focus events, etc. must not
-    // be allowed to hide the controls while the remote is still navigating.
     if (isDpadNavigationActive) {
         const elapsed = Date.now() - lastDpadInteractionAt;
         const remaining = Math.max(0, DPAD_HIDE_DELAY - elapsed);
-
         clearTimeout(controlHideTimer);
-
         if (remaining > 0) {
             controlHideTimer = setTimeout(attemptControlHide, remaining);
         } else {
-            // The dedicated D-pad timer normally handles this, but keeping
-            // this path here makes the protection race-safe.
-            dpadHideTimer = null;
-            isDpadNavigationActive = false;
-            lastDpadInteractionAt = 0;
-            isHoveringControls = false;
-
-            if (!video.paused && !isMenuOpen) {
-                hideControls(true);
-            }
+            dpadHideTimer = null; isDpadNavigationActive = false; lastDpadInteractionAt = 0; isHoveringControls = false;
+            if (!video.paused && !isMenuOpen) hideControls(true);
         }
         return;
     }
-
-    if (isMenuOpen) {
+    if (isMenuOpen || video.paused || isPointerOverControls()) {
         controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
         return;
     }
-
-    if (video.paused) return;
-
-    if (isPointerOverControls()) {
-        controlHideTimer = setTimeout(attemptControlHide, CONTROL_HIDE_RETRY_MS);
-        return;
-    }
-
     hideControls(true);
 }
 
@@ -1450,7 +1272,6 @@ function scheduleControlHide(delay) {
 
 function setPlayerControlsFocusable(enabled) {
     if (!controls) return;
-
     controls.querySelectorAll('button, [role="button"], input, select, textarea, a, [tabindex]').forEach(el => {
         if (enabled) {
             if (el.dataset.playerSavedTabindex !== undefined) {
@@ -1471,27 +1292,18 @@ function setPlayerControlsFocusable(enabled) {
 function clearHiddenPlayerFocus() {
     const active = document.activeElement;
     if (!active) return;
-
     const insidePlayerControls = controls && controls.contains(active);
     const insideCenterControls = document.getElementById('centerControlsWrapper')?.contains(active);
     const insideCloseButton = closePlayerBtn?.contains(active);
-
-    if (insidePlayerControls || insideCenterControls || insideCloseButton) {
-        active.blur();
-    }
+    if (insidePlayerControls || insideCenterControls || insideCloseButton) active.blur();
 }
 
 function showControls(delay) {
     if (isSkeletonVisible) return;
-
     const bufferingIcon = document.getElementById('bufferingIcon');
-    if (bufferingIcon && bufferingIcon.style.display === 'block') {
-        return;
-    }
+    if (bufferingIcon && bufferingIcon.style.display === 'block') return;
 
     const autoHideTime = (typeof delay === 'number') ? delay : 5000;
-    
-    // Check if controls are currently hidden before we remove the class
     const wasHidden = controls.classList.contains('ui-hidden');
 
     controls.classList.remove('ui-hidden');
@@ -1500,16 +1312,10 @@ function showControls(delay) {
     if (centerPlayBtn) centerPlayBtn.classList.remove('ui-hidden');
     if (closePlayerBtn) closePlayerBtn.classList.remove('ui-hidden');
     
-    // FIX: Removed aggressive blurring of left side controls
-    // Only force focus to Play/Pause if controls were completely hidden OR focus was lost completely
     if (centerPlayBtn && (wasHidden || document.activeElement === document.body)) {
         requestAnimationFrame(() => centerPlayBtn.focus({ preventScroll: true }));
     }
-
     wrapper.style.cursor = "default";
-
-    // While navigating with a D-pad, only the D-pad inactivity clock is
-    // authoritative. Do not replace it with a normal pointer auto-hide timer.
     if (isDpadNavigationActive) {
         clearTimeout(controlHideTimer);
         const elapsed = Date.now() - lastDpadInteractionAt;
@@ -1517,26 +1323,15 @@ function showControls(delay) {
         controlHideTimer = setTimeout(attemptControlHide, remaining);
         return;
     }
-
     scheduleControlHide(autoHideTime);
 }
 
 function hideControls(force = false) {
     const isMenuOpen = document.querySelector('.popup-menu.active');
-    
     if (!force && (isMenuOpen || video.paused)) return;
-
-    // A hidden control must never retain keyboard/D-pad focus.
-    // opacity/pointer-events alone do not remove it from the focus order.
     clearHiddenPlayerFocus();
     setPlayerControlsFocusable(false);
-
-    // Close transient popup menus as part of hiding the controls. Otherwise a
-    // menu option can retain its selected/focused state while the whole UI is hidden.
-    document.querySelectorAll('#controls .popup-menu.active').forEach(menu => {
-        menu.classList.remove('active');
-    });
-
+    document.querySelectorAll('#controls .popup-menu.active').forEach(menu => menu.classList.remove('active'));
     controls.classList.add('ui-hidden');
     videoTitle.classList.add('ui-hidden');
     if(centerPlayBtn) centerPlayBtn.classList.add('ui-hidden');
@@ -1546,41 +1341,27 @@ function hideControls(force = false) {
 
 wrapper.addEventListener('mousemove', showControls);
 wrapper.addEventListener('touchstart', showControls); 
-
 wrapper.addEventListener('click', (e) => {
     const bufferingIcon = document.getElementById('bufferingIcon');
-    if (bufferingIcon && bufferingIcon.style.display === 'block') {
-        return;
-    }
-
+    if (bufferingIcon && bufferingIcon.style.display === 'block') return;
     if(!e.target.closest('button') && !e.target.closest('.popup-menu') && !e.target.closest('.progress-bg')) {
         showControls();
     }
 });
 
-if(centerPlayBtn) centerPlayBtn.addEventListener('click', (e) => { 
-    e.stopPropagation(); 
-    togglePlayPause(); 
-});
-
-// PREVENT D-pad/keyboard focus on the progress bar
-if (progressBg) {
-    progressBg.tabIndex = -1;
-}
+if(centerPlayBtn) centerPlayBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePlayPause(); });
+if (progressBg) progressBg.tabIndex = -1;
 
 progressBg.addEventListener('click', (e) => {
     const rect = progressBg.getBoundingClientRect();
     const pos = (e.clientX - rect.left) / rect.width;
-    
     video.wasPlayingBeforeSeek = !video.paused;
-    
     if (isExternalAudioActive()) {
         setPlayerSyncing(true);
         externalAudio.pause();
     } else {
         setPlayerSyncing(false);
     }
-
     video.pause();
     video.currentTime = pos * video.duration;
 });
@@ -1591,34 +1372,19 @@ video.addEventListener('timeupdate', () => {
         progressFill.style.width = pct + '%';
         document.getElementById('currTime').innerText = fmt(video.currentTime);
         document.getElementById('durTime').innerText = fmt(video.duration);
-        
         const driveId = video.getAttribute('data-drive-id');
         const filename = videoTitle.innerText;
         const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
-        
-        if (pct > 99) {
-            localStorage.removeItem(storageKey);
-        } else if (video.currentTime > 5) {
-            localStorage.setItem(storageKey, video.currentTime);
-        }
+        if (pct > 99) localStorage.removeItem(storageKey);
+        else if (video.currentTime > 5) localStorage.setItem(storageKey, video.currentTime);
     }
 });
 
 function fmt(s) { 
     if(isNaN(s) || s < 0) return "00:00"; 
-    
-    let h = Math.floor(s / 3600);
-    let m = Math.floor((s % 3600) / 60);
-    let sc = Math.floor(s % 60); 
-
-    if (h > 0) {
-        return (h < 10 ? '0' + h : h) + ':' + 
-               (m < 10 ? '0' + m : m) + ':' + 
-               (sc < 10 ? '0' + sc : sc);
-    } else {
-        return (m < 10 ? '0' + m : m) + ':' + 
-               (sc < 10 ? '0' + sc : sc);
-    }
+    let h = Math.floor(s / 3600); let m = Math.floor((s % 3600) / 60); let sc = Math.floor(s % 60); 
+    if (h > 0) return (h < 10 ? '0' + h : h) + ':' + (m < 10 ? '0' + m : m) + ':' + (sc < 10 ? '0' + sc : sc);
+    else return (m < 10 ? '0' + m : m) + ':' + (sc < 10 ? '0' + sc : sc);
 }
 
 volSlider.addEventListener('input', (e) => { 
@@ -1643,36 +1409,24 @@ document.getElementById('subFileInput').addEventListener('change', async functio
     const driveId = video.getAttribute('data-drive-id');
     const uploadLabel = document.getElementById('subUploadLabel');
     const bufferingIcon = document.getElementById('bufferingIcon'); 
-
     if(this.files[0] && driveId) {
-        
         const wasPlaying = !video.paused;
         video.pause();
         if(isExternalAudioActive()) externalAudio.pause();
-
         if(bufferingIcon) bufferingIcon.style.display = 'block'; 
-        
         const originalIcon = uploadLabel.innerHTML;
         uploadLabel.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; 
         uploadLabel.style.pointerEvents = 'none'; 
-
-        const formData = new FormData(); 
-        formData.append('file', this.files[0]);
-
+        const formData = new FormData(); formData.append('file', this.files[0]);
         try {
             const res = await fetch(`/upload_sub/${driveId}`, { method: 'POST', body: formData });
             const data = await res.json();
-            
             if(data.success) {
                 video.querySelectorAll('track').forEach(t => t.remove());
                 await loadExistingSubs(driveId); 
-                
                 setTimeout(() => { 
                     const list = document.getElementById('subListContainer');
-                    if(list && list.lastElementChild) {
-                        list.lastElementChild.click(); 
-                    }
-                    
+                    if(list && list.lastElementChild) list.lastElementChild.click(); 
                     if(bufferingIcon) bufferingIcon.style.display = 'none';
                     if (wasPlaying) {
                         video.play().then(() => {
@@ -1686,245 +1440,103 @@ document.getElementById('subFileInput').addEventListener('change', async functio
             console.error("Subtitle upload error:", e);
             if(bufferingIcon) bufferingIcon.style.display = 'none';
         } finally { 
-            uploadLabel.innerHTML = originalIcon;
-            uploadLabel.style.pointerEvents = 'auto';
-            toggleMenu('subMenu'); 
-            this.value = ''; 
+            uploadLabel.innerHTML = originalIcon; uploadLabel.style.pointerEvents = 'auto'; toggleMenu('subMenu'); this.value = ''; 
         }
     }
 });
 
-/* ------------------------------------------------------------
- * PLAYER D-PAD FOCUS NAVIGATION
- *
- * Native <input type="range"> consumes arrow keys for its value, while
- * subtitle/audio popup options are plain <div>s and therefore are not part
- * of the browser's focus order. On Android/TV this can make focus appear
- * stuck on the volume or CC area.
- *
- * Keep volume Up/Down for volume adjustment, but use Left/Right to leave the
- * slider. For normal player controls, explicitly move focus to the nearest
- * control in the requested direction. Popup menu options get the same
- * directional navigation without trapping focus inside the popup.
- * ------------------------------------------------------------ */
 function getPlayerFocusableElements() {
     if (!controls) return [];
-
-    const selectors = [
-        'button:not([disabled])',
-        'input:not([disabled]):not([type="hidden"])',
-        '.menu-opt[tabindex="0"]'
-    ];
-
-    return [...controls.querySelectorAll(selectors.join(','))]
-        .filter(el => {
-            const style = window.getComputedStyle(el);
-            const rect = el.getBoundingClientRect();
-            return style.display !== 'none' &&
-                   style.visibility !== 'hidden' &&
-                   rect.width > 0 && rect.height > 0 &&
-                   !el.closest('.popup-menu:not(.active)');
-        });
+    const selectors = ['button:not([disabled])', 'input:not([disabled]):not([type="hidden"])', '.menu-opt[tabindex="0"]'];
+    return [...controls.querySelectorAll(selectors.join(','))].filter(el => {
+        const style = window.getComputedStyle(el); const rect = el.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0 && !el.closest('.popup-menu:not(.active)');
+    });
 }
 
 function getDirectionalPlayerTarget(current, direction) {
     const all = getPlayerFocusableElements();
     if (!current || !all.length) return null;
-
     const currentRect = current.getBoundingClientRect();
-    const cx = currentRect.left + currentRect.width / 2;
-    const cy = currentRect.top + currentRect.height / 2;
-
-    const candidates = all
-        .filter(el => el !== current)
-        .map(el => {
-            const r = el.getBoundingClientRect();
-            const x = r.left + r.width / 2;
-            const y = r.top + r.height / 2;
-            const dx = x - cx;
-            const dy = y - cy;
-
-            let primary;
-            let secondary;
-            let valid = false;
-
-            if (direction === 'left') {
-                valid = dx < -2;
-                primary = -dx;
-                secondary = Math.abs(dy);
-            } else if (direction === 'right') {
-                valid = dx > 2;
-                primary = dx;
-                secondary = Math.abs(dy);
-            } else if (direction === 'up') {
-                valid = dy < -2;
-                primary = -dy;
-                secondary = Math.abs(dx);
-            } else {
-                valid = dy > 2;
-                primary = dy;
-                secondary = Math.abs(dx);
-            }
-
-            if (!valid) return null;
-
-            // Strongly prefer controls on the same row/column, but still
-            // allow movement when the layout is responsive.
-            const score = primary + secondary * 2.5;
-            return { el, score, primary, secondary };
-        })
-        .filter(Boolean)
-        .sort((a, b) => a.score - b.score);
-
+    const cx = currentRect.left + currentRect.width / 2; const cy = currentRect.top + currentRect.height / 2;
+    const candidates = all.filter(el => el !== current).map(el => {
+        const r = el.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+        const dx = x - cx; const dy = y - cy;
+        let primary, secondary, valid = false;
+        if (direction === 'left') { valid = dx < -2; primary = -dx; secondary = Math.abs(dy); }
+        else if (direction === 'right') { valid = dx > 2; primary = dx; secondary = Math.abs(dy); }
+        else if (direction === 'up') { valid = dy < -2; primary = -dy; secondary = Math.abs(dx); }
+        else { valid = dy > 2; primary = dy; secondary = Math.abs(dx); }
+        if (!valid) return null;
+        const score = primary + secondary * 2.5; return { el, score, primary, secondary };
+    }).filter(Boolean).sort((a, b) => a.score - b.score);
     return candidates.length ? candidates[0].el : null;
 }
 
 function movePlayerFocus(direction) {
     const current = document.activeElement;
     if (!current || !controls.contains(current)) return false;
-
     const target = getDirectionalPlayerTarget(current, direction);
     if (!target) return false;
-
-    target.focus({ preventScroll: true });
-    return true;
+    target.focus({ preventScroll: true }); return true;
 }
 
 function normalizePopupMenuFocus() {
     document.querySelectorAll('.popup-menu .menu-opt').forEach(opt => {
-        // Dynamically-created menu options must also become non-focusable while
-        // the whole player control bar is hidden.
         if (controls && controls.classList.contains('ui-hidden')) {
-            if (opt.dataset.playerSavedTabindex === undefined) {
-                opt.dataset.playerSavedTabindex = opt.getAttribute('tabindex') ?? '0';
-            }
-            opt.tabIndex = -1;
-            return;
+            if (opt.dataset.playerSavedTabindex === undefined) opt.dataset.playerSavedTabindex = opt.getAttribute('tabindex') ?? '0';
+            opt.tabIndex = -1; return;
         }
-
-        // Visible menu options are explicit keyboard/TV targets.
-        if (!opt.id || opt.id !== 'subListContainer') {
-            opt.tabIndex = 0;
-        }
+        if (!opt.id || opt.id !== 'subListContainer') opt.tabIndex = 0;
     });
 }
 
-// Observe dynamically-created audio/subtitle menu entries.
 if (controls) {
     const playerMenuObserver = new MutationObserver(normalizePopupMenuFocus);
     playerMenuObserver.observe(controls, { childList: true, subtree: true });
     normalizePopupMenuFocus();
 }
 
-/* ------------------------------------------------------------
- * Explicit directional handling for TV/Android D-pad.
- * ------------------------------------------------------------ */
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
     if (!isPlayerOpen || !controls) return;
-
-    // Never navigate a hidden player control. The wake-up handler below owns
-    // the first D-pad press while the controls are hidden.
-    if (controls.classList.contains('ui-hidden')) return;
-    if (!controls.contains(document.activeElement)) return;
-
-    const key = e.key;
-    const current = document.activeElement;
-    const isRange = current instanceof HTMLInputElement && current.type === 'range';
-
-    // Volume slider: keep native Up/Down volume behavior. Left/Right leave
-    // the slider and move to the neighbouring player control.
-    if (isRange && (key === 'ArrowUp' || key === 'ArrowDown')) {
-        resetDpadHideTimer();
-        return;
-    }
-
+    if (controls.classList.contains('ui-hidden') || !controls.contains(document.activeElement)) return;
+    const key = e.key; const current = document.activeElement; const isRange = current instanceof HTMLInputElement && current.type === 'range';
+    if (isRange && (key === 'ArrowUp' || key === 'ArrowDown')) { resetDpadHideTimer(); return; }
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return;
-
     const direction = key.replace('Arrow', '').toLowerCase();
-
-    // If a popup option currently has focus, arrows navigate its siblings
-    // first. At the edge, continue into the normal player controls instead
-    // of trapping focus inside the menu.
     if (current.classList && current.classList.contains('menu-opt')) {
         const menu = current.closest('.popup-menu.active');
         if (menu) {
-            const options = [...menu.querySelectorAll('.menu-opt[tabindex="0"]')]
-                .filter(el => {
-                    const r = el.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0;
-                });
-
+            const options = [...menu.querySelectorAll('.menu-opt[tabindex="0"]')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
             const idx = options.indexOf(current);
             if (idx !== -1 && (direction === 'up' || direction === 'down')) {
                 const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
-                if (options[nextIdx]) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    options[nextIdx].focus({ preventScroll: true });
-                    resetDpadHideTimer();
-                    return;
-                }
+                if (options[nextIdx]) { e.preventDefault(); e.stopPropagation(); options[nextIdx].focus({ preventScroll: true }); resetDpadHideTimer(); return; }
             }
         }
     }
-
-    if (movePlayerFocus(direction)) {
-        e.preventDefault();
-        e.stopPropagation();
-        resetDpadHideTimer();
-    }
+    if (movePlayerFocus(direction)) { e.preventDefault(); e.stopPropagation(); resetDpadHideTimer(); }
 }, true);
 
-// FIX: Added explicit focus on centerPlayBtn when D-pad wakes up the controls
 document.addEventListener('keydown', (e) => {
     const playerModalEl = document.getElementById('playerModal');
     const isPlayerOpen = playerModalEl && playerModalEl.classList.contains('show');
-
     if (!isPlayerOpen) return;
-
-    const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 ||
-                      e.keyCode === 8 || e.keyCode === 10009;
-
-    // TV/D-pad: arrow keys + OK/Enter (Added 19-23 for Android TVs)
-    const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 ||
-                      e.keyCode === 39 || e.keyCode === 40 ||
-                      e.keyCode === 19 || e.keyCode === 20 ||
-                      e.keyCode === 21 || e.keyCode === 22 ||
-                      e.keyCode === 23 ||
-                      e.key === 'Enter' ||
-                      (typeof e.key === 'string' && e.key.indexOf('Arrow') === 0);
-
+    const isBackKey = e.key === 'Escape' || e.key === 'Back' || e.keyCode === 27 || e.keyCode === 8 || e.keyCode === 10009;
+    const isDpadKey = e.keyCode === 13 || e.keyCode === 37 || e.keyCode === 38 || e.keyCode === 39 || e.keyCode === 40 ||
+                      e.keyCode === 19 || e.keyCode === 20 || e.keyCode === 21 || e.keyCode === 22 || e.keyCode === 23 ||
+                      e.key === 'Enter' || (typeof e.key === 'string' && e.key.indexOf('Arrow') === 0);
     if (isBackKey) {
-        if (controls.classList.contains('ui-hidden')) {
-            e.preventDefault();
-            e.stopPropagation();
-            showControls(5000);
-        } else {
-            if (isRotated) {
-                e.preventDefault();
-                setRotationState(false);
-            } else if (isOverlay) {
-                e.preventDefault();
-                toggleOverlay(false);
-            }
-        }
+        if (controls.classList.contains('ui-hidden')) { e.preventDefault(); e.stopPropagation(); showControls(5000); } 
+        else { if (isRotated) { e.preventDefault(); setRotationState(false); } else if (isOverlay) { e.preventDefault(); toggleOverlay(false); } }
     } else if (isDpadKey) {
-        // Agar controls hidden hain, toh pehla press sirf unhein show karega aur Play/Pause par focus karega
         if (controls.classList.contains('ui-hidden')) {
-            e.preventDefault();
-            e.stopPropagation();
-            resetDpadHideTimer();
-            
-            // UI visible hone ke liye thoda delay (50ms) dekar focus set karna zaroori hai
-            setTimeout(() => {
-                if (centerPlayBtn) centerPlayBtn.focus();
-            }, 50);
+            e.preventDefault(); e.stopPropagation(); resetDpadHideTimer();
+            setTimeout(() => { if (centerPlayBtn) centerPlayBtn.focus(); }, 50);
         } else {
-            // Controls already visible hain, toh normal navigation hone dein
             resetDpadHideTimer();
         }
     }
 });
-// =========================================================
