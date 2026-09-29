@@ -1705,39 +1705,60 @@ def stream_drive_content(file_id, as_attachment=False):
     if not as_attachment and range_header: 
         headers['Range'] = range_header
         
-    try:
-        # Keep the upstream Drive connection alive for long media streams.
-        # A finite connect/read timeout prevents a dead upstream socket from
-        # hanging the Flask worker forever while still allowing long gaps.
-        req = requests.get(url, headers=headers, stream=True, timeout=(15, 120))
-    except requests.RequestException as e:
-        logger.exception(f"stream_drive_content: upstream request failed for {file_id}")
-        return "Upstream media request failed", 502
+    req = requests.get(url, headers=headers, stream=True)
 
-    if req.status_code >= 400:
-        logger.error(f"stream_drive_content: upstream returned {req.status_code} for {file_id}")
-        return "Upstream media request failed", req.status_code
-    
     if not as_attachment and filename.endswith('.srt'):
-        logger.info("stream_drive_content: converting srt to vtt")
-        return Response(srt_to_vtt(req.content), content_type="text/vtt")
-        
-    content_type = req.headers.get("Content-Type")
-    if filename.endswith('.vtt'): content_type = "text/vtt"
-    
-    excluded_headers = ['content-encoding', 'transfer-encoding', 'connection', 'authorization', 'content-disposition']
-    if not as_attachment and filename.endswith('.srt'): 
-        excluded_headers.append('content-length')
-        
-    response_headers = [(n, v) for (n, v) in req.headers.items() if n.lower() not in excluded_headers]
-    
+        try:
+            logger.info("stream_drive_content: converting srt to vtt")
+            return Response(srt_to_vtt(req.content), content_type="text/vtt")
+        finally:
+            req.close()
+
+    content_type = req.headers.get("Content-Type") or mimetypes.guess_type(raw_name)[0] or "application/octet-stream"
+    if filename.endswith('.vtt'):
+        content_type = "text/vtt"
+
+    # Preserve HTTP Range semantics from Google Drive.  This is important for
+    # browser video seeking and buffering.  The browser still controls the
+    # actual Range requested; STREAM_CHUNK_SIZE only controls how the proxy
+    # reads the upstream response internally.
+    response_headers = []
+    passthrough_headers = {
+        'content-range',
+        'content-length',
+        'accept-ranges',
+        'etag',
+        'last-modified',
+        'cache-control',
+        'expires',
+    }
+    for name, value in req.headers.items():
+        if name.lower() in passthrough_headers:
+            response_headers.append((name, value))
+
+    if not any(name.lower() == 'accept-ranges' for name, _ in response_headers):
+        response_headers.append(('Accept-Ranges', 'bytes'))
+
     disposition = 'attachment' if as_attachment else 'inline'
     response_headers.append(('Content-Disposition', f'{disposition}; filename="{ascii_name}"'))
-    
+
+    # 1 MiB upstream reads: large enough to reduce proxy overhead while
+    # remaining reasonable for concurrent video streams. This does NOT force
+    # the browser to request 1 MiB ranges.
+    STREAM_CHUNK_SIZE = 1024 * 1024
+
+    def generate_stream():
+        try:
+            for chunk in req.iter_content(chunk_size=STREAM_CHUNK_SIZE):
+                if chunk:
+                    yield chunk
+        finally:
+            req.close()
+
     return Response(
-        stream_with_context(req.iter_content(chunk_size=256*1024)), 
-        status=req.status_code, 
-        headers=response_headers, 
+        stream_with_context(generate_stream()),
+        status=req.status_code,
+        headers=response_headers,
         content_type=content_type
     )
 

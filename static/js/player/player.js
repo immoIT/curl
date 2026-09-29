@@ -46,13 +46,6 @@ let availableAudioTracks = [];
 let currentAudioIdx = 0;
 let syncInterval; 
 const SYNC_THRESHOLD = 0.050;
-const AUDIO_HARD_DRIFT = 0.30;
-const AUDIO_RECOVERY_RETRY_MS = [300, 800, 1500, 3000];
-let audioRecoveryTimer = null;
-let audioRecoveryAttempt = 0;
-let audioBuffering = false;
-let videoBuffering = false;
-let lastExternalAudioPlayAt = 0;
 
 // Skeleton control functions
 function showSkeleton() {
@@ -76,13 +69,15 @@ function hideSkeleton() {
 }
 
 function onWaiting() {
-    // Buffering is normal for long/network media. Do not turn it into the
-    // player skeleton; skeleton is reserved for initial load and explicit seek.
-    videoBuffering = true;
+    if (!video.paused && !video.ended) {
+        showSkeleton();
+    }
 }
 
 function onPlaying() {
-    videoBuffering = false;
+    if (audioSyncComplete) {
+        hideSkeleton();
+    }
 }
 
 function loadExternalAudioTracks(driveId) {
@@ -195,12 +190,6 @@ function isExternalAudioActive() {
 function stopExternalAudio(resetSource = true) {
     externalAudioActive = false;
     externalAudioTrackKey = null;
-    audioBuffering = false;
-    audioRecoveryAttempt = 0;
-    if (audioRecoveryTimer) {
-        clearTimeout(audioRecoveryTimer);
-        audioRecoveryTimer = null;
-    }
     try { externalAudio.pause(); } catch (e) {}
     externalAudio.oncanplaythrough = null;
     externalAudio.onerror = null;
@@ -212,132 +201,34 @@ function stopExternalAudio(resetSource = true) {
     }
 }
 
-async function playExternalAudioOnce(selectionToken, retry = true) {
+async function playExternalAudioOnce(selectionToken) {
     if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused) {
         return false;
     }
 
     try {
-        if (externalAudio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-            return false;
-        }
-        const drift = Math.abs(externalAudio.currentTime - video.currentTime);
-        if (drift > SYNC_THRESHOLD) {
-            externalAudio.currentTime = Math.max(0, video.currentTime);
+        if (Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
+            externalAudio.currentTime = video.currentTime;
         }
         externalAudio.playbackRate = video.playbackRate;
-        if (!externalAudio.paused) {
-            audioBuffering = false;
-            audioRecoveryAttempt = 0;
-            return true;
-        }
+        if (!externalAudio.paused) return true;
 
-        lastExternalAudioPlayAt = performance.now();
         await externalAudio.play();
 
+        // A pending play() can resolve after the user has switched back to D
+        // or another track. Never allow that stale request to keep playing.
         if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused) {
             externalAudio.pause();
             return false;
         }
-        audioBuffering = false;
-        audioRecoveryAttempt = 0;
         return true;
     } catch (e) {
         if (selectionToken === audioSelectionToken && isExternalAudioActive()) {
-            audioBuffering = true;
-            console.warn('External audio play/recovery failed:', e);
-            if (retry) scheduleExternalAudioRecovery(selectionToken);
+            console.warn('External audio play failed:', e);
         }
         return false;
     }
 }
-
-function scheduleExternalAudioRecovery(selectionToken = audioSelectionToken) {
-    if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused || videoBuffering) return;
-    if (audioRecoveryTimer) return;
-
-    const delay = AUDIO_RECOVERY_RETRY_MS[Math.min(audioRecoveryAttempt, AUDIO_RECOVERY_RETRY_MS.length - 1)];
-    audioRecoveryAttempt++;
-    audioRecoveryTimer = setTimeout(async () => {
-        audioRecoveryTimer = null;
-        if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused || videoBuffering) return;
-
-        try {
-            if (externalAudio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-                externalAudio.currentTime = Math.max(0, video.currentTime);
-            }
-            externalAudio.playbackRate = video.playbackRate;
-            await playExternalAudioOnce(selectionToken, false);
-        } finally {
-            if (selectionToken === audioSelectionToken && isExternalAudioActive() &&
-                !video.paused && externalAudio.paused) {
-                scheduleExternalAudioRecovery(selectionToken);
-            }
-        }
-    }, delay);
-}
-
-function startExternalAudioSyncLoop() {
-    if (syncInterval) clearInterval(syncInterval);
-    syncInterval = setInterval(() => {
-        if (!isExternalAudioActive() || video.paused || video.ended) return;
-
-        if (externalAudio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-            audioBuffering = true;
-            scheduleExternalAudioRecovery(audioSelectionToken);
-            return;
-        }
-
-        const drift = externalAudio.currentTime - video.currentTime;
-        const absDrift = Math.abs(drift);
-
-        // Do not constantly assign currentTime. Small natural clock drift is
-        // harmless; only correct a real desync.
-        if (absDrift >= AUDIO_HARD_DRIFT) {
-            try { externalAudio.currentTime = Math.max(0, video.currentTime); } catch (e) {}
-        }
-
-        if (externalAudio.paused && !video.paused) {
-            scheduleExternalAudioRecovery(audioSelectionToken);
-        }
-
-        if (externalAudio.playbackRate !== video.playbackRate) {
-            externalAudio.playbackRate = video.playbackRate;
-        }
-    }, 500);
-}
-
-
-// External audio is a second media pipeline. Treat its buffering/stalls as a
-// recoverable condition; never show the player skeleton for these events.
-externalAudio.preload = 'auto';
-externalAudio.addEventListener('waiting', () => {
-    if (!isExternalAudioActive() || video.paused) return;
-    audioBuffering = true;
-    scheduleExternalAudioRecovery(audioSelectionToken);
-});
-externalAudio.addEventListener('stalled', () => {
-    if (!isExternalAudioActive() || video.paused) return;
-    audioBuffering = true;
-    scheduleExternalAudioRecovery(audioSelectionToken);
-});
-externalAudio.addEventListener('canplay', () => {
-    if (!isExternalAudioActive() || video.paused) return;
-    audioBuffering = false;
-    audioRecoveryAttempt = 0;
-    snapSync();
-    playExternalAudioOnce(audioSelectionToken);
-});
-externalAudio.addEventListener('playing', () => {
-    audioBuffering = false;
-    audioRecoveryAttempt = 0;
-});
-externalAudio.addEventListener('error', () => {
-    if (!isExternalAudioActive() || video.paused) return;
-    audioBuffering = true;
-    scheduleExternalAudioRecovery(audioSelectionToken);
-});
-
 
 async function selectAudioTrack(trackObj, element) {
     const selectionToken = ++audioSelectionToken;
@@ -367,7 +258,6 @@ async function selectAudioTrack(trackObj, element) {
         audioSyncComplete = true;
         setPlayerSyncing(false);
         hideSkeleton();
-        if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
         if (selectionToken !== audioSelectionToken) return;
         try {
             await video.play();
@@ -439,7 +329,6 @@ async function selectAudioTrack(trackObj, element) {
         audioSyncComplete = true;
         setPlayerSyncing(false);
         hideSkeleton();
-        startExternalAudioSyncLoop();
         showToast("Audio Synced Successfully", "success");
         if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
         showControls(3000);
@@ -632,20 +521,15 @@ video.addEventListener('seeked', () => {
 });
 
 video.addEventListener('waiting', () => {
-    // Normal network buffering is NOT a player sync/seek operation.
-    // Never show the skeleton here: it causes visible flashing on long videos.
-    videoBuffering = true;
-    if (isExternalAudioActive() && !video.paused) {
-        audioBuffering = true;
-        try { externalAudio.pause(); } catch (e) {}
-    }
+    if (isExternalAudioActive()) externalAudio.pause();
+    setTimeout(() => {
+        if (video.readyState < 3) setPlayerSyncing(true);
+    }, 500);
 });
 
 video.addEventListener('playing', () => {
-    videoBuffering = false;
-    // Hide only a skeleton that was explicitly created by a seek/audio switch.
-    // Ordinary buffering never creates one now.
-    if (isExternalAudioActive() && !video.paused) {
+    setPlayerSyncing(false);
+    if (isExternalAudioActive() && externalAudio.paused && !video.paused) {
         snapSync();
         playExternalAudioOnce(audioSelectionToken);
     }
@@ -776,6 +660,8 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
         };
         video.addEventListener('loadedmetadata', onMetaLoad);
     }
+    video.addEventListener('waiting', onWaiting);
+    video.addEventListener('playing', onPlaying);
     if (!driveId) {
         video.oncanplay = function() {
             video.play()
@@ -838,6 +724,8 @@ function closePlayer() {
     video.onerror = null;
     video.oncanplay = null;
 
+    video.removeEventListener('waiting', onWaiting);
+    video.removeEventListener('playing', onPlaying);
 
     audioSyncComplete = false;
 
