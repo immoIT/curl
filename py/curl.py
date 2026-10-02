@@ -5,6 +5,7 @@
 from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context
 from flask_socketio import emit
 import requests
+from requests.adapters import HTTPAdapter
 import os
 import uuid
 import time
@@ -75,6 +76,92 @@ subtitle_sync_lock = threading.Lock()
 auto_extraction_jobs = {}
 auto_extraction_lock = threading.Lock()
 manual_extraction_lock = threading.Lock()
+
+# ==========================================
+# GOOGLE DRIVE MEDIA STREAMING
+# ==========================================
+STREAM_CHUNK_SIZE = 1024 * 1024
+STREAM_CONNECT_TIMEOUT = 10
+STREAM_READ_TIMEOUT = 60
+METADATA_CACHE_TTL = 300
+METADATA_CACHE_MAX = 200
+
+_metadata_cache = {}
+_metadata_cache_lock = threading.Lock()
+
+_stream_session = requests.Session()
+_stream_adapter = HTTPAdapter(pool_connections=20, pool_maxsize=32)
+_stream_session.mount("https://", _stream_adapter)
+
+
+def _drive_media_url(file_id):
+    return f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+
+
+def _get_stream_metadata(file_id):
+    now = time.time()
+    with _metadata_cache_lock:
+        cached = _metadata_cache.get(file_id)
+        if cached and now - cached[0] < METADATA_CACHE_TTL:
+            return cached[1]
+    meta = get_file_metadata(file_id)
+    with _metadata_cache_lock:
+        if len(_metadata_cache) >= METADATA_CACHE_MAX:
+            for key, _ in sorted(_metadata_cache.items(), key=lambda kv: kv[1][0])[:METADATA_CACHE_MAX // 2]:
+                _metadata_cache.pop(key, None)
+        _metadata_cache[file_id] = (now, meta)
+    return meta
+
+
+def _stream_auth_headers():
+    creds = get_credentials()
+    if not creds or not creds.token:
+        return None
+    return {"Authorization": f"Bearer {creds.token}"}
+
+
+def _refresh_auth_headers():
+    try:
+        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+        if creds and creds.refresh_token:
+            creds.refresh(Request())
+            with open(TOKEN_PATH, "w") as f:
+                f.write(creds.to_json())
+            if creds.token:
+                return {"Authorization": f"Bearer {creds.token}"}
+    except Exception:
+        logger.exception("stream_drive token refresh failed")
+    return None
+
+
+def _open_upstream(file_id, headers):
+    try:
+        return _stream_session.get(
+            _drive_media_url(file_id),
+            headers=headers,
+            stream=True,
+            timeout=(STREAM_CONNECT_TIMEOUT, STREAM_READ_TIMEOUT),
+        )
+    except requests.RequestException as e:
+        logger.error("stream_drive upstream connect failed for %s: %s", file_id, e)
+        return None
+
+
+def _srt_response(file_id):
+    auth = _stream_auth_headers()
+    if not auth:
+        return Response("Drive authentication unavailable", status=503)
+    headers = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
+    try:
+        r = _stream_session.get(_drive_media_url(file_id), headers=headers, timeout=30)
+        if r.status_code != 200:
+            return Response("Subtitle fetch failed", status=502)
+        vtt = srt_to_vtt(r.content)
+        return Response(vtt, status=200, headers={"Content-Type": "text/vtt", "Cache-Control": "no-cache"})
+    except Exception:
+        logger.exception("stream_drive subtitle conversion failed for %s", file_id)
+        return Response("Subtitle conversion failed", status=500)
+
 
 # ==========================================
 # 2. GOOGLE DRIVE AUTHENTICATION
@@ -1677,58 +1764,99 @@ def get_video_meta(file_id):
         logger.exception(f"get_video_meta error for {file_id}")
         return jsonify({'width': 0, 'height': 0, 'error': str(e)})
 
-@curl_bp.route('/download_drive/<file_id>')
+@curl_bp.route('/download_drive/<file_id>', methods=["GET", "HEAD"])
 def download_drive(file_id):
-    logger.info(f"download_drive: file_id={file_id}")
-    return stream_drive_content(file_id, as_attachment=True)
+    # Keep the existing download endpoint while using the optimized
+    # upstream connection/range handling as /stream_drive.
+    return stream_drive(file_id)
 
-@curl_bp.route('/stream_drive/<file_id>')
+
+@curl_bp.route("/stream_drive/<file_id>", methods=["GET", "HEAD"])
 def stream_drive(file_id):
-    logger.info(f"stream_drive: file_id={file_id}")
-    return stream_drive_content(file_id, as_attachment=False)
+    if request.method == "HEAD":
+        meta = _get_stream_metadata(file_id)
+        size = str(meta.get("size") or "")
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Type": meta.get("mimeType") or "application/octet-stream",
+        }
+        if size.isdigit():
+            headers["Content-Length"] = size
+        return Response(status=200, headers=headers)
+
+    auth = _stream_auth_headers()
+    if not auth:
+        return Response("Drive authentication unavailable", status=503)
+
+    fwd = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
+    range_header = request.headers.get("Range")
+    if range_header:
+        fwd["Range"] = range_header
+    if_range = request.headers.get("If-Range")
+    if if_range:
+        fwd["If-Range"] = if_range
+
+    upstream = _open_upstream(file_id, fwd)
+    if upstream is not None and upstream.status_code == 401:
+        upstream.close()
+        refreshed = _refresh_auth_headers()
+        if not refreshed:
+            return Response("Drive authentication unavailable", status=503)
+        fwd.update(refreshed)
+        upstream = _open_upstream(file_id, fwd)
+
+    if upstream is None:
+        return Response("Drive connection failed", status=502)
+    if upstream.status_code == 404:
+        upstream.close()
+        return Response("File not found", status=404)
+    if upstream.status_code not in (200, 206, 416):
+        code = upstream.status_code
+        upstream.close()
+        logger.error("stream_drive upstream status %s for %s", code, file_id)
+        return Response("Drive error", status=502)
+
+    logger.debug("stream_drive %s range=%s -> %s", file_id, range_header, upstream.status_code)
+    ctype = (upstream.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    meta = None
+    if not (ctype.startswith("video/") or ctype.startswith("audio/")):
+        meta = _get_stream_metadata(file_id)
+        if (meta.get("name") or "").lower().endswith(".srt"):
+            upstream.close()
+            return _srt_response(file_id)
+
+    content_type = upstream.headers.get("Content-Type")
+    if not content_type or content_type.split(";")[0].strip().lower() == "application/octet-stream":
+        if meta is None:
+            meta = _get_stream_metadata(file_id)
+        content_type = meta.get("mimeType") or "application/octet-stream"
+
+    resp_headers = {"Accept-Ranges": "bytes", "Content-Type": content_type}
+    for h in ("Content-Length", "Content-Range", "ETag"):
+        v = upstream.headers.get(h)
+        if v:
+            resp_headers[h] = v
+    if upstream.status_code == 416:
+        upstream.close()
+        return Response(status=416, headers=resp_headers)
+
+    status_code = upstream.status_code
+    def generate():
+        try:
+            for chunk in upstream.iter_content(chunk_size=STREAM_CHUNK_SIZE):
+                if chunk:
+                    yield chunk
+        except Exception:
+            logger.exception("stream_drive mid-stream error for %s", file_id)
+        finally:
+            upstream.close()
+    return Response(stream_with_context(generate()), status=status_code, headers=resp_headers)
+
 
 def stream_drive_content(file_id, as_attachment=False):
-    creds = get_credentials()
-    if not creds:
-        logger.error("stream_drive_content: credentials missing")
-        return "Credentials error", 401
-    meta = get_file_metadata(file_id)
-    raw_name = meta.get('name', 'downloaded_file')
-    filename = raw_name.lower()
-    
-    ascii_name = raw_name.encode('ascii', 'ignore').decode('ascii').replace('"', '')
-    
-    url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
-    headers = {"Authorization": f"Bearer {creds.token}"}
-    
-    range_header = request.headers.get('Range', None)
-    if not as_attachment and range_header: 
-        headers['Range'] = range_header
-        
-    req = requests.get(url, headers=headers, stream=True)
-    
-    if not as_attachment and filename.endswith('.srt'):
-        logger.info("stream_drive_content: converting srt to vtt")
-        return Response(srt_to_vtt(req.content), content_type="text/vtt")
-        
-    content_type = req.headers.get("Content-Type")
-    if filename.endswith('.vtt'): content_type = "text/vtt"
-    
-    excluded_headers = ['content-encoding', 'transfer-encoding', 'connection', 'authorization', 'content-disposition']
-    if not as_attachment and filename.endswith('.srt'): 
-        excluded_headers.append('content-length')
-        
-    response_headers = [(n, v) for (n, v) in req.headers.items() if n.lower() not in excluded_headers]
-    
-    disposition = 'attachment' if as_attachment else 'inline'
-    response_headers.append(('Content-Disposition', f'{disposition}; filename="{ascii_name}"'))
-    
-    return Response(
-        stream_with_context(req.iter_content(chunk_size=256*1024)), 
-        status=req.status_code, 
-        headers=response_headers, 
-        content_type=content_type
-    )
+    # Backward-compatible internal wrapper.
+    return stream_drive(file_id)
+
 
 @curl_bp.route('/stream/<filename>')
 def stream_file(filename):
