@@ -1541,3 +1541,90 @@ body {
 .auto-extract-toggle i {
     font-size: .78rem;
 }
+/* =========================================
+   ANDROID TV (D-PAD) & VOLUME BOOST FIXES
+   ========================================= */
+
+/* FIX 1: Har player control par clear focus ring — D-pad user ko dikhe */
+.center-play-btn:focus,
+.controls-container button:focus,
+.custom-ctrl-btn:focus,
+.menu-opt:focus,
+.progress-bg:focus {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+    border-radius: 6px;
+    color: #fff;
+    text-shadow: 0 0 8px rgba(255,255,255,0.6);
+}
+
+.center-play-btn:focus {
+    outline: 3px solid #fff;
+    outline-offset: 4px;
+    background: rgba(0, 0, 0, 0.55);
+    border-color: #fff;
+}
+
+.progress-bg:focus {
+    height: 8px;
+    outline-color: var(--bs-primary);
+    outline-offset: 4px;
+}
+
+.menu-opt:focus {
+    background: rgba(255, 255, 255, 0.18);
+}
+
+/* FIX 2: Volume slider ab D-pad/keyboard FOCUS par bhi khulta hai
+   (pehle sirf :hover — mouse/touch — par khulta tha) */
+.volume-wrapper:focus-within .volume-slider-container,
+.volume-wrapper.slider-open .volume-slider-container {
+    visibility: visible;
+    opacity: 1;
+}
+
+/* FIX 3: Enhanced slider — 0% se 300% (3x) range ke liye */
+.volume-wrapper .volume-slider-container {
+    height: 120px;
+    width: 34px;
+    padding: 10px 0;
+}
+
+/* Live percentage badge (e.g. 100%, 250%) */
+.vol-value-badge {
+    position: absolute;
+    top: -22px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0, 0, 0, 0.85);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: monospace;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(255,255,255,0.25);
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 5;
+}
+
+/* Boost zone (100% ke upar) red me highlight */
+.vol-value-badge.boost {
+    background: var(--bs-danger);
+    border-color: #fff;
+}
+
+#volSlider.boosting {
+    accent-color: var(--bs-danger);
+}
+
+/* 100% marker — normal zone aur boost zone ka divider */
+.vol-boost-mark {
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    bottom: 36%;  /* ≈ 100% point of the 0–300% range */
+    border-top: 1px dashed rgba(255,255,255,0.5);
+    pointer-events: none;
+}
