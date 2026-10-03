@@ -47,6 +47,54 @@ let currentAudioIdx = 0;
 let syncInterval; 
 const SYNC_THRESHOLD = 0.050;
 
+// Volume Boost Configuration
+let audioCtx = null;
+let videoGainNode = null;
+let extGainNode = null;
+let videoGraphReady = false;
+let extGraphReady = false;
+let currentVolume = 1.0;
+const MAX_BOOST = 3.0;
+
+function ensureAudioGraph() {
+    try {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        if (!videoGraphReady && video) {
+            const src = audioCtx.createMediaElementSource(video);
+            videoGainNode = audioCtx.createGain();
+            videoGainNode.gain.value = 1;
+            src.connect(videoGainNode);
+            videoGainNode.connect(audioCtx.destination);
+            videoGraphReady = true;
+        }
+        if (!extGraphReady && externalAudio) {
+            const src = audioCtx.createMediaElementSource(externalAudio);
+            extGainNode = audioCtx.createGain();
+            extGainNode.gain.value = 1;
+            src.connect(extGainNode);
+            extGainNode.connect(audioCtx.destination);
+            extGraphReady = true;
+        }
+    } catch (e) {
+        console.warn('Volume boost unavailable:', e);
+    }
+}
+
+function applyVolume(v) {
+    currentVolume = Math.max(0, Math.min(parseFloat(v) || 0, MAX_BOOST));
+    ensureAudioGraph();
+    const elVol = Math.min(currentVolume, 1.0);
+    const boost = currentVolume > 1.0 ? currentVolume : 1.0;
+    video.volume = elVol;
+    externalAudio.volume = elVol;
+    if (videoGainNode) videoGainNode.gain.setTargetAtTime(boost, audioCtx.currentTime, 0.05);
+    if (extGainNode) extGainNode.gain.setTargetAtTime(boost, audioCtx.currentTime, 0.05);
+    if (volSlider) volSlider.value = currentVolume;
+}
+
 // Skeleton control functions
 function showSkeleton() {
     if (playerSkeleton) {
@@ -590,7 +638,11 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     subOffset = 0;
     updateSubSyncDisplay();
     setupPlayerControls();
-    syncLastPlayedTracking(filename, driveId, audioId, navigationAudioLang);
+    
+    if (typeof syncLastPlayedTracking === 'function') {
+        syncLastPlayedTracking(filename, driveId, audioId, navigationAudioLang);
+    }
+    
     externalAudioActive = false;
     externalAudioTrackKey = null;
     if (navigationAudioLang) {
@@ -624,8 +676,10 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     document.getElementById('currTime').innerText = "00:00";
     document.getElementById('durTime').innerText = "00:00";
     video.playbackRate = 1.0;
-    video.volume = 1.0;
-    volSlider.value = 1.0;
+    
+    // Apply default volume to reset any boost from previous videos
+    applyVolume(1.0);
+    
     zoomIdx = 0;
     subOffset = 0;
     updateSubSyncDisplay();
@@ -1621,10 +1675,11 @@ function fmt(s) {
     }
 }
 
-volSlider.addEventListener('input', (e) => { 
-    video.volume = e.target.value; 
-    if(isExternalAudioActive()) externalAudio.volume = e.target.value;
-});
+if (volSlider) {
+    volSlider.addEventListener('input', (e) => { 
+        applyVolume(e.target.value);
+    });
+}
 
 muteBtn.addEventListener('click', () => { 
     if(isExternalAudioActive()) {
@@ -1637,62 +1692,66 @@ muteBtn.addEventListener('click', () => {
 });
 
 video.addEventListener('loadedmetadata', () => { loadExistingSubs(); });
-document.getElementById('playerModal').addEventListener('hidden.bs.modal', closePlayer);
+if (document.getElementById('playerModal')) {
+    document.getElementById('playerModal').addEventListener('hidden.bs.modal', closePlayer);
+}
 
-document.getElementById('subFileInput').addEventListener('change', async function() {
-    const driveId = video.getAttribute('data-drive-id');
-    const uploadLabel = document.getElementById('subUploadLabel');
-    const bufferingIcon = document.getElementById('bufferingIcon'); 
+if (document.getElementById('subFileInput')) {
+    document.getElementById('subFileInput').addEventListener('change', async function() {
+        const driveId = video.getAttribute('data-drive-id');
+        const uploadLabel = document.getElementById('subUploadLabel');
+        const bufferingIcon = document.getElementById('bufferingIcon'); 
 
-    if(this.files[0] && driveId) {
-        
-        const wasPlaying = !video.paused;
-        video.pause();
-        if(isExternalAudioActive()) externalAudio.pause();
-
-        if(bufferingIcon) bufferingIcon.style.display = 'block'; 
-        
-        const originalIcon = uploadLabel.innerHTML;
-        uploadLabel.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; 
-        uploadLabel.style.pointerEvents = 'none'; 
-
-        const formData = new FormData(); 
-        formData.append('file', this.files[0]);
-
-        try {
-            const res = await fetch(`/upload_sub/${driveId}`, { method: 'POST', body: formData });
-            const data = await res.json();
+        if(this.files[0] && driveId) {
             
-            if(data.success) {
-                video.querySelectorAll('track').forEach(t => t.remove());
-                await loadExistingSubs(driveId); 
+            const wasPlaying = !video.paused;
+            video.pause();
+            if(isExternalAudioActive()) externalAudio.pause();
+
+            if(bufferingIcon) bufferingIcon.style.display = 'block'; 
+            
+            const originalIcon = uploadLabel.innerHTML;
+            uploadLabel.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; 
+            uploadLabel.style.pointerEvents = 'none'; 
+
+            const formData = new FormData(); 
+            formData.append('file', this.files[0]);
+
+            try {
+                const res = await fetch(`/upload_sub/${driveId}`, { method: 'POST', body: formData });
+                const data = await res.json();
                 
-                setTimeout(() => { 
-                    const list = document.getElementById('subListContainer');
-                    if(list && list.lastElementChild) {
-                        list.lastElementChild.click(); 
-                    }
+                if(data.success) {
+                    video.querySelectorAll('track').forEach(t => t.remove());
+                    await loadExistingSubs(driveId); 
                     
-                    if(bufferingIcon) bufferingIcon.style.display = 'none';
-                    if (wasPlaying) {
-                        video.play().then(() => {
-                            if(centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
-                            if(isExternalAudioActive()) playExternalAudioOnce(audioSelectionToken);
-                        }).catch(e => console.log("Auto-resume blocked", e));
-                    }
-                }, 200); 
+                    setTimeout(() => { 
+                        const list = document.getElementById('subListContainer');
+                        if(list && list.lastElementChild) {
+                            list.lastElementChild.click(); 
+                        }
+                        
+                        if(bufferingIcon) bufferingIcon.style.display = 'none';
+                        if (wasPlaying) {
+                            video.play().then(() => {
+                                if(centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+                                if(isExternalAudioActive()) playExternalAudioOnce(audioSelectionToken);
+                            }).catch(e => console.log("Auto-resume blocked", e));
+                        }
+                    }, 200); 
+                }
+            } catch(e) { 
+                console.error("Subtitle upload error:", e);
+                if(bufferingIcon) bufferingIcon.style.display = 'none';
+            } finally { 
+                uploadLabel.innerHTML = originalIcon;
+                uploadLabel.style.pointerEvents = 'auto';
+                toggleMenu('subMenu'); 
+                this.value = ''; 
             }
-        } catch(e) { 
-            console.error("Subtitle upload error:", e);
-            if(bufferingIcon) bufferingIcon.style.display = 'none';
-        } finally { 
-            uploadLabel.innerHTML = originalIcon;
-            uploadLabel.style.pointerEvents = 'auto';
-            toggleMenu('subMenu'); 
-            this.value = ''; 
         }
-    }
-});
+    });
+}
 
 /* ------------------------------------------------------------
  * PLAYER D-PAD FOCUS NAVIGATION
@@ -1927,4 +1986,3 @@ document.addEventListener('keydown', (e) => {
         }
     }
 });
-// =========================================================
