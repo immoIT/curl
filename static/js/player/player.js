@@ -606,12 +606,46 @@ wrapper.addEventListener('pointermove', (e) => {
     isHoveringControls = controls ? controls.matches(':hover') : false;
 });
 
-wrapper.addEventListener('touchstart', () => {
+let touchStartY = 0;
+let initialVol = 1.0;
+
+wrapper.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1) {
+        touchStartY = e.touches[0].clientY;
+        initialVol = currentVolume; // capture current volume before swipe starts
+    }
     clearTimeout(dpadHideTimer);
     dpadHideTimer = null;
     isDpadNavigationActive = false;
     lastDpadInteractionAt = 0;
     isHoveringControls = false;
+}, { passive: true });
+
+wrapper.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 1) {
+        const deltaY = touchStartY - e.touches[0].clientY;
+        
+        // 15px threshold to prevent accidental volume changes during minor touches
+        if (Math.abs(deltaY) > 15) {
+            const height = wrapper.clientHeight || window.innerHeight;
+            // Full screen swipe height equals 300% (3.0) change
+            const volumeChange = (deltaY / height) * 3.0; 
+            let newVol = Math.max(0, Math.min(MAX_BOOST, initialVol + volumeChange));
+            
+            applyVolume(newVol);
+            
+            // Forcefully show volume slider container during swipe
+            const volContainer = document.querySelector('.volume-slider-container');
+            if (volContainer) {
+                volContainer.classList.add('force-visible');
+                clearTimeout(volContainer.hideTimer);
+                volContainer.hideTimer = setTimeout(() => {
+                    volContainer.classList.remove('force-visible');
+                }, 1500);
+            }
+            showControls(2000);
+        }
+    }
 }, { passive: true });
 
 // FIX: Track focus events (essential for D-Pad tracking on buttons)
@@ -1441,14 +1475,13 @@ function resetDpadHideTimer() {
 
 function isPointerOverControls() {
     // Android TV may synthesize :hover/mouseenter for the focused control.
-    // During D-pad navigation that is not real pointer hover and must not
-    // prevent the auto-hide timer from hiding the controls.
     if (isDpadNavigationActive) return false;
 
     try {
-        return controls.matches(':hover');
+        // Agar volume slider ya kisi control k andar active element (focus) hai, toh hide mat karo
+        return controls.matches(':hover') || controls.contains(document.activeElement);
     } catch (_) {
-        return isHoveringControls;
+        return isHoveringControls || controls.contains(document.activeElement);
     }
 }
 
