@@ -1578,15 +1578,29 @@ body {
     opacity: 1 !important;
 }
 
-/* Vertical range: 0% bottom -> 300% top */
+/* Keep drag handling inside the volume control. */
+.volume-wrapper .volume-slider-container {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+/* Vertical range: 0% bottom -> 300% top.
+   JS also maps pointer coordinates against the visible container because
+   rotated native ranges have inconsistent hit-testing in some Android TV/WebView engines. */
 .volume-wrapper #volSlider {
+    position: absolute;
     width: 100px;
     height: 20px;
     margin: 0;
-    transform: rotate(-90deg);
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%) rotate(-90deg);
     transform-origin: center center;
     cursor: pointer;
     accent-color: var(--bs-primary);
+    z-index: 3;
+    touch-action: none;
 }
 
 .volume-wrapper #volSlider.boosting {

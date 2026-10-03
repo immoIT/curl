@@ -239,6 +239,50 @@ function setupVolumeBoostUI() {
         volSlider.addEventListener('focus', () => setVolumeSliderOpen(true));
         volSlider.addEventListener('blur', () => setVolumeSliderOpen(false));
 
+        /*
+         * The range is visually rotated -90deg. Some Android/WebView
+         * implementations calculate pointer coordinates from the original
+         * horizontal box, so the visible knob can disagree with the value.
+         * Map pointer position against the visible vertical container.
+         */
+        if (container && !container.dataset.volumePointerBound) {
+            let draggingVolume = false;
+
+            const setVolumeFromPointer = (clientY) => {
+                const rect = container.getBoundingClientRect();
+                if (!rect.height) return;
+                const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
+                applyVolume(ratio * MAX_BOOST);
+            };
+
+            container.addEventListener('pointerdown', (e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                draggingVolume = true;
+                setVolumeSliderOpen(true);
+                setVolumeFromPointer(e.clientY);
+                try { container.setPointerCapture(e.pointerId); } catch (_) {}
+                e.preventDefault();
+                e.stopPropagation();
+            });
+
+            container.addEventListener('pointermove', (e) => {
+                if (!draggingVolume) return;
+                setVolumeFromPointer(e.clientY);
+                e.preventDefault();
+                e.stopPropagation();
+            });
+
+            const stopVolumePointer = (e) => {
+                if (!draggingVolume) return;
+                draggingVolume = false;
+                try { container.releasePointerCapture(e.pointerId); } catch (_) {}
+            };
+
+            container.addEventListener('pointerup', stopVolumePointer);
+            container.addEventListener('pointercancel', stopVolumePointer);
+            container.dataset.volumePointerBound = '1';
+        }
+
         volSlider.dataset.volumeBoostBound = '1';
     }
 
@@ -787,14 +831,79 @@ wrapper.addEventListener('pointermove', (e) => {
     isHoveringControls = controls ? controls.matches(':hover') : false;
 });
 
-let touchStartY = 0;
-let initialVol = 1.0;
+/* ------------------------------------------------------------
+ * Touch/swipe volume control.
+ *
+ * LEFT  -> volume down
+ * RIGHT -> volume up
+ * UP    -> volume up
+ * DOWN  -> volume down
+ *
+ * The previous implementation only used Y movement, so horizontal
+ * swipes could never change volume.
+ * ------------------------------------------------------------ */
+let gestureStartX = 0;
+let gestureStartY = 0;
+let gestureInitialVol = 1.0;
+let gestureActive = false;
+let gestureAxis = null;
+
+function keepVolumeSliderVisible() {
+    const volContainer = document.querySelector('.volume-slider-container');
+    if (!volContainer) return;
+
+    volContainer.classList.add('force-visible');
+    clearTimeout(volContainer.hideTimer);
+    volContainer.hideTimer = setTimeout(() => {
+        volContainer.classList.remove('force-visible');
+    }, 1500);
+}
+
+function handleVolumeGestureMove(clientX, clientY) {
+    const dx = clientX - gestureStartX;
+    const dy = clientY - gestureStartY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    if (!gestureActive) {
+        if (Math.max(absX, absY) < 18) return false;
+        gestureAxis = absX >= absY ? 'x' : 'y';
+        gestureActive = true;
+    }
+
+    const size = gestureAxis === 'x'
+        ? (wrapper.clientWidth || window.innerWidth)
+        : (wrapper.clientHeight || window.innerHeight);
+
+    if (!size) return false;
+
+    // Horizontal: right = volume up, left = volume down.
+    // Vertical: up = volume up, down = volume down.
+    const delta = gestureAxis === 'x' ? dx : -dy;
+    const volumeChange = (delta / size) * MAX_BOOST;
+    const newVol = Math.max(0, Math.min(MAX_BOOST, gestureInitialVol + volumeChange));
+
+    applyVolume(newVol);
+    keepVolumeSliderVisible();
+    showControls(2000);
+    return true;
+}
 
 wrapper.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1) {
-        touchStartY = e.touches[0].clientY;
-        initialVol = currentVolume; // capture current volume before swipe starts
+    if (e.touches.length !== 1) return;
+
+    const target = e.target;
+    if (target && (target.closest?.('#volSlider') || target.closest?.('.volume-slider-container'))) {
+        return;
     }
+
+    const touch = e.touches[0];
+    gestureStartX = touch.clientX;
+    gestureStartY = touch.clientY;
+    gestureInitialVol = currentVolume;
+    gestureActive = false;
+    gestureAxis = null;
+
     clearTimeout(dpadHideTimer);
     dpadHideTimer = null;
     isDpadNavigationActive = false;
@@ -803,31 +912,35 @@ wrapper.addEventListener('touchstart', (e) => {
 }, { passive: true });
 
 wrapper.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 1) {
-        const deltaY = touchStartY - e.touches[0].clientY;
-        
-        // 15px threshold to prevent accidental volume changes during minor touches
-        if (Math.abs(deltaY) > 15) {
-            const height = wrapper.clientHeight || window.innerHeight;
-            // Full screen swipe height equals 300% (3.0) change
-            const volumeChange = (deltaY / height) * 3.0; 
-            let newVol = Math.max(0, Math.min(MAX_BOOST, initialVol + volumeChange));
-            
-            applyVolume(newVol);
-            
-            // Forcefully show volume slider container during swipe
-            const volContainer = document.querySelector('.volume-slider-container');
-            if (volContainer) {
-                volContainer.classList.add('force-visible');
-                clearTimeout(volContainer.hideTimer);
-                volContainer.hideTimer = setTimeout(() => {
-                    volContainer.classList.remove('force-visible');
-                }, 1500);
-            }
-            showControls(2000);
-        }
+    if (e.touches.length !== 1 || (!gestureStartX && !gestureStartY)) return;
+
+    const target = e.target;
+    if (target && (target.closest?.('#volSlider') || target.closest?.('.volume-slider-container'))) {
+        return;
     }
+
+    const touch = e.touches[0];
+    if (handleVolumeGestureMove(touch.clientX, touch.clientY)) {
+        if (e.cancelable) e.preventDefault();
+    }
+}, { passive: false });
+
+wrapper.addEventListener('touchend', () => {
+    gestureStartX = 0;
+    gestureStartY = 0;
+    gestureInitialVol = currentVolume;
+    gestureActive = false;
+    gestureAxis = null;
 }, { passive: true });
+
+wrapper.addEventListener('touchcancel', () => {
+    gestureStartX = 0;
+    gestureStartY = 0;
+    gestureInitialVol = currentVolume;
+    gestureActive = false;
+    gestureAxis = null;
+}, { passive: true });
+
 
 // FIX: Track focus events (essential for D-Pad tracking on buttons)
 wrapper.addEventListener('focusin', (e) => {
