@@ -1544,3 +1544,98 @@ body {
 .auto-extract-toggle i {
     font-size: .78rem;
 }
+
+
+/* =========================================================
+   VOLUME BOOST — 0% to 300% / Android TV + D-PAD
+   ========================================================= */
+
+.volume-wrapper {
+    position: relative;
+}
+
+.volume-wrapper .volume-slider-container {
+    height: 120px;
+    width: 34px;
+    padding: 10px 0;
+    box-sizing: border-box;
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    visibility: hidden;
+    opacity: 0;
+    margin-bottom: 8px;
+    z-index: 210;
+}
+
+.volume-wrapper.slider-open .volume-slider-container,
+.volume-wrapper .volume-slider-container.force-visible {
+    visibility: visible !important;
+    opacity: 1 !important;
+}
+
+/* Vertical range: 0% bottom -> 300% top */
+.volume-wrapper #volSlider {
+    width: 100px;
+    height: 20px;
+    margin: 0;
+    transform: rotate(-90deg);
+    transform-origin: center center;
+    cursor: pointer;
+    accent-color: var(--bs-primary);
+}
+
+.volume-wrapper #volSlider.boosting {
+    accent-color: var(--bs-danger);
+}
+
+.volume-slider-container .vol-boost-mark {
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    bottom: 36%;
+    border-top: 1px dashed rgba(255,255,255,0.5);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.vol-value-badge {
+    position: absolute;
+    top: -22px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.85);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: monospace;
+    line-height: 1.2;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(255,255,255,0.25);
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 5;
+}
+
+.vol-value-badge.boost {
+    background: var(--bs-danger);
+    border-color: #fff;
+}
+
+.volume-wrapper:focus-within .volume-slider-container,
+.volume-wrapper:hover .volume-slider-container {
+    visibility: visible;
+    opacity: 1;
+}
+
+@media (max-width: 768px) {
+    .volume-wrapper .volume-slider-container {
+        height: 110px;
+        width: 32px;
+    }
+}

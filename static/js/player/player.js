@@ -55,13 +55,20 @@ let videoGraphReady = false;
 let extGraphReady = false;
 let currentVolume = 1.0;
 const MAX_BOOST = 3.0;
+const VOLUME_STEP = 0.05;
 
 function ensureAudioGraph() {
     try {
         if (!audioCtx) {
-            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextCtor) throw new Error('Web Audio API unavailable');
+            audioCtx = new AudioContextCtor();
         }
-        if (audioCtx.state === 'suspended') audioCtx.resume();
+
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+        }
+
         if (!videoGraphReady && video) {
             const src = audioCtx.createMediaElementSource(video);
             videoGainNode = audioCtx.createGain();
@@ -70,6 +77,7 @@ function ensureAudioGraph() {
             videoGainNode.connect(audioCtx.destination);
             videoGraphReady = true;
         }
+
         if (!extGraphReady && externalAudio) {
             const src = audioCtx.createMediaElementSource(externalAudio);
             extGainNode = audioCtx.createGain();
@@ -83,16 +91,189 @@ function ensureAudioGraph() {
     }
 }
 
+function resumeAudioContext() {
+    if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+    }
+}
+
+function updateVolumeUI() {
+    const badge = document.getElementById('volValueBadge');
+    if (badge) {
+        badge.textContent = Math.round(currentVolume * 100) + '%';
+        badge.classList.toggle('boost', currentVolume > 1.0);
+    }
+
+    if (volSlider) {
+        volSlider.value = String(currentVolume);
+        volSlider.classList.toggle('boosting', currentVolume > 1.0);
+    }
+
+    updateMuteIcon();
+}
+
+function updateMuteIcon() {
+    if (!muteBtn) return;
+
+    const icon = muteBtn.querySelector('i');
+    if (!icon) return;
+
+    const isMuted = video?.muted || currentVolume === 0 ||
+        (isExternalAudioActive() && externalAudio?.muted);
+
+    icon.className = isMuted
+        ? 'fas fa-volume-off'
+        : (currentVolume > 1.0 ? 'fas fa-volume-up' : 'fas fa-volume-down');
+}
+
 function applyVolume(v) {
     currentVolume = Math.max(0, Math.min(parseFloat(v) || 0, MAX_BOOST));
-    ensureAudioGraph();
+
+    // Keep native media audio untouched at 0–100%. Create the Web Audio
+    // graph only when boost (>100%) is actually requested.
+    if (currentVolume > 1.0) {
+        ensureAudioGraph();
+    }
+    resumeAudioContext();
+
     const elVol = Math.min(currentVolume, 1.0);
     const boost = currentVolume > 1.0 ? currentVolume : 1.0;
-    video.volume = elVol;
-    externalAudio.volume = elVol;
-    if (videoGainNode) videoGainNode.gain.setTargetAtTime(boost, audioCtx.currentTime, 0.05);
-    if (extGainNode) extGainNode.gain.setTargetAtTime(boost, audioCtx.currentTime, 0.05);
-    if (volSlider) volSlider.value = currentVolume;
+
+    if (video) video.volume = elVol;
+    if (externalAudio) externalAudio.volume = elVol;
+
+    if (videoGainNode && audioCtx) {
+        videoGainNode.gain.setTargetAtTime(boost, audioCtx.currentTime, 0.05);
+    }
+    if (extGainNode && audioCtx) {
+        extGainNode.gain.setTargetAtTime(boost, audioCtx.currentTime, 0.05);
+    }
+
+    // Moving the slider above 0 also restores audio if it was muted.
+    if (currentVolume > 0) {
+        if (video?.muted) video.muted = false;
+        if (externalAudio?.muted) externalAudio.muted = false;
+    }
+
+    updateVolumeUI();
+}
+
+function nudgeVolume(delta) {
+    applyVolume(currentVolume + delta);
+}
+
+function toggleMute() {
+    const shouldMute = !(video?.muted || (isExternalAudioActive() && externalAudio?.muted));
+
+    if (video) video.muted = shouldMute;
+    if (externalAudio && isExternalAudioActive()) externalAudio.muted = shouldMute;
+
+    if (videoGainNode && audioCtx) {
+        videoGainNode.gain.setTargetAtTime(
+            shouldMute ? 0 : (currentVolume > 1 ? currentVolume : 1),
+            audioCtx.currentTime,
+            0.01
+        );
+    }
+    if (extGainNode && audioCtx) {
+        extGainNode.gain.setTargetAtTime(
+            shouldMute ? 0 : (currentVolume > 1 ? currentVolume : 1),
+            audioCtx.currentTime,
+            0.01
+        );
+    }
+
+    updateVolumeUI();
+}
+
+function setVolumeSliderOpen(open) {
+    const base = volSlider || muteBtn;
+    if (!base || !base.closest) return;
+    const wrap = base.closest('.volume-wrapper');
+    if (wrap) wrap.classList.toggle('slider-open', !!open);
+}
+
+function setupVolumeBoostUI() {
+    if (!volSlider) return;
+
+    // Force the range to the full 0–300% volume range.
+    volSlider.min = '0';
+    volSlider.max = String(MAX_BOOST);
+    volSlider.step = String(VOLUME_STEP);
+    volSlider.value = String(currentVolume);
+
+    const container =
+        volSlider.closest('.volume-slider-container') ||
+        volSlider.parentElement;
+
+    if (container) {
+        container.classList.add('volume-boost-enabled');
+        if (getComputedStyle(container).position === 'static') {
+            container.style.position = 'absolute';
+        }
+
+        if (!document.getElementById('volValueBadge')) {
+            const badge = document.createElement('div');
+            badge.id = 'volValueBadge';
+            badge.className = 'vol-value-badge';
+            container.appendChild(badge);
+        }
+
+        if (!container.querySelector('.vol-boost-mark')) {
+            const mark = document.createElement('div');
+            mark.className = 'vol-boost-mark';
+            mark.title = '100%';
+            container.appendChild(mark);
+        }
+    }
+
+    // Prevent duplicate listeners if setupPlayerControls() is called repeatedly.
+    if (!volSlider.dataset.volumeBoostBound) {
+        volSlider.addEventListener('input', () => {
+            applyVolume(parseFloat(volSlider.value));
+        });
+        volSlider.addEventListener('change', () => {
+            applyVolume(parseFloat(volSlider.value));
+        });
+
+        volSlider.addEventListener('focus', () => setVolumeSliderOpen(true));
+        volSlider.addEventListener('blur', () => setVolumeSliderOpen(false));
+
+        volSlider.dataset.volumeBoostBound = '1';
+    }
+
+    if (muteBtn && !muteBtn.dataset.volumeBoostBound) {
+        muteBtn.addEventListener('focus', () => setVolumeSliderOpen(true));
+        muteBtn.addEventListener('blur', () => setVolumeSliderOpen(false));
+
+        muteBtn.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                e.stopPropagation();
+                nudgeVolume(VOLUME_STEP);
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+                e.preventDefault();
+                e.stopPropagation();
+                nudgeVolume(-VOLUME_STEP);
+            }
+        });
+
+        muteBtn.dataset.volumeBoostBound = '1';
+    }
+
+    if (!document.documentElement.dataset.volumeBoostGestures) {
+        ['pointerdown', 'keydown', 'touchstart'].forEach(evt => {
+            document.addEventListener(evt, resumeAudioContext, { passive: true });
+        });
+        document.documentElement.dataset.volumeBoostGestures = '1';
+    }
+
+    updateVolumeUI();
+}
+
+function initVolumeBoost() {
+    setupVolumeBoostUI();
+    applyVolume(1.0);
 }
 
 // Skeleton control functions
@@ -1708,21 +1889,23 @@ function fmt(s) {
     }
 }
 
-if (volSlider) {
-    volSlider.addEventListener('input', (e) => { 
-        applyVolume(e.target.value);
-    });
-}
+initVolumeBoost();
 
-muteBtn.addEventListener('click', () => { 
-    if(isExternalAudioActive()) {
-        externalAudio.muted = !externalAudio.muted;
-        muteBtn.innerHTML = externalAudio.muted ? '<i class="fas fa-volume-mute"></i>' : '<i class="fas fa-volume-up"></i>';
-    } else {
-        video.muted = !video.muted;
-        muteBtn.innerHTML = video.muted ? '<i class="fas fa-volume-mute"></i>' : '<i class="fas fa-volume-up"></i>';
-    }
-});
+// Public API for the rest of the player.
+window.BoltVolume = {
+    applyVolume,
+    nudgeVolume,
+    toggleMute,
+    get: () => currentVolume,
+    MAX_BOOST
+};
+
+if (video) {
+    video.addEventListener('volumechange', updateVolumeUI);
+}
+if (externalAudio) {
+    externalAudio.addEventListener('volumechange', updateVolumeUI);
+}
 
 video.addEventListener('loadedmetadata', () => { loadExistingSubs(); });
 if (document.getElementById('playerModal')) {
@@ -1907,6 +2090,25 @@ if (controls) {
     playerMenuObserver.observe(controls, { childList: true, subtree: true });
     normalizePopupMenuFocus();
 }
+
+/* ------------------------------------------------------------
+ * Hardware volume keys (Android TV remote / keyboard).
+ * ------------------------------------------------------------ */
+document.addEventListener('keydown', (e) => {
+    const playerModalEl = document.getElementById('playerModal');
+    if (!playerModalEl || !playerModalEl.classList.contains('show')) return;
+
+    if (e.key === 'AudioVolumeUp') {
+        e.preventDefault();
+        nudgeVolume(VOLUME_STEP);
+    } else if (e.key === 'AudioVolumeDown') {
+        e.preventDefault();
+        nudgeVolume(-VOLUME_STEP);
+    } else if (e.key === 'AudioVolumeMute') {
+        e.preventDefault();
+        toggleMute();
+    }
+});
 
 /* ------------------------------------------------------------
  * Explicit directional handling for TV/Android D-pad.
