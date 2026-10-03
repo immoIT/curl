@@ -15,6 +15,7 @@ import json
 import mimetypes
 import psutil
 import threading
+import queue
 import tempfile
 import yt_dlp
 import io
@@ -76,7 +77,10 @@ SCOPES = ['https://www.googleapis.com/auth/drive']
 
 STREAM_CHUNK_SIZE = 1024 * 1024
 STREAM_CONNECT_TIMEOUT = 10
-STREAM_READ_TIMEOUT = 60
+STREAM_READ_TIMEOUT = 15
+STREAM_MAX_RETRIES = 5
+STREAM_RETRY_CHUNKS = 4
+PREFETCH_QUEUE_SIZE = 12
 METADATA_CACHE_TTL = 300
 METADATA_CACHE_MAX = 200
 
@@ -1579,119 +1583,221 @@ def _srt_response(file_id):
             file_id
         )
         return Response("Subtitle conversion failed", status=500)
+def _parse_content_range(value):
+    m = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", value or "")
+    if not m:
+        return None
+    total = None if m.group(3) == "*" else int(m.group(3))
+    return int(m.group(1)), int(m.group(2)) + 1, total
+
+
+def _put_chunk(q, chunk, stop_event):
+    while not stop_event.is_set():
+        try:
+            q.put(chunk, timeout=1.0)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+def _finish_reader(q, stop_event):
+    while not stop_event.is_set():
+        try:
+            q.put(None, timeout=1.0)
+            return
+        except queue.Full:
+            continue
+
+
+def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial):
+    upstream = initial
+    offset = start
+    attempts = 0
+    try:
+        while offset < end and not stop_event.is_set():
+            skip = 0
+            if upstream is None:
+                headers = dict(base_headers)
+                headers["Range"] = f"bytes={offset}-{end - 1}"
+                upstream = _open_upstream(file_id, headers)
+                if upstream is None:
+                    attempts += 1
+                    if attempts >= STREAM_MAX_RETRIES:
+                        logger.error("stream_drive resume connect failed for %s at %d", file_id, offset)
+                        return
+                    stop_event.wait(min(0.5 * attempts, 3.0))
+                    continue
+                if upstream.status_code == 401:
+                    upstream.close(); upstream = None
+                    refreshed = _refresh_auth_headers()
+                    if refreshed:
+                        base_headers.update(refreshed)
+                    attempts += 1
+                    if attempts >= STREAM_MAX_RETRIES:
+                        return
+                    continue
+                if upstream.status_code not in (200, 206):
+                    logger.error("stream_drive resume status %s for %s", upstream.status_code, file_id)
+                    upstream.close(); upstream = None
+                    attempts += 1
+                    if attempts >= STREAM_MAX_RETRIES:
+                        return
+                    stop_event.wait(min(0.5 * attempts, 3.0))
+                    continue
+                if upstream.status_code == 200:
+                    skip = offset
+                else:
+                    parsed = _parse_content_range(upstream.headers.get("Content-Range"))
+                    if parsed:
+                        got = parsed[0]
+                        if got > offset:
+                            upstream.close(); upstream = None
+                            attempts += 1
+                            if attempts >= STREAM_MAX_RETRIES:
+                                return
+                            stop_event.wait(min(0.5 * attempts, 3.0))
+                            continue
+                        skip = offset - got
+            served_chunks = 0
+            try:
+                for chunk in upstream.iter_content(chunk_size=STREAM_CHUNK_SIZE):
+                    if stop_event.is_set():
+                        return
+                    if not chunk:
+                        continue
+                    if skip:
+                        if skip >= len(chunk):
+                            skip -= len(chunk); continue
+                        chunk = chunk[skip:]; skip = 0
+                    if offset + len(chunk) > end:
+                        chunk = chunk[:end - offset]
+                    if not chunk:
+                        break
+                    offset += len(chunk); served_chunks += 1
+                    if not _put_chunk(q, chunk, stop_event):
+                        return
+                    if offset >= end:
+                        return
+                if served_chunks >= STREAM_RETRY_CHUNKS:
+                    attempts = 0
+                upstream.close(); upstream = None
+                attempts += 1
+                if attempts >= STREAM_MAX_RETRIES:
+                    logger.error("stream_drive early EOF for %s at %d", file_id, offset)
+                    return
+                stop_event.wait(min(0.5 * attempts, 3.0))
+            except Exception:
+                logger.exception("stream_drive mid-stream error for %s at offset %d, reconnecting", file_id, offset)
+                try: upstream.close()
+                except Exception: pass
+                upstream = None
+                attempts = 1 if served_chunks >= STREAM_RETRY_CHUNKS else attempts + 1
+                if attempts >= STREAM_MAX_RETRIES:
+                    logger.error("stream_drive giving up for %s at offset %d", file_id, offset)
+                    return
+                stop_event.wait(min(0.5 * attempts, 3.0))
+    finally:
+        try:
+            if upstream is not None: upstream.close()
+        except Exception: pass
+        _finish_reader(q, stop_event)
+
+
+def _prefetch_generator(file_id, base_headers, start, end, initial):
+    q = queue.Queue(maxsize=PREFETCH_QUEUE_SIZE)
+    stop_event = threading.Event()
+    threading.Thread(target=_resumable_reader, args=(file_id, base_headers, start, end, q, stop_event, initial), daemon=True).start()
+    try:
+        while True:
+            item = q.get()
+            if item is None:
+                return
+            yield item
+    finally:
+        stop_event.set()
+        while True:
+            try: q.get_nowait()
+            except queue.Empty: break
+
+
 def _stream_drive_response(file_id, as_attachment=False):
     if request.method == "HEAD" and not as_attachment:
         meta = _get_stream_metadata(file_id)
         size = str(meta.get("size") or "")
-        headers = {
-            "Accept-Ranges": "bytes",
-            "Content-Type": meta.get("mimeType") or "application/octet-stream",
-        }
-        if size.isdigit():
-            headers["Content-Length"] = size
+        headers = {"Accept-Ranges": "bytes", "Content-Type": meta.get("mimeType") or "application/octet-stream"}
+        if size.isdigit(): headers["Content-Length"] = size
         return Response(status=200, headers=headers)
     auth = _stream_auth_headers()
     if not auth:
         return Response("Drive authentication unavailable", status=503)
-    fwd = {
-        "Authorization": auth["Authorization"],
-        "Accept-Encoding": "identity",
-    }
+    base_fwd = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
+    fwd = dict(base_fwd)
     range_header = request.headers.get("Range")
-    if range_header and not as_attachment:
-        fwd["Range"] = range_header
+    if range_header and not as_attachment: fwd["Range"] = range_header
     if_range = request.headers.get("If-Range")
-    if if_range and not as_attachment:
-        fwd["If-Range"] = if_range
+    if if_range and not as_attachment: fwd["If-Range"] = if_range
     upstream = _open_upstream(file_id, fwd)
     if upstream is not None and upstream.status_code == 401:
-        upstream.close()
-        refreshed = _refresh_auth_headers()
-        if not refreshed:
-            return Response("Drive authentication unavailable", status=503)
-        fwd.update(refreshed)
+        upstream.close(); refreshed = _refresh_auth_headers()
+        if not refreshed: return Response("Drive authentication unavailable", status=503)
+        base_fwd.update(refreshed); fwd = dict(base_fwd)
+        if range_header and not as_attachment: fwd["Range"] = range_header
+        if if_range and not as_attachment: fwd["If-Range"] = if_range
         upstream = _open_upstream(file_id, fwd)
-    if upstream is None:
-        return Response("Drive connection failed", status=502)
+    if upstream is None: return Response("Drive connection failed", status=502)
     if upstream.status_code == 404:
-        upstream.close()
-        return Response("File not found", status=404)
+        upstream.close(); return Response("File not found", status=404)
     if upstream.status_code not in (200, 206, 416):
-        code = upstream.status_code
-        upstream.close()
-        logger.error(
-            "stream_drive upstream status %s for %s",
-            code,
-            file_id
-        )
+        code = upstream.status_code; upstream.close()
+        logger.error("stream_drive upstream status %s for %s", code, file_id)
         return Response("Drive error", status=502)
-    logger.debug(
-        "stream_drive %s range=%s -> %s",
-        file_id,
-        range_header,
-        upstream.status_code
-    )
-    ctype = (
-        upstream.headers.get("Content-Type") or ""
-    ).split(";")[0].strip().lower()
+    ctype = (upstream.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     meta = None
     if not (ctype.startswith("video/") or ctype.startswith("audio/")):
         meta = _get_stream_metadata(file_id)
         if (meta.get("name") or "").lower().endswith(".srt"):
-            upstream.close()
-            return _srt_response(file_id)
+            upstream.close(); return _srt_response(file_id)
     content_type = upstream.headers.get("Content-Type")
-    if (
-        not content_type
-        or content_type.split(";")[0].strip().lower()
-        == "application/octet-stream"
-    ):
-        if meta is None:
-            meta = _get_stream_metadata(file_id)
+    if not content_type or content_type.split(";")[0].strip().lower() == "application/octet-stream":
+        if meta is None: meta = _get_stream_metadata(file_id)
         content_type = meta.get("mimeType") or "application/octet-stream"
-    resp_headers = {
-        "Accept-Ranges": "bytes",
-        "Content-Type": content_type,
-    }
+    resp_headers = {"Accept-Ranges": "bytes", "Content-Type": content_type}
     for h in ("Content-Length", "Content-Range", "ETag"):
         v = upstream.headers.get(h)
-        if v:
-            resp_headers[h] = v
+        if v: resp_headers[h] = v
     if as_attachment:
-        if meta is None:
-            meta = _get_stream_metadata(file_id)
+        if meta is None: meta = _get_stream_metadata(file_id)
         raw_name = meta.get("name") or "downloaded_file"
-        ascii_name = (
-            raw_name.encode("ascii", "ignore")
-            .decode("ascii")
-            .replace('"', "")
-        )
-        resp_headers["Content-Disposition"] = (
-            f'attachment; filename="{ascii_name}"'
-        )
+        ascii_name = raw_name.encode("ascii", "ignore").decode("ascii").replace('"', "")
+        resp_headers["Content-Disposition"] = f'attachment; filename="{ascii_name}"'
     if upstream.status_code == 416:
-        upstream.close()
-        return Response(status=416, headers=resp_headers)
+        upstream.close(); return Response(status=416, headers=resp_headers)
     status_code = upstream.status_code
-    def generate():
-        try:
-            for chunk in upstream.iter_content(
-                chunk_size=STREAM_CHUNK_SIZE
-            ):
-                if chunk:
-                    yield chunk
-        except Exception:
-            logger.exception(
-                "stream_drive mid-stream error for %s",
-                file_id
-            )
-        finally:
-            upstream.close()
-    return Response(
-        stream_with_context(generate()),
-        status=status_code,
-        headers=resp_headers,
-    )
+    start, end = 0, 0
+    if status_code == 206:
+        parsed = _parse_content_range(upstream.headers.get("Content-Range"))
+        if parsed: start, end, _total = parsed
+    else:
+        try: end = int(upstream.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError): end = 0
+    if end <= start:
+        if meta is None: meta = _get_stream_metadata(file_id)
+        try: total = int(meta.get("size") or 0)
+        except (TypeError, ValueError): total = 0
+        if total > 0:
+            if status_code == 206 and start: end = total
+            else: start, end = 0, total
+    if end <= start:
+        def simple_passthrough():
+            try:
+                for chunk in upstream.iter_content(chunk_size=STREAM_CHUNK_SIZE):
+                    if chunk: yield chunk
+            except Exception: logger.exception("stream_drive mid-stream error for %s", file_id)
+            finally: upstream.close()
+        return Response(stream_with_context(simple_passthrough()), status=status_code, headers=resp_headers)
+    return Response(stream_with_context(_prefetch_generator(file_id, base_fwd, start, end, upstream)), status=status_code, headers=resp_headers)
+
 @curl_bp.route('/stream/<filename>')
 
 # ============================================================================
