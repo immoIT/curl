@@ -247,19 +247,46 @@ function setupVolumeBoostUI() {
          */
         if (container && !container.dataset.volumePointerBound) {
             let draggingVolume = false;
+            let dragStartX = 0;
+            let dragStartY = 0;
+            let dragStartVol = 1.0;
+            let dragAxis = null;
 
-            const setVolumeFromPointer = (clientY) => {
+            // Tap = jump to the tapped height. Swipe = dominant axis controls
+            // volume: swipe right = up, swipe left = down, swipe up = up,
+            // swipe down = down.
+            const setVolumeFromPointer = (clientX, clientY) => {
                 const rect = container.getBoundingClientRect();
-                if (!rect.height) return;
-                const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
-                applyVolume(ratio * MAX_BOOST);
+                if (!rect.height || !rect.width) return;
+
+                const dx = clientX - dragStartX;
+                const dy = clientY - dragStartY;
+
+                if (!dragAxis) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) {
+                        // Treat as a tap: map the vertical position directly.
+                        const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
+                        applyVolume(ratio * MAX_BOOST);
+                        return;
+                    }
+                    dragAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+                }
+
+                const size = dragAxis === 'x' ? rect.width : rect.height;
+                const delta = dragAxis === 'x' ? dx : -dy;
+                if (!size) return;
+                applyVolume(dragStartVol + (delta / size) * MAX_BOOST);
             };
 
             container.addEventListener('pointerdown', (e) => {
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
                 draggingVolume = true;
+                dragStartX = e.clientX;
+                dragStartY = e.clientY;
+                dragStartVol = currentVolume;
+                dragAxis = null;
                 setVolumeSliderOpen(true);
-                setVolumeFromPointer(e.clientY);
+                setVolumeFromPointer(e.clientX, e.clientY);
                 try { container.setPointerCapture(e.pointerId); } catch (_) {}
                 e.preventDefault();
                 e.stopPropagation();
@@ -267,7 +294,7 @@ function setupVolumeBoostUI() {
 
             container.addEventListener('pointermove', (e) => {
                 if (!draggingVolume) return;
-                setVolumeFromPointer(e.clientY);
+                setVolumeFromPointer(e.clientX, e.clientY);
                 e.preventDefault();
                 e.stopPropagation();
             });
@@ -280,6 +307,53 @@ function setupVolumeBoostUI() {
 
             container.addEventListener('pointerup', stopVolumePointer);
             container.addEventListener('pointercancel', stopVolumePointer);
+
+            // Touch swipe on the vertical seekbar: swipe left = volume down,
+            // swipe right = volume up (vertical swipes also work). This covers
+            // Android TV WebViews where the rotated native range mis-reports
+            // pointer coordinates but still delivers touch events.
+            let volTouchStartX = 0;
+            let volTouchStartY = 0;
+            let volTouchStartVol = 1.0;
+            let volTouchAxis = null;
+
+            container.addEventListener('touchstart', (e) => {
+                if (e.touches.length !== 1) return;
+                const t = e.touches[0];
+                volTouchStartX = t.clientX;
+                volTouchStartY = t.clientY;
+                volTouchStartVol = currentVolume;
+                volTouchAxis = null;
+                setVolumeSliderOpen(true);
+            }, { passive: true });
+
+            container.addEventListener('touchmove', (e) => {
+                if (e.touches.length !== 1) return;
+                if (e.cancelable) e.preventDefault();
+                const t = e.touches[0];
+                const dx = t.clientX - volTouchStartX;
+                const dy = t.clientY - volTouchStartY;
+
+                if (!volTouchAxis) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+                    volTouchAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+                }
+
+                const rect = container.getBoundingClientRect();
+                const size = volTouchAxis === 'x' ? rect.width : rect.height;
+                const delta = volTouchAxis === 'x' ? dx : -dy;
+                if (!size) return;
+
+                applyVolume(Math.max(0, Math.min(MAX_BOOST, volTouchStartVol + (delta / size) * MAX_BOOST)));
+            }, { passive: false });
+
+            container.addEventListener('touchend', () => {
+                volTouchStartX = 0;
+                volTouchStartY = 0;
+                volTouchStartVol = currentVolume;
+                volTouchAxis = null;
+            }, { passive: true });
+
             container.dataset.volumePointerBound = '1';
         }
 
@@ -2240,9 +2314,13 @@ document.addEventListener('keydown', (e) => {
     const current = document.activeElement;
     const isRange = current instanceof HTMLInputElement && current.type === 'range';
 
-    // Volume slider: keep native Up/Down volume behavior. Left/Right leave
-    // the slider and move to the neighbouring player control.
-    if (isRange && (key === 'ArrowUp' || key === 'ArrowDown')) {
+    // Volume slider is vertical: while it has focus, every arrow direction
+    // adjusts volume (Up/Right = up, Down/Left = down). Left/Right no longer
+    // steal focus away, so a TV remote can sweep 0-300% without leaving it.
+    if (isRange && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        nudgeVolume((key === 'ArrowUp' || key === 'ArrowRight') ? VOLUME_STEP : -VOLUME_STEP);
         resetDpadHideTimer();
         return;
     }
