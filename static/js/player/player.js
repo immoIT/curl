@@ -47,6 +47,199 @@ let currentAudioIdx = 0;
 let syncInterval; 
 const SYNC_THRESHOLD = 0.050;
 
+// Rate-limit & network stream recovery state
+const MAX_VIDEO_RECONNECT_ATTEMPTS = 6;
+const MAX_AUDIO_RECONNECT_ATTEMPTS = 4;
+const STALL_WATCHDOG_MS = 6500;
+let videoReconnectAttempts = 0;
+let videoReconnectTimer = null;
+let videoStallTimer = null;
+let videoStablePlaybackTimer = null;
+let isReconnectingVideo = false;
+let activeRecoveryMetaHandler = null;
+
+let audioReconnectAttempts = 0;
+let audioReconnectTimer = null;
+
+function computeClientBackoffMs(attempt) {
+    // Instant first reconnect (~250ms), exponential backoff capped at 4s + jitter
+    const base = Math.min(250 * Math.pow(2, Math.max(0, attempt - 1)), 4000);
+    return base + Math.floor(Math.random() * 250);
+}
+
+function clearVideoStallWatchdog() {
+    if (videoStallTimer) {
+        clearTimeout(videoStallTimer);
+        videoStallTimer = null;
+    }
+}
+
+function resetVideoRecoveryState() {
+    if (videoReconnectTimer) {
+        clearTimeout(videoReconnectTimer);
+        videoReconnectTimer = null;
+    }
+    if (videoStablePlaybackTimer) {
+        clearTimeout(videoStablePlaybackTimer);
+        videoStablePlaybackTimer = null;
+    }
+    if (activeRecoveryMetaHandler) {
+        video.removeEventListener('loadedmetadata', activeRecoveryMetaHandler);
+        activeRecoveryMetaHandler = null;
+    }
+    clearVideoStallWatchdog();
+    videoReconnectAttempts = 0;
+    isReconnectingVideo = false;
+}
+
+function clearAudioReconnectTimer() {
+    if (audioReconnectTimer) {
+        clearTimeout(audioReconnectTimer);
+        audioReconnectTimer = null;
+    }
+    audioReconnectAttempts = 0;
+}
+
+function armVideoStallWatchdog() {
+    clearVideoStallWatchdog();
+    if (video.paused || video.ended || isReconnectingVideo) return;
+    const driveId = video.getAttribute('data-drive-id');
+    if (!driveId) return;
+
+    const snapshotTime = video.currentTime;
+    videoStallTimer = setTimeout(() => {
+        videoStallTimer = null;
+        if (video.paused || video.ended || isReconnectingVideo) return;
+        const stalledAtSameFrame = Math.abs(video.currentTime - snapshotTime) < 0.05;
+        if (video.readyState < 3 && stalledAtSameFrame) {
+            scheduleVideoReconnect('stall');
+        }
+    }, STALL_WATCHDOG_MS);
+}
+
+function scheduleVideoReconnect(reason = 'error') {
+    const driveId = video.getAttribute('data-drive-id');
+    const filename = videoTitle ? videoTitle.innerText : '';
+    if (!driveId && !filename) return;
+    if (videoReconnectTimer) return; // Already scheduled
+
+    if (videoReconnectAttempts >= MAX_VIDEO_RECONNECT_ATTEMPTS) {
+        isReconnectingVideo = false;
+        setPlayerSyncing(false);
+        hideSkeleton();
+        showToast("Stream interrupted by Drive rate limit. Tap play to retry.", "danger");
+        return;
+    }
+
+    videoReconnectAttempts += 1;
+    isReconnectingVideo = true;
+    clearVideoStallWatchdog();
+
+    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
+    const savedResume = parseFloat(localStorage.getItem(storageKey) || '0');
+    const resumeTime = video.currentTime > 0 ? video.currentTime : (Number.isFinite(savedResume) ? savedResume : 0);
+    const shouldResumePlay = !video.paused || !!video.wasPlayingBeforeSeek || reason === 'stall';
+    const delayMs = computeClientBackoffMs(videoReconnectAttempts);
+
+    // Keep the last decoded video frame visible during quick retries (attempts 1-2);
+    // only show buffering indicator without blanking the screen unless retries persist.
+    const bufferingIcon = document.getElementById('bufferingIcon');
+    if (bufferingIcon) bufferingIcon.style.display = 'block';
+    if (videoReconnectAttempts >= 3 && resumeTime === 0) {
+        showSkeleton();
+    }
+
+    videoReconnectTimer = setTimeout(() => {
+        videoReconnectTimer = null;
+        if (!document.getElementById('playerModal')?.classList.contains('show')) {
+            resetVideoRecoveryState();
+            return;
+        }
+
+        const refreshedUrl = driveId
+            ? `/stream_drive/${driveId}?t=${Date.now()}&r=${videoReconnectAttempts}`
+            : `/stream/${encodeURIComponent(filename)}?t=${Date.now()}&r=${videoReconnectAttempts}`;
+
+        video.wasPlayingBeforeSeek = shouldResumePlay;
+
+        if (activeRecoveryMetaHandler) {
+            video.removeEventListener('loadedmetadata', activeRecoveryMetaHandler);
+            activeRecoveryMetaHandler = null;
+        }
+
+        const onRecoveredMeta = () => {
+            video.removeEventListener('loadedmetadata', onRecoveredMeta);
+            if (activeRecoveryMetaHandler === onRecoveredMeta) {
+                activeRecoveryMetaHandler = null;
+            }
+            if (resumeTime > 0 && (!Number.isFinite(video.duration) || resumeTime < video.duration)) {
+                try {
+                    video.currentTime = resumeTime;
+                } catch (e) {}
+            }
+            if (isExternalAudioActive()) {
+                externalAudio.currentTime = resumeTime;
+            }
+            if (shouldResumePlay) {
+                video.play().then(() => {
+                    isReconnectingVideo = false;
+                    setPlayerSyncing(false);
+                    hideSkeleton();
+                    if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
+                    if (isExternalAudioActive()) {
+                        playExternalAudioOnce(audioSelectionToken);
+                    }
+                }).catch(() => {
+                    isReconnectingVideo = false;
+                    setPlayerSyncing(false);
+                    hideSkeleton();
+                    showControls();
+                });
+            } else {
+                isReconnectingVideo = false;
+                setPlayerSyncing(false);
+                hideSkeleton();
+            }
+        };
+
+        activeRecoveryMetaHandler = onRecoveredMeta;
+        video.addEventListener('loadedmetadata', onRecoveredMeta);
+        video.src = refreshedUrl;
+        video.load();
+    }, delayMs);
+}
+
+function scheduleAudioReconnect(selectionToken) {
+    if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || !externalAudioTrackKey) {
+        return;
+    }
+    if (audioReconnectTimer) return;
+    if (audioReconnectAttempts >= MAX_AUDIO_RECONNECT_ATTEMPTS) return;
+
+    audioReconnectAttempts += 1;
+    const trackKey = externalAudioTrackKey;
+    const delayMs = computeClientBackoffMs(audioReconnectAttempts);
+
+    audioReconnectTimer = setTimeout(() => {
+        audioReconnectTimer = null;
+        if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || externalAudioTrackKey !== trackKey) {
+            return;
+        }
+        externalAudio.src = `/stream_drive/${trackKey}?t=${Date.now()}&r=${audioReconnectAttempts}`;
+        externalAudio.load();
+        const onAudioRecovered = () => {
+            externalAudio.removeEventListener('canplay', onAudioRecovered);
+            if (selectionToken !== audioSelectionToken || !isExternalAudioActive()) return;
+            externalAudio.currentTime = video.currentTime;
+            externalAudio.playbackRate = video.playbackRate;
+            if (!video.paused) {
+                playExternalAudioOnce(selectionToken);
+            }
+        };
+        externalAudio.addEventListener('canplay', onAudioRecovered);
+    }, delayMs);
+}
+
 // Skeleton control functions
 function showSkeleton() {
     if (playerSkeleton) {
@@ -188,6 +381,7 @@ function isExternalAudioActive() {
 }
 
 function stopExternalAudio(resetSource = true) {
+    clearAudioReconnectTimer();
     externalAudioActive = false;
     externalAudioTrackKey = null;
     try { externalAudio.pause(); } catch (e) {}
@@ -267,27 +461,41 @@ async function selectAudioTrack(trackObj, element) {
         return;
     }
 
-    const audioSrc = `/stream_drive/${trackObj.driveId}`;
     externalAudioTrackKey = selectedTrackKey;
     externalAudioActive = true;
-    externalAudio.src = audioSrc;
-    externalAudio.load();
     video.muted = true;
 
-    const audioReady = new Promise((resolve, reject) => {
-        const onReady = () => {
-            externalAudio.removeEventListener('canplay', onReady);
-            externalAudio.removeEventListener('error', onError);
-            resolve();
-        };
-        const onError = (e) => {
-            externalAudio.removeEventListener('canplay', onReady);
-            externalAudio.removeEventListener('error', onError);
-            reject(e);
-        };
-        externalAudio.addEventListener('canplay', onReady);
-        externalAudio.addEventListener('error', onError);
-    });
+    const loadAudioWithRetry = async (maxAttempts = 3) => {
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (selectionToken !== audioSelectionToken || !isExternalAudioActive()) return;
+            externalAudio.src = `/stream_drive/${trackObj.driveId}?t=${Date.now()}&r=${attempt}`;
+            externalAudio.load();
+            try {
+                await new Promise((resolve, reject) => {
+                    const onReady = () => {
+                        externalAudio.removeEventListener('canplay', onReady);
+                        externalAudio.removeEventListener('error', onError);
+                        resolve();
+                    };
+                    const onError = (e) => {
+                        externalAudio.removeEventListener('canplay', onReady);
+                        externalAudio.removeEventListener('error', onError);
+                        reject(e);
+                    };
+                    externalAudio.addEventListener('canplay', onReady);
+                    externalAudio.addEventListener('error', onError);
+                });
+                return;
+            } catch (err) {
+                if (attempt >= maxAttempts || selectionToken !== audioSelectionToken) {
+                    throw err;
+                }
+                await new Promise(r => setTimeout(r, computeClientBackoffMs(attempt)));
+            }
+        }
+    };
+
+    const audioReady = loadAudioWithRetry(3);
 
     const videoReady = new Promise((resolve) => {
         if (video.readyState >= 3) { resolve(); return; }
@@ -460,9 +668,16 @@ video.addEventListener('play', () => {
     hideControls(true);
 });
 
+externalAudio.addEventListener('error', () => {
+    if (isExternalAudioActive() && audioSyncComplete) {
+        scheduleAudioReconnect(audioSelectionToken);
+    }
+});
+
 video.addEventListener('pause', () => {
+    clearVideoStallWatchdog();
     if (isExternalAudioActive()) externalAudio.pause();
-    showControls();
+    if (!isReconnectingVideo) showControls();
 });
 
 video.addEventListener('ended', () => {
@@ -522,13 +737,26 @@ video.addEventListener('seeked', () => {
 
 video.addEventListener('waiting', () => {
     if (isExternalAudioActive()) externalAudio.pause();
+    armVideoStallWatchdog();
     setTimeout(() => {
-        if (video.readyState < 3) setPlayerSyncing(true);
+        if (video.readyState < 3 && !isReconnectingVideo) setPlayerSyncing(true);
     }, 500);
 });
 
+video.addEventListener('stalled', () => {
+    armVideoStallWatchdog();
+});
+
 video.addEventListener('playing', () => {
+    clearVideoStallWatchdog();
     setPlayerSyncing(false);
+    if (videoReconnectAttempts > 0) {
+        clearTimeout(videoStablePlaybackTimer);
+        videoStablePlaybackTimer = setTimeout(() => {
+            videoReconnectAttempts = 0;
+            audioReconnectAttempts = 0;
+        }, 4000);
+    }
     if (isExternalAudioActive() && externalAudio.paused && !video.paused) {
         snapSync();
         playExternalAudioOnce(audioSelectionToken);
@@ -611,6 +839,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     const streamUrl = driveId
         ? `/stream_drive/${driveId}?t=${Date.now()}`
         : `/stream/${encodeURIComponent(filename)}?t=${Date.now()}`;
+    resetVideoRecoveryState();
     audioSelectionToken++;
     stopExternalAudio(true);
     video.pause();
@@ -683,15 +912,20 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
         video.oncanplay = function() {
         };
         video.onerror = function() {
-            hideSkeleton();
-            showToast("Failed to load video", "danger");
+            scheduleVideoReconnect('error');
         };
         loadExternalAudioTracks(driveId);
-        loadExistingSubs(driveId);
+        // Slightly stagger subtitle fetch so initial video/audio range requests get priority
+        setTimeout(() => {
+            if (video.getAttribute('data-drive-id') === driveId) {
+                loadExistingSubs(driveId);
+            }
+        }, 150);
     }
 }
 
 function closePlayer() {
+    resetVideoRecoveryState();
     video.pause();
     try {
         video.currentTime = 0;

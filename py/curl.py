@@ -10,6 +10,7 @@ from requests.adapters import HTTPAdapter
 import os
 import uuid
 import time
+import random
 import re
 import json
 import mimetypes
@@ -78,11 +79,20 @@ SCOPES = ['https://www.googleapis.com/auth/drive']
 STREAM_CHUNK_SIZE = 1024 * 1024
 STREAM_CONNECT_TIMEOUT = 10
 STREAM_READ_TIMEOUT = 15
-STREAM_MAX_RETRIES = 5
-STREAM_RETRY_CHUNKS = 4
-PREFETCH_QUEUE_SIZE = 12
+STREAM_MAX_RETRIES = 8
+STREAM_INITIAL_RETRIES = 5
+STREAM_RETRY_CHUNKS = 1
+PREFETCH_QUEUE_SIZE = 16
 METADATA_CACHE_TTL = 300
 METADATA_CACHE_MAX = 200
+
+RETRYABLE_DRIVE_REASONS = {
+    "userRateLimitExceeded",
+    "rateLimitExceeded",
+    "sharingRateLimitExceeded",
+    "backendError",
+    "internalError",
+}
 
 # ============================================================================
 # STREAMING, CACHE & DOWNLOAD STATE
@@ -92,8 +102,11 @@ _metadata_cache = {}
 _metadata_cache_lock = threading.Lock()
 
 _stream_session = requests.Session()
-_stream_adapter = HTTPAdapter(pool_connections=20, pool_maxsize=32)
+_stream_adapter = HTTPAdapter(pool_connections=24, pool_maxsize=48)
 _stream_session.mount("https://", _stream_adapter)
+
+_rate_limit_lock = threading.Lock()
+_rate_limit_until = 0.0
 
 active_downloads = {}
 download_history = []
@@ -280,7 +293,10 @@ def get_file_metadata(file_id):
     try:
         service = get_gdrive_service()
         if not service: return {"name": "Unknown"}
-        file = service.files().get(fileId=file_id, fields="name, mimeType, size, videoMediaMetadata").execute()
+        file = service.files().get(
+            fileId=file_id,
+            fields="name, mimeType, size, videoMediaMetadata"
+        ).execute(num_retries=4)
         return file
     except Exception:
         logger.exception(f"get_file_metadata failed for file_id={file_id}")
@@ -1537,6 +1553,77 @@ def _refresh_auth_headers():
     except Exception:
         logger.exception("stream_drive token refresh failed")
     return None
+def _parse_retry_after(header_value):
+    if not header_value:
+        return None
+    try:
+        seconds = float(str(header_value).strip())
+        return max(0.25, min(seconds, 8.0))
+    except (TypeError, ValueError):
+        return None
+
+
+def _classify_drive_error(upstream):
+    """Return (is_retryable, is_rate_limited, retry_after_sec, reason)."""
+    status = upstream.status_code
+    retry_after = _parse_retry_after(upstream.headers.get("Retry-After"))
+    reason = ""
+
+    try:
+        raw = next(upstream.iter_content(chunk_size=4096), b"")
+        if raw:
+            payload = json.loads(raw.decode("utf-8", errors="ignore"))
+            err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            errors = err.get("errors") or []
+            if errors and isinstance(errors[0], dict):
+                reason = str(errors[0].get("reason") or "")
+    except Exception:
+        pass
+
+    if status == 429:
+        return True, True, retry_after, reason or "rateLimitExceeded"
+
+    if status == 403:
+        if reason in RETRYABLE_DRIVE_REASONS:
+            is_rl = "RateLimit" in reason
+            return True, is_rl, retry_after, reason
+        return False, False, 0.0, reason or "forbidden"
+
+    if status in (500, 502, 503, 504):
+        return True, False, retry_after, reason or f"http_{status}"
+
+    return False, False, 0.0, reason or f"http_{status}"
+
+
+def _compute_backoff_delay(attempt, is_rate_limited=False, retry_after=None):
+    if is_rate_limited:
+        base = min(0.5 * (2 ** max(0, attempt - 1)), 5.0)
+        jitter = random.uniform(0.1, 0.45)
+        delay = base + jitter
+        return max(delay, retry_after) if retry_after else delay
+    base = min(0.2 * (2 ** max(0, attempt - 1)), 3.0)
+    return base + random.uniform(0.05, 0.25)
+
+
+def _register_rate_limit(delay):
+    global _rate_limit_until
+    target = time.monotonic() + max(0.1, delay)
+    with _rate_limit_lock:
+        if target > _rate_limit_until:
+            _rate_limit_until = target
+
+
+def _wait_for_rate_limit(stop_event=None):
+    with _rate_limit_lock:
+        remaining = _rate_limit_until - time.monotonic()
+    if remaining <= 0:
+        return
+    if stop_event is not None:
+        stop_event.wait(remaining)
+    else:
+        time.sleep(remaining)
+
+
 def _open_upstream(file_id, headers):
     try:
         return _stream_session.get(
@@ -1552,6 +1639,57 @@ def _open_upstream(file_id, headers):
             e
         )
         return None
+
+
+def _open_upstream_with_retry(file_id, base_headers, extra_headers=None, max_attempts=STREAM_INITIAL_RETRIES):
+    last_error = (502, False, 0.0, "connect_failed")
+    for attempt in range(1, max_attempts + 1):
+        _wait_for_rate_limit()
+        headers = dict(base_headers)
+        if extra_headers:
+            headers.update(extra_headers)
+
+        upstream = _open_upstream(file_id, headers)
+        if upstream is None:
+            last_error = (502, False, 0.0, "connect_failed")
+            if attempt < max_attempts:
+                time.sleep(_compute_backoff_delay(attempt, is_rate_limited=False))
+            continue
+
+        if upstream.status_code == 401:
+            upstream.close()
+            refreshed = _refresh_auth_headers()
+            if not refreshed:
+                return None, (503, False, 0.0, "auth_unavailable")
+            base_headers.update(refreshed)
+            last_error = (401, False, 0.0, "unauthorized")
+            continue
+
+        if upstream.status_code in (200, 206, 404, 416):
+            return upstream, None
+
+        is_retryable, is_rate_limited, retry_after, reason = _classify_drive_error(upstream)
+        status_code = upstream.status_code
+        upstream.close()
+        last_error = (status_code, is_rate_limited, retry_after, reason)
+
+        if not is_retryable or attempt >= max_attempts:
+            logger.error(
+                "stream_drive upstream failed for %s (status=%s, reason=%s, attempt=%d/%d)",
+                file_id, status_code, reason, attempt, max_attempts
+            )
+            return None, last_error
+
+        delay = _compute_backoff_delay(attempt, is_rate_limited=is_rate_limited, retry_after=retry_after)
+        if is_rate_limited:
+            _register_rate_limit(delay)
+        logger.warning(
+            "stream_drive rate-limit/transient status %s (%s) for %s; retrying in %.2fs (%d/%d)",
+            status_code, reason, file_id, delay, attempt, max_attempts
+        )
+        time.sleep(delay)
+
+    return None, last_error
 def _srt_response(file_id):
     auth = _stream_auth_headers()
     if not auth:
@@ -1618,6 +1756,9 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
         while offset < end and not stop_event.is_set():
             skip = 0
             if upstream is None:
+                _wait_for_rate_limit(stop_event)
+                if stop_event.is_set():
+                    return
                 headers = dict(base_headers)
                 headers["Range"] = f"bytes={offset}-{end - 1}"
                 upstream = _open_upstream(file_id, headers)
@@ -1626,7 +1767,7 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                     if attempts >= STREAM_MAX_RETRIES:
                         logger.error("stream_drive resume connect failed for %s at %d", file_id, offset)
                         return
-                    stop_event.wait(min(0.5 * attempts, 3.0))
+                    stop_event.wait(_compute_backoff_delay(attempts, is_rate_limited=False))
                     continue
                 if upstream.status_code == 401:
                     upstream.close(); upstream = None
@@ -1638,12 +1779,24 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                         return
                     continue
                 if upstream.status_code not in (200, 206):
-                    logger.error("stream_drive resume status %s for %s", upstream.status_code, file_id)
+                    is_retryable, is_rate_limited, retry_after, reason = _classify_drive_error(upstream)
+                    status_code = upstream.status_code
                     upstream.close(); upstream = None
                     attempts += 1
-                    if attempts >= STREAM_MAX_RETRIES:
+                    if not is_retryable or attempts >= STREAM_MAX_RETRIES:
+                        logger.error(
+                            "stream_drive resume abort status=%s reason=%s for %s at %d",
+                            status_code, reason, file_id, offset
+                        )
                         return
-                    stop_event.wait(min(0.5 * attempts, 3.0))
+                    delay = _compute_backoff_delay(attempts, is_rate_limited=is_rate_limited, retry_after=retry_after)
+                    if is_rate_limited:
+                        _register_rate_limit(delay)
+                    logger.warning(
+                        "stream_drive mid-stream %s (%s) for %s at %d; resuming in %.2fs (%d/%d)",
+                        status_code, reason, file_id, offset, delay, attempts, STREAM_MAX_RETRIES
+                    )
+                    stop_event.wait(delay)
                     continue
                 if upstream.status_code == 200:
                     skip = offset
@@ -1656,7 +1809,7 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                             attempts += 1
                             if attempts >= STREAM_MAX_RETRIES:
                                 return
-                            stop_event.wait(min(0.5 * attempts, 3.0))
+                            stop_event.wait(_compute_backoff_delay(attempts))
                             continue
                         skip = offset - got
             served_chunks = 0
@@ -1686,7 +1839,7 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                 if attempts >= STREAM_MAX_RETRIES:
                     logger.error("stream_drive early EOF for %s at %d", file_id, offset)
                     return
-                stop_event.wait(min(0.5 * attempts, 3.0))
+                stop_event.wait(_compute_backoff_delay(attempts))
             except Exception:
                 logger.exception("stream_drive mid-stream error for %s at offset %d, reconnecting", file_id, offset)
                 try: upstream.close()
@@ -1696,7 +1849,7 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                 if attempts >= STREAM_MAX_RETRIES:
                     logger.error("stream_drive giving up for %s at offset %d", file_id, offset)
                     return
-                stop_event.wait(min(0.5 * attempts, 3.0))
+                stop_event.wait(_compute_backoff_delay(attempts))
     finally:
         try:
             if upstream is not None: upstream.close()
@@ -1732,26 +1885,30 @@ def _stream_drive_response(file_id, as_attachment=False):
     if not auth:
         return Response("Drive authentication unavailable", status=503)
     base_fwd = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
-    fwd = dict(base_fwd)
+    extra_fwd = {}
     range_header = request.headers.get("Range")
-    if range_header and not as_attachment: fwd["Range"] = range_header
+    if range_header and not as_attachment:
+        extra_fwd["Range"] = range_header
     if_range = request.headers.get("If-Range")
-    if if_range and not as_attachment: fwd["If-Range"] = if_range
-    upstream = _open_upstream(file_id, fwd)
-    if upstream is not None and upstream.status_code == 401:
-        upstream.close(); refreshed = _refresh_auth_headers()
-        if not refreshed: return Response("Drive authentication unavailable", status=503)
-        base_fwd.update(refreshed); fwd = dict(base_fwd)
-        if range_header and not as_attachment: fwd["Range"] = range_header
-        if if_range and not as_attachment: fwd["If-Range"] = if_range
-        upstream = _open_upstream(file_id, fwd)
-    if upstream is None: return Response("Drive connection failed", status=502)
+    if if_range and not as_attachment:
+        extra_fwd["If-Range"] = if_range
+
+    upstream, err_info = _open_upstream_with_retry(file_id, base_fwd, extra_headers=extra_fwd)
+    if upstream is None:
+        status_code, is_rate_limited, retry_after, _reason = err_info
+        if status_code == 503:
+            return Response("Drive authentication unavailable", status=503)
+        if is_rate_limited or status_code == 429:
+            ra = str(max(1, int(round(retry_after or 2))))
+            return Response(
+                "Google Drive rate limit exceeded",
+                status=429,
+                headers={"Retry-After": ra},
+            )
+        return Response("Drive connection failed", status=502)
+
     if upstream.status_code == 404:
         upstream.close(); return Response("File not found", status=404)
-    if upstream.status_code not in (200, 206, 416):
-        code = upstream.status_code; upstream.close()
-        logger.error("stream_drive upstream status %s for %s", code, file_id)
-        return Response("Drive error", status=502)
     ctype = (upstream.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     meta = None
     if not (ctype.startswith("video/") or ctype.startswith("audio/")):
