@@ -3,7 +3,7 @@
 function handleComplete(data) {
     if(cancelledIds.has(data.download_id)) return;
 
-    if (data.download_id && data.download_id.startsWith('ext_')) {
+    if (data.download_id && (data.download_id.startsWith('ext_') || data.download_id.startsWith('auto_ext_'))) {
         if (data.file_id) {
             activeExtractions.delete(data.file_id);
             updateExtractionButton(data.file_id, false);
@@ -12,6 +12,21 @@ function handleComplete(data) {
                 if (task.download_id === data.download_id) {
                     activeExtractions.delete(fileId);
                     updateExtractionButton(fileId, false);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (data.download_id && data.download_id.startsWith('sub_')) {
+        if (data.file_id) {
+            activeSubExtractions.delete(data.file_id);
+            updateSubExtractionButton(data.file_id, false);
+        } else {
+            for (const [fileId, task] of activeSubExtractions.entries()) {
+                if (task.download_id === data.download_id) {
+                    activeSubExtractions.delete(fileId);
+                    updateSubExtractionButton(fileId, false);
                     break;
                 }
             }
@@ -84,7 +99,7 @@ function handlePaused(data) {
 function handleError(data) {
      if(cancelledIds.has(data.download_id)) return;
 
-    if (data.download_id && data.download_id.startsWith('ext_')) {
+    if (data.download_id && (data.download_id.startsWith('ext_') || data.download_id.startsWith('auto_ext_'))) {
         if (data.file_id) {
             activeExtractions.delete(data.file_id);
             updateExtractionButton(data.file_id, false);
@@ -98,10 +113,41 @@ function handleError(data) {
             }
         }
     }
+
+    if (data.download_id && data.download_id.startsWith('sub_')) {
+        if (data.file_id) {
+            activeSubExtractions.delete(data.file_id);
+            updateSubExtractionButton(data.file_id, false);
+        } else {
+            for (const [fileId, task] of activeSubExtractions.entries()) {
+                if (task.download_id === data.download_id) {
+                    activeSubExtractions.delete(fileId);
+                    updateSubExtractionButton(fileId, false);
+                    break;
+                }
+            }
+        }
+    }
+
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
+        const subPanel = document.getElementById(`sub-select-panel-${data.download_id}`);
+        if (subPanel) subPanel.remove();
+        const audioPanel = document.getElementById(`audio-select-panel-${data.download_id}`);
+        if (audioPanel) audioPanel.remove();
+        const torrentPanel = document.getElementById(`torrent-select-panel-${data.download_id}`);
+        if (torrentPanel) torrentPanel.remove();
+        const directPanel = document.getElementById(`direct-select-panel-${data.download_id}`);
+        if (directPanel) directPanel.remove();
+        const progWrap = el.querySelector('.progress');
+        if (progWrap) progWrap.classList.remove('sub-progress-flash', 'd-none');
         el.classList.add('error');
-        el.querySelector('.progress-bar').classList.add('bg-danger');
+        const errBar = el.querySelector('.progress-bar');
+        if (errBar) {
+            errBar.classList.remove('bg-warning', 'bg-info', 'progress-bar-striped', 'progress-bar-animated');
+            errBar.classList.add('bg-danger');
+            errBar.style.width = '100%';
+        }
         el.querySelector('.status-text').innerHTML = `<span class="text-danger">Error: ${data.error}</span>`;
         showToast(`Error: ${data.error}`, 'danger');
     }
@@ -144,7 +190,7 @@ function resumeDownload(id) {
         el.classList.remove('paused');
         el.querySelector('.btn-resume').style.display = 'none';
         
-        if (!id.startsWith('yt_') && !id.startsWith('ext_')) {
+        if (!id.startsWith('yt_') && !id.startsWith('ext_') && !id.startsWith('auto_ext_') && !id.startsWith('sub_')) {
             el.querySelector('.btn-pause').style.display = 'inline-block';
         }
         
@@ -194,6 +240,26 @@ function cancelDownload(id) {
         iconClass: 'bi-x-circle text-danger'
     }, () => {
         cancelledIds.add(id);
+
+        if (id.startsWith('ext_') || id.startsWith('auto_ext_')) {
+            for (const [fileId, task] of activeExtractions.entries()) {
+                if (task.download_id === id) {
+                    activeExtractions.delete(fileId);
+                    updateExtractionButton(fileId, false);
+                    break;
+                }
+            }
+        }
+
+        if (id.startsWith('sub_')) {
+            for (const [fileId, task] of activeSubExtractions.entries()) {
+                if (task.download_id === id) {
+                    activeSubExtractions.delete(fileId);
+                    updateSubExtractionButton(fileId, false);
+                    break;
+                }
+            }
+        }
         
         if (isYoutube) {
             if(ytAbortControllers.has(id)) {

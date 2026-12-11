@@ -1,6 +1,7 @@
 // Saved-file library rendering and file metadata helpers.
 
 let isLibraryFetching = false;
+let libraryFetchSeq = 0;
 
 function getFileIcon(filename) {
     if (!filename) return 'bi-file-earmark-fill text-secondary';
@@ -32,6 +33,10 @@ function getFileIcon(filename) {
         'ppt': 'bi-file-earmark-ppt-fill text-warning',
         'pptx':'bi-file-earmark-ppt-fill text-warning',
         'txt': 'bi-file-earmark-text-fill text-secondary',
+        'srt': 'bi-file-earmark-text-fill text-info',
+        'vtt': 'bi-file-earmark-text-fill text-info',
+        'ass': 'bi-file-earmark-text-fill text-info',
+        'ssa': 'bi-file-earmark-text-fill text-info',
         'jpg': 'bi-file-earmark-image-fill text-success',
         'jpeg':'bi-file-earmark-image-fill text-success',
         'png': 'bi-file-earmark-image-fill text-success',
@@ -98,24 +103,28 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
 
     if (isLibraryFetching && !forceRefresh) return;
     isLibraryFetching = true;
+    const reqSeq = ++libraryFetchSeq;
 
     renderSkeleton();
     const startTime = Date.now();
 
-    fetch(`/list_files?sort=${currentSortOrder}&locked=false`)
+    fetch(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`)
     .then(r => r.json())
     .then(data => {
+        if (reqSeq !== libraryFetchSeq) return;
         libraryFilesCache = Array.isArray(data.files) ? data.files : [];
         window.currentLibraryFiles = libraryFilesCache;
 
         const delay = Math.max(0, 300 - (Date.now() - startTime));
         setTimeout(() => {
+            if (reqSeq !== libraryFetchSeq) return;
             isLibraryFetching = false;
             renderLibraryFromCache();
             if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
         }, delay);
     })
     .catch(err => {
+        if (reqSeq !== libraryFetchSeq) return;
         isLibraryFetching = false;
         c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${currentLibraryPage}, true); return false;">Retry</a></div>`;
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
@@ -285,6 +294,19 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
                     }
                 }
 
+                let extractSubBtn = '';
+                const isExtractingSub = typeof activeSubExtractions !== 'undefined' && activeSubExtractions.has(file.gdrive_id);
+
+                if (showPlay) {
+                    if (isExtractingSub) {
+                        extractSubBtn = `<button id="extract-sub-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-info border-0 p-0 px-1" style="font-size: 0.65rem;" disabled title="Extracting subtitles..."><div class="spinner-border spinner-border-sm text-info" role="status"></div></button>`;
+                    } else if (file.has_subs) {
+                        extractSubBtn = `<button id="extract-sub-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1 fw-bold" style="font-size: 0.62rem;" onclick="extractSubtitles('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')" title="Subtitles available — click to extract again">SUBS</button>`;
+                    } else {
+                        extractSubBtn = `<button id="extract-sub-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-info border-0 p-0 px-1 fw-bold" style="font-size: 0.62rem;" onclick="extractSubtitles('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')" title="Extract Subtitles">SUBS</button>`;
+                    }
+                }
+
                 let subUploadBtn = '';
                 if (langs.length > 0 && !file.has_subs) {
                     subUploadBtn = `<button class="btn btn-sm btn-outline-info border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="triggerSubtitleUpload('${file.gdrive_id}')" title="Upload Subtitles"><i class="bi bi-cloud-upload"></i></button>`;
@@ -300,6 +322,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
                             <span class="text-muted flex-shrink-0" style="font-size: 0.65rem;">${formatBytes(file.size)}</span>
                             <div class="d-flex gap-1 flex-wrap justify-content-end flex-grow-1 ms-2">
                                 ${extractBtn}
+                                ${extractSubBtn}
                                 ${subUploadBtn}
                                 ${downloadBtn}
                                 ${playBtn}

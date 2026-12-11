@@ -1541,3 +1541,78 @@ body {
 .auto-extract-toggle i {
     font-size: .78rem;
 }
+
+/* Subtitle extraction simple static divider line */
+.sub-extract-line-track {
+    display: block;
+    width: 100%;
+    height: 1.5px;
+    margin: 2px 0;
+    border-radius: 999px;
+    background: currentColor;
+}
+
+@keyframes sub-line-flash-slide {
+    0% {
+        left: -55%;
+        opacity: 0.55;
+    }
+    50% {
+        opacity: 1;
+    }
+    100% {
+        left: 100%;
+        opacity: 0.55;
+    }
+}
+
+/* Subtitle probing linear flashing progress bar */
+.progress.sub-progress-flash {
+    position: relative;
+    height: 3px !important;
+    overflow: hidden;
+    background: rgba(var(--bs-warning-rgb, 255, 193, 7), 0.22) !important;
+}
+
+.progress.sub-progress-flash .progress-bar {
+    opacity: 0 !important;
+    width: 0% !important;
+}
+
+.progress.sub-progress-flash::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: -45%;
+    width: 45%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent 0%, var(--bs-warning, #ffc107) 38%, #fff8dc 55%, var(--bs-warning, #ffc107) 72%, transparent 100%);
+    box-shadow: 0 0 8px var(--bs-warning, #ffc107);
+    animation: sub-line-flash-slide 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Unzipping inline flashing line loader */
+.unzip-flash-line {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 2px;
+    margin-top: 3px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: rgba(var(--bs-warning-rgb, 255, 193, 7), 0.25);
+}
+
+.unzip-flash-line::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: -55%;
+    width: 55%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent 0%, currentColor 40%, #fff8dc 55%, currentColor 70%, transparent 100%);
+    box-shadow: 0 0 6px currentColor;
+    animation: sub-line-flash-slide 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

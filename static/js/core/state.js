@@ -16,6 +16,7 @@ var currentLibraryPage = 1;
 var libraryFilesCache = null;
 // Server-backed extraction state. This is repopulated by Socket.IO after page refresh.
 var activeExtractions = new Map();
+var activeSubExtractions = new Map();
 // Auto-extraction toggle state is persisted per Library root folder.
 var autoExtractionFolders = JSON.parse(localStorage.getItem('bolt_auto_extraction_folders') || '{}');
 var subtitleUploadTargetId = null;

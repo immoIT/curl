@@ -248,6 +248,47 @@ function extractAudio(fileId, filename) {
     });
 }
 
+function extractSubtitles(fileId, filename) {
+    const btn = document.getElementById(`extract-sub-btn-${fileId}`);
+
+    if (btn) {
+        btn.innerHTML = '<div class="spinner-border spinner-border-sm text-info" role="status"></div>';
+        btn.disabled = true;
+    }
+
+    showToast(`Queued subtitle extraction for ${filename}...`, 'info');
+
+    fetch('/extract_subs_manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            file_id: fileId,
+            filename: filename
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            showToast('Subtitle extraction started!', 'success');
+            switchView('dashboard');
+            showActiveDownloads();
+        } else {
+            showToast('Failed to start: ' + (data.error || 'Unknown error'), 'danger');
+            if (btn) {
+                btn.innerHTML = 'SUBS';
+                btn.disabled = false;
+            }
+        }
+    })
+    .catch(() => {
+        showToast('Network error', 'danger');
+        if (btn) {
+            btn.innerHTML = 'SUBS';
+            btn.disabled = false;
+        }
+    });
+}
+
 function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
     if (event) {
         event.preventDefault();
