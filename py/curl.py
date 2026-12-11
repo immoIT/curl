@@ -1,4 +1,3 @@
-
 # ============================================================================
 # IMPORTS & DEPENDENCIES
 # ============================================================================
@@ -75,14 +74,77 @@ DOWNLOADS_FOLDER_NAME = "downloads"
 TOKEN_PATH = 'token.json'
 SCOPES = ['https://www.googleapis.com/auth/drive']
 
-STREAM_CHUNK_SIZE = 1024 * 1024
-STREAM_CONNECT_TIMEOUT = 10
-STREAM_READ_TIMEOUT = 15
-STREAM_MAX_RETRIES = 5
-STREAM_RETRY_CHUNKS = 4
-PREFETCH_QUEUE_SIZE = 32
-METADATA_CACHE_TTL = 300
-METADATA_CACHE_MAX = 200
+STREAM_SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stream_settings.json")
+
+DEFAULT_STREAM_SETTINGS = {
+    "chunk_size_kb": 256,
+    "max_range_mb": 8,
+    "prefetch_queue_size": 16,
+    "connect_timeout": 10,
+    "read_timeout": 15,
+    "max_retries": 5,
+    "retry_chunks": 4,
+    "metadata_cache_ttl": 300,
+    "metadata_cache_max": 200,
+}
+
+STREAM_SETTINGS_BOUNDS = {
+    "chunk_size_kb": (64, 2048),
+    "max_range_mb": (0, 64),
+    "prefetch_queue_size": (4, 64),
+    "connect_timeout": (3, 60),
+    "read_timeout": (5, 120),
+    "max_retries": (1, 20),
+    "retry_chunks": (1, 20),
+    "metadata_cache_ttl": (30, 3600),
+    "metadata_cache_max": (50, 1000),
+}
+
+_stream_settings_lock = threading.Lock()
+
+def _sanitize_stream_settings(raw):
+    clean = dict(DEFAULT_STREAM_SETTINGS)
+    if not isinstance(raw, dict):
+        return clean
+    for key, (low, high) in STREAM_SETTINGS_BOUNDS.items():
+        if key in raw:
+            try:
+                val = int(raw[key])
+                clean[key] = max(low, min(high, val))
+            except (TypeError, ValueError):
+                pass
+    return clean
+
+def _load_stream_settings():
+    if not os.path.exists(STREAM_SETTINGS_FILE):
+        return dict(DEFAULT_STREAM_SETTINGS)
+    try:
+        with open(STREAM_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            return _sanitize_stream_settings(json.load(f))
+    except Exception:
+        logger.exception("Failed to load stream_settings.json; using defaults")
+        return dict(DEFAULT_STREAM_SETTINGS)
+
+def _save_stream_settings(settings_dict):
+    with open(STREAM_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(settings_dict, f, indent=2)
+
+stream_settings = _load_stream_settings()
+
+def get_stream_config():
+    with _stream_settings_lock:
+        s = dict(stream_settings)
+    return {
+        "chunk_size": s["chunk_size_kb"] * 1024,
+        "max_range_bytes": s["max_range_mb"] * 1024 * 1024,
+        "prefetch_queue_size": s["prefetch_queue_size"],
+        "connect_timeout": s["connect_timeout"],
+        "read_timeout": s["read_timeout"],
+        "max_retries": s["max_retries"],
+        "retry_chunks": s["retry_chunks"],
+        "metadata_cache_ttl": s["metadata_cache_ttl"],
+        "metadata_cache_max": s["metadata_cache_max"],
+    }
 
 # ============================================================================
 # STREAMING, CACHE & DOWNLOAD STATE
@@ -1505,18 +1567,20 @@ def stream_drive(file_id):
 def _drive_media_url(file_id):
     return f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
 def _get_stream_metadata(file_id):
+    cfg = get_stream_config()
     now = time.time()
     with _metadata_cache_lock:
         cached = _metadata_cache.get(file_id)
-        if cached and now - cached[0] < METADATA_CACHE_TTL:
+        if cached and now - cached[0] < cfg["metadata_cache_ttl"]:
             return cached[1]
     meta = get_file_metadata(file_id)
     with _metadata_cache_lock:
-        if len(_metadata_cache) >= METADATA_CACHE_MAX:
+        max_entries = cfg["metadata_cache_max"]
+        if len(_metadata_cache) >= max_entries:
             for key, _ in sorted(
                 _metadata_cache.items(),
                 key=lambda kv: kv[1][0]
-            )[:METADATA_CACHE_MAX // 2]:
+            )[:max(1, max_entries // 2)]:
                 _metadata_cache.pop(key, None)
         _metadata_cache[file_id] = (now, meta)
     return meta
@@ -1537,13 +1601,14 @@ def _refresh_auth_headers():
     except Exception:
         logger.exception("stream_drive token refresh failed")
     return None
-def _open_upstream(file_id, headers):
+def _open_upstream(file_id, headers, cfg=None):
+    cfg = cfg or get_stream_config()
     try:
         return _stream_session.get(
             _drive_media_url(file_id),
             headers=headers,
             stream=True,
-            timeout=(STREAM_CONNECT_TIMEOUT, STREAM_READ_TIMEOUT),
+            timeout=(cfg["connect_timeout"], cfg["read_timeout"]),
         )
     except requests.RequestException as e:
         logger.error(
@@ -1552,6 +1617,20 @@ def _open_upstream(file_id, headers):
             e
         )
         return None
+def _cap_range_header(range_header, max_bytes):
+    if not range_header or not max_bytes or max_bytes <= 0:
+        return range_header
+    m = re.match(r"^\s*bytes=(\d+)-(\d*)\s*$", range_header)
+    if not m:
+        return range_header
+    start = int(m.group(1))
+    req_end = int(m.group(2)) if m.group(2) else None
+    capped_end = start + max_bytes - 1
+    if req_end is not None:
+        capped_end = min(req_end, capped_end)
+    if capped_end < start:
+        return range_header
+    return f"bytes={start}-{capped_end}"
 def _srt_response(file_id):
     auth = _stream_auth_headers()
     if not auth:
@@ -1610,20 +1689,23 @@ def _finish_reader(q, stop_event):
             continue
 
 
-def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial):
+def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial, cfg):
     upstream = initial
     offset = start
     attempts = 0
+    chunk_size = cfg["chunk_size"]
+    max_retries = cfg["max_retries"]
+    retry_chunks = cfg["retry_chunks"]
     try:
         while offset < end and not stop_event.is_set():
             skip = 0
             if upstream is None:
                 headers = dict(base_headers)
                 headers["Range"] = f"bytes={offset}-{end - 1}"
-                upstream = _open_upstream(file_id, headers)
+                upstream = _open_upstream(file_id, headers, cfg)
                 if upstream is None:
                     attempts += 1
-                    if attempts >= STREAM_MAX_RETRIES:
+                    if attempts >= max_retries:
                         logger.error("stream_drive resume connect failed for %s at %d", file_id, offset)
                         return
                     stop_event.wait(min(0.5 * attempts, 3.0))
@@ -1634,14 +1716,14 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                     if refreshed:
                         base_headers.update(refreshed)
                     attempts += 1
-                    if attempts >= STREAM_MAX_RETRIES:
+                    if attempts >= max_retries:
                         return
                     continue
                 if upstream.status_code not in (200, 206):
                     logger.error("stream_drive resume status %s for %s", upstream.status_code, file_id)
                     upstream.close(); upstream = None
                     attempts += 1
-                    if attempts >= STREAM_MAX_RETRIES:
+                    if attempts >= max_retries:
                         return
                     stop_event.wait(min(0.5 * attempts, 3.0))
                     continue
@@ -1654,14 +1736,14 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                         if got > offset:
                             upstream.close(); upstream = None
                             attempts += 1
-                            if attempts >= STREAM_MAX_RETRIES:
+                            if attempts >= max_retries:
                                 return
                             stop_event.wait(min(0.5 * attempts, 3.0))
                             continue
                         skip = offset - got
             served_chunks = 0
             try:
-                for chunk in upstream.iter_content(chunk_size=STREAM_CHUNK_SIZE):
+                for chunk in upstream.iter_content(chunk_size=chunk_size):
                     if stop_event.is_set():
                         return
                     if not chunk:
@@ -1679,11 +1761,11 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                         return
                     if offset >= end:
                         return
-                if served_chunks >= STREAM_RETRY_CHUNKS:
+                if served_chunks >= retry_chunks:
                     attempts = 0
                 upstream.close(); upstream = None
                 attempts += 1
-                if attempts >= STREAM_MAX_RETRIES:
+                if attempts >= max_retries:
                     logger.error("stream_drive early EOF for %s at %d", file_id, offset)
                     return
                 stop_event.wait(min(0.5 * attempts, 3.0))
@@ -1692,8 +1774,8 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
                 try: upstream.close()
                 except Exception: pass
                 upstream = None
-                attempts = 1 if served_chunks >= STREAM_RETRY_CHUNKS else attempts + 1
-                if attempts >= STREAM_MAX_RETRIES:
+                attempts = 1 if served_chunks >= retry_chunks else attempts + 1
+                if attempts >= max_retries:
                     logger.error("stream_drive giving up for %s at offset %d", file_id, offset)
                     return
                 stop_event.wait(min(0.5 * attempts, 3.0))
@@ -1704,10 +1786,14 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial)
         _finish_reader(q, stop_event)
 
 
-def _prefetch_generator(file_id, base_headers, start, end, initial):
-    q = queue.Queue(maxsize=PREFETCH_QUEUE_SIZE)
+def _prefetch_generator(file_id, base_headers, start, end, initial, cfg):
+    q = queue.Queue(maxsize=cfg["prefetch_queue_size"])
     stop_event = threading.Event()
-    threading.Thread(target=_resumable_reader, args=(file_id, base_headers, start, end, q, stop_event, initial), daemon=True).start()
+    threading.Thread(
+        target=_resumable_reader,
+        args=(file_id, base_headers, start, end, q, stop_event, initial, cfg),
+        daemon=True
+    ).start()
     try:
         while True:
             item = q.get()
@@ -1722,6 +1808,7 @@ def _prefetch_generator(file_id, base_headers, start, end, initial):
 
 
 def _stream_drive_response(file_id, as_attachment=False):
+    cfg = get_stream_config()
     if request.method == "HEAD" and not as_attachment:
         meta = _get_stream_metadata(file_id)
         size = str(meta.get("size") or "")
@@ -1734,17 +1821,18 @@ def _stream_drive_response(file_id, as_attachment=False):
     base_fwd = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
     fwd = dict(base_fwd)
     range_header = request.headers.get("Range")
-    if range_header and not as_attachment: fwd["Range"] = range_header
+    effective_range = _cap_range_header(range_header, cfg["max_range_bytes"]) if (range_header and not as_attachment) else None
+    if effective_range: fwd["Range"] = effective_range
     if_range = request.headers.get("If-Range")
     if if_range and not as_attachment: fwd["If-Range"] = if_range
-    upstream = _open_upstream(file_id, fwd)
+    upstream = _open_upstream(file_id, fwd, cfg)
     if upstream is not None and upstream.status_code == 401:
         upstream.close(); refreshed = _refresh_auth_headers()
         if not refreshed: return Response("Drive authentication unavailable", status=503)
         base_fwd.update(refreshed); fwd = dict(base_fwd)
-        if range_header and not as_attachment: fwd["Range"] = range_header
+        if effective_range: fwd["Range"] = effective_range
         if if_range and not as_attachment: fwd["If-Range"] = if_range
-        upstream = _open_upstream(file_id, fwd)
+        upstream = _open_upstream(file_id, fwd, cfg)
     if upstream is None: return Response("Drive connection failed", status=502)
     if upstream.status_code == 404:
         upstream.close(); return Response("File not found", status=404)
@@ -1791,12 +1879,12 @@ def _stream_drive_response(file_id, as_attachment=False):
     if end <= start:
         def simple_passthrough():
             try:
-                for chunk in upstream.iter_content(chunk_size=STREAM_CHUNK_SIZE):
+                for chunk in upstream.iter_content(chunk_size=cfg["chunk_size"]):
                     if chunk: yield chunk
             except Exception: logger.exception("stream_drive mid-stream error for %s", file_id)
             finally: upstream.close()
         return Response(stream_with_context(simple_passthrough()), status=status_code, headers=resp_headers)
-    return Response(stream_with_context(_prefetch_generator(file_id, base_fwd, start, end, upstream)), status=status_code, headers=resp_headers)
+    return Response(stream_with_context(_prefetch_generator(file_id, base_fwd, start, end, upstream, cfg)), status=status_code, headers=resp_headers)
 
 @curl_bp.route('/stream/<filename>')
 
@@ -2722,7 +2810,6 @@ def torrent_download_task(download_id, magnet_url, socketio):
         if os.path.exists(task_meta_dir):
             try: shutil.rmtree(task_meta_dir, ignore_errors=True)
             except: pass
-
 def download_with_smart_filename(controller, socketio_instance):
     download_id = controller.download_id
     url = controller.url
@@ -2955,3 +3042,38 @@ def toggle_lock():
         locks.append(folder_id)
     save_locked_folders(locks)
     return jsonify({'success': True, 'locked_folders': locks})
+
+# ============================================================================
+# STREAMING SETTINGS API
+# ============================================================================
+
+@curl_bp.route('/stream_settings', methods=['GET'])
+def get_stream_settings_route():
+    with _stream_settings_lock:
+        current = dict(stream_settings)
+    return jsonify({
+        'success': True,
+        'settings': current,
+        'defaults': DEFAULT_STREAM_SETTINGS,
+        'bounds': STREAM_SETTINGS_BOUNDS
+    })
+
+@curl_bp.route('/stream_settings', methods=['POST'])
+def save_stream_settings_route():
+    global stream_settings
+    data = request.get_json(silent=True) or {}
+    if data.get('reset'):
+        updated = dict(DEFAULT_STREAM_SETTINGS)
+    else:
+        with _stream_settings_lock:
+            merged = dict(stream_settings)
+        merged.update(data)
+        updated = _sanitize_stream_settings(merged)
+    with _stream_settings_lock:
+        stream_settings = updated
+        try:
+            _save_stream_settings(stream_settings)
+        except Exception as e:
+            logger.exception("Failed saving stream_settings.json")
+            return jsonify({'success': False, 'error': str(e)}), 500
+    return jsonify({'success': True, 'settings': updated})
