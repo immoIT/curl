@@ -1,5 +1,7 @@
 // Saved-file library rendering and file metadata helpers.
 
+let isLibraryFetching = false;
+
 function getFileIcon(filename) {
     if (!filename) return 'bi-file-earmark-fill text-secondary';
     const ext = filename.split('.').pop().toLowerCase();
@@ -94,10 +96,12 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
         return;
     }
 
+    if (isLibraryFetching && !forceRefresh) return;
+    isLibraryFetching = true;
+
     renderSkeleton();
     const startTime = Date.now();
 
-    // Always fetch the complete tree. Page changes below are local only.
     fetch(`/list_files?sort=${currentSortOrder}&locked=false`)
     .then(r => r.json())
     .then(data => {
@@ -106,11 +110,13 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
 
         const delay = Math.max(0, 300 - (Date.now() - startTime));
         setTimeout(() => {
+            isLibraryFetching = false;
             renderLibraryFromCache();
             if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
         }, delay);
     })
     .catch(err => {
+        isLibraryFetching = false;
         c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${currentLibraryPage}, true); return false;">Retry</a></div>`;
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
     });
@@ -168,143 +174,142 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
             return;
         }
 
-                const generateHtml = (file, level = 0) => {
-                    if (file.is_folder) {
-                        const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
-                        
-                        if (level === 0) {
-                            const isFolderLocked = lockedFolders.includes(file.gdrive_id);
-                            const hideClass = (isFolderLocked && isLibraryLocked) ? 'locked-item-hidden' : '';
+        const generateHtml = (file, level = 0) => {
+            if (file.is_folder) {
+                const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
+                
+                if (level === 0) {
+                    const isFolderLocked = lockedFolders.includes(file.gdrive_id);
+                    const hideClass = (isFolderLocked && isLibraryLocked) ? 'locked-item-hidden' : '';
 
-                            return `
-                            <div class="swipe-container root-folder-swipe mb-2 ${hideClass}" data-id="${file.gdrive_id}" data-name="${file.name.replace(/'/g, "\\'")}">
-                                <div class="swipe-background-lock" onclick="toggleFolderLock('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
-                                    <i class="bi ${isFolderLocked ? 'bi-unlock-fill' : 'bi-lock-fill'}"></i>
-                                </div>
-                                <div class="swipe-background" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
-                                    <i class="bi bi-trash3-fill"></i>
-                                </div>
-                                <div class="swipe-content card m-0" id="file-${file.gdrive_id}">
-                                    <div class="card-body p-0 position-relative">
-                                        <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
-                                            <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
-                                            <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
-                                                <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
-                                                <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
-                                            </div>
-                                            <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
-                                        </button>
-                                        <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
-                                            <div class="d-flex justify-content-end align-items-center py-1">
-                                                <span role="button" tabindex="0"
-                                                    id="auto-extract-${file.gdrive_id}"
-                                                    class="btn btn-sm ${autoExtractionFolders[file.gdrive_id] ? 'btn-success' : 'btn-outline-secondary'} py-0 px-2 auto-extract-toggle"
-                                                    style="font-size: 0.62rem; line-height: 1.35;"
-                                                    aria-pressed="${autoExtractionFolders[file.gdrive_id] ? 'true' : 'false'}"
-                                                    title="${autoExtractionFolders[file.gdrive_id] ? 'Auto extraction ON — click to stop after the current file' : 'Auto extraction OFF — click to start from the first folder'}"
-                                                    onclick="toggleAutoExtraction('${file.gdrive_id}', '${file.name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}', ${autoExtractionFolders[file.gdrive_id] ? 'false' : 'true'}, event)">
-                                                    <span class="auto-extract-label">AUTO EXTRACTION</span>
-                                                </span>
-                                            </div>
-                                            ${childrenHtml}
-                                        </div>
+                    return `
+                    <div class="swipe-container root-folder-swipe mb-2 ${hideClass}" data-id="${file.gdrive_id}" data-name="${file.name.replace(/'/g, "\\'")}">
+                        <div class="swipe-background-lock" onclick="toggleFolderLock('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
+                            <i class="bi ${isFolderLocked ? 'bi-unlock-fill' : 'bi-lock-fill'}"></i>
+                        </div>
+                        <div class="swipe-background" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')">
+                            <i class="bi bi-trash3-fill"></i>
+                        </div>
+                        <div class="swipe-content card m-0" id="file-${file.gdrive_id}">
+                            <div class="card-body p-0 position-relative">
+                                <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                    <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
+                                    <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
+                                        <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
+                                        <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
                                     </div>
-                                </div>
-                            </div>`;
-                        } else {
-                            return `
-                            <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
-                                <div class="card-body p-0 position-relative">
-                                    <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
-                                        <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
-                                        <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
-                                            <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
-                                            <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
-                                        </div>
-                                        <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
-                                    </button>
-                                    <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
-                                        ${childrenHtml}
-                                    </div>
-                                </div>
-                            </div>`;
-                        }
-                    } else {
-                        const iconClass = getFileIcon(file.name);
-                        const showPlay = isVideo(file.name);
-                        const langs = file.audio_langs_data || [];
-                        let langTags = '';
-                        if (langs.length > 0 || file.has_subs) {
-                            langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">`;
-                            if (langs.length > 0) {
-                                langTags += langs.map(l => `
-                                    <div class="position-relative d-inline-block me-2 mb-1 mt-1">
-                                        <span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" 
-                                              style="font-size:0.65rem; cursor:pointer;" 
-                                              onclick="event.stopPropagation(); openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}', '${l.id}', '${l.lang}');">
-                                            <i class="bi bi-music-note me-1"></i>${l.lang}
-                                        </span>
-                                        <button type="button" class="btn btn-sm text-danger position-absolute top-0 start-100 translate-middle p-0 border-0 bg-transparent lh-1" 
-                                                style="font-size: 0.75rem; z-index: 2; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center;" 
-                                                onclick="event.stopPropagation(); confirmDeleteAudio('${l.id}', '${l.lang}', '${file.name.replace(/'/g, "\\'")}');">
-                                            <i class="bi bi-x-circle-fill" style="margin-top: -1px;"></i>
-                                        </button>
-                                    </div>
-                                `).join('');
-                            }
-                            if (file.has_subs) {
-                                langTags += `
-                                    <div class="position-relative d-inline-block me-2 mb-1 mt-1">
-                                        <span class="badge bg-info border border-info bg-opacity-10 text-info" style="font-size:0.65rem; cursor:default;">
-                                            <i class="bi bi-chat-left-text me-1"></i>SUBS
+                                    <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
+                                </button>
+                                <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                    <div class="d-flex justify-content-end align-items-center py-1">
+                                        <span role="button" tabindex="0"
+                                            id="auto-extract-${file.gdrive_id}"
+                                            class="btn btn-sm ${autoExtractionFolders[file.gdrive_id] ? 'btn-success' : 'btn-outline-secondary'} py-0 px-2 auto-extract-toggle"
+                                            style="font-size: 0.62rem; line-height: 1.35;"
+                                            aria-pressed="${autoExtractionFolders[file.gdrive_id] ? 'true' : 'false'}"
+                                            title="${autoExtractionFolders[file.gdrive_id] ? 'Auto extraction ON — click to stop after the current file' : 'Auto extraction OFF — click to start from the first folder'}"
+                                            onclick="toggleAutoExtraction('${file.gdrive_id}', '${file.name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}', ${autoExtractionFolders[file.gdrive_id] ? 'false' : 'true'}, event)">
+                                            <span class="auto-extract-label">AUTO EXTRACTION</span>
                                         </span>
                                     </div>
-                                `;
-                            }
-                            langTags += `</div>`;
-                        }
-                        const downloadBtn = file.gdrive_id ? `<a href="/download_drive/${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem;"><i class="bi bi-cloud-download"></i></a>` : '';
-                        const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')"><i class="bi bi-play-circle-fill"></i></button>` : '';
-                        
-                        let extractBtn = '';
-                        const isExtracting = activeExtractions.has(file.gdrive_id);
-
-                        if (showPlay) {
-                            if (isExtracting) {
-                                extractBtn = `<button class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" disabled><div class="spinner-border spinner-border-sm text-secondary" role="status"></div></button>`;
-                            } else if (file.has_audio) {
-                                extractBtn = `<button class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem; cursor: default;"><i class="bi bi-check-circle-fill"></i></button>`;
-                            } else {
-                                extractBtn = `<button id="extract-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractAudio('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-music-note-list"></i></button>`;
-                            }
-                        }
-
-                        let subUploadBtn = '';
-                        if (langs.length > 0 && !file.has_subs) {
-                            subUploadBtn = `<button class="btn btn-sm btn-outline-info border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="triggerSubtitleUpload('${file.gdrive_id}')" title="Upload Subtitles"><i class="bi bi-cloud-upload"></i></button>`;
-                        }
-
-                        return `
-                        <div class="p-1 d-flex align-items-center border-bottom border-light" id="file-${file.gdrive_id}" style="margin-left: ${level * 10}px;">
-                            <span class="me-2 flex-shrink-0" style="font-size: 1.1rem;"><i class="bi ${iconClass}"></i></span>
-                            <div class="w-100 overflow-hidden" style="min-width: 0;">
-                                <div class="fw-bold text-truncate lh-1" style="font-size: 0.75rem;" title="${file.name}">${file.name}</div>
-                                ${langTags}
-                                <div class="d-flex align-items-center justify-content-between mt-1">
-                                    <span class="text-muted flex-shrink-0" style="font-size: 0.65rem;">${formatBytes(file.size)}</span>
-                                    <div class="d-flex gap-1 flex-wrap justify-content-end flex-grow-1 ms-2">
-                                        ${extractBtn}
-                                        ${subUploadBtn}
-                                        ${downloadBtn}
-                                        ${playBtn}
-                                        <button class="btn btn-sm btn-outline-danger border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-trash"></i></button>
-                                    </div>
+                                    ${childrenHtml}
                                 </div>
                             </div>
-                        </div>`;
+                        </div>
+                    </div>`;
+                } else {
+                    return `
+                    <div class="card mb-1 border-0" id="file-${file.gdrive_id}" style="background: rgba(0,0,0,0.02); margin-left: ${level * 10}px;">
+                        <div class="card-body p-0 position-relative">
+                            <button class="btn text-start w-100 p-2 d-flex align-items-center shadow-none border-0 bg-transparent text-body" onclick="toggleFolder('${file.gdrive_id}')" title="${file.name}">
+                                <i id="icon-${file.gdrive_id}" class="bi bi-folder-fill text-warning fs-5 me-2 flex-shrink-0"></i>
+                                <div class="d-flex align-items-center flex-grow-1 overflow-hidden me-2" style="min-width: 0;">
+                                    <span class="fw-bold text-truncate" style="font-size: 0.75rem;">${file.name}</span>
+                                    <span class="badge bg-secondary ms-2 flex-shrink-0" style="font-size: 0.65rem;">${(file.children && file.children.length > 0) ? file.children.length + ' items' : 'Empty'}</span>
+                                </div>
+                                <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
+                            </button>
+                            <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                ${childrenHtml}
+                            </div>
+                        </div>
+                    </div>`;
+                }
+            } else {
+                const iconClass = getFileIcon(file.name);
+                const showPlay = isVideo(file.name);
+                const langs = file.audio_langs_data || [];
+                let langTags = '';
+                if (langs.length > 0 || file.has_subs) {
+                    langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">`;
+                    if (langs.length > 0) {
+                        langTags += langs.map(l => `
+                            <div class="position-relative d-inline-block me-2 mb-1 mt-1">
+                                <span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" 
+                                      style="font-size:0.65rem; cursor:pointer;" 
+                                      onclick="event.stopPropagation(); openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}', '${l.id}', '${l.lang}');">
+                                    <i class="bi bi-music-note me-1"></i>${l.lang}
+                                </span>
+                                <button type="button" class="btn btn-sm text-danger position-absolute top-0 start-100 translate-middle p-0 border-0 bg-transparent lh-1" 
+                                        style="font-size: 0.75rem; z-index: 2; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center;" 
+                                        onclick="event.stopPropagation(); confirmDeleteAudio('${l.id}', '${l.lang}', '${file.name.replace(/'/g, "\\'")}');">
+                                    <i class="bi bi-x-circle-fill" style="margin-top: -1px;"></i>
+                                </button>
+                            </div>
+                        `).join('');
                     }
-                };
+                    if (file.has_subs) {
+                        langTags += `
+                            <div class="position-relative d-inline-block me-2 mb-1 mt-1">
+                                <span class="badge bg-info border border-info bg-opacity-10 text-info" style="font-size:0.65rem; cursor:default;">
+                                    <i class="bi bi-chat-left-text me-1"></i>SUBS
+                                </span>
+                            </div>
+                        `;
+                    }
+                    langTags += `</div>`;
+                }
+                const downloadBtn = file.gdrive_id ? `<a href="/download_drive/${file.gdrive_id}" class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem;"><i class="bi bi-cloud-download"></i></a>` : '';
+                const playBtn = showPlay ? `<button class="btn btn-sm btn-outline-primary border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="openPlayer('${file.name.replace(/'/g, "\\'")}', '${file.gdrive_id}')"><i class="bi bi-play-circle-fill"></i></button>` : '';
+                
+                let extractBtn = '';
+                const isExtracting = activeExtractions.has(file.gdrive_id);
 
+                if (showPlay) {
+                    if (isExtracting) {
+                        extractBtn = `<button class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" disabled><div class="spinner-border spinner-border-sm text-secondary" role="status"></div></button>`;
+                    } else if (file.has_audio) {
+                        extractBtn = `<button class="btn btn-sm btn-outline-success border-0 p-0 px-1" style="font-size: 0.75rem; cursor: default;"><i class="bi bi-check-circle-fill"></i></button>`;
+                    } else {
+                        extractBtn = `<button id="extract-btn-${file.gdrive_id}" class="btn btn-sm btn-outline-warning border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="extractAudio('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-music-note-list"></i></button>`;
+                    }
+                }
+
+                let subUploadBtn = '';
+                if (langs.length > 0 && !file.has_subs) {
+                    subUploadBtn = `<button class="btn btn-sm btn-outline-info border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="triggerSubtitleUpload('${file.gdrive_id}')" title="Upload Subtitles"><i class="bi bi-cloud-upload"></i></button>`;
+                }
+
+                return `
+                <div class="p-1 d-flex align-items-center border-bottom border-light" id="file-${file.gdrive_id}" style="margin-left: ${level * 10}px;">
+                    <span class="me-2 flex-shrink-0" style="font-size: 1.1rem;"><i class="bi ${iconClass}"></i></span>
+                    <div class="w-100 overflow-hidden" style="min-width: 0;">
+                        <div class="fw-bold text-truncate lh-1" style="font-size: 0.75rem;" title="${file.name}">${file.name}</div>
+                        ${langTags}
+                        <div class="d-flex align-items-center justify-content-between mt-1">
+                            <span class="text-muted flex-shrink-0" style="font-size: 0.65rem;">${formatBytes(file.size)}</span>
+                            <div class="d-flex gap-1 flex-wrap justify-content-end flex-grow-1 ms-2">
+                                ${extractBtn}
+                                ${subUploadBtn}
+                                ${downloadBtn}
+                                ${playBtn}
+                                <button class="btn btn-sm btn-outline-danger border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-trash"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>`;
+            }
+        };
 
         let html = pageFiles.map(f => generateHtml(f)).join('');
 
@@ -322,6 +327,9 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
         }
 
         c.innerHTML = html;
+        if (typeof restoreOpenFolders === 'function') {
+            restoreOpenFolders();
+        }
         attachSwipeListeners();
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
     }
@@ -360,71 +368,4 @@ function setupSubtitleUpload() {
             });
         });
     }
-}function attachSwipeListeners() {
-    document.querySelectorAll('.root-folder-swipe').forEach(container => {
-        const content = container.querySelector('.swipe-content');
-
-        let startX = 0;
-        let currentX = 0;
-        let isDragging = false;
-
-        const maxSwipe = 80;
-        const swipeThreshold = 60;
-
-        content.addEventListener('touchstart', (e) => {
-            const folderId = container.dataset.id;
-            const children = document.getElementById(`children-${folderId}`);
-
-            if (children && !children.classList.contains('d-none')) {
-                isDragging = false;
-                return;
-            }
-
-            startX = e.touches[0].clientX;
-            currentX = 0;
-            isDragging = true;
-            content.style.transition = 'none';
-        }, { passive: true });
-
-        content.addEventListener('touchmove', (e) => {
-            if (!isDragging) return;
-
-            currentX = e.touches[0].clientX - startX;
-
-            let translate = Math.max(-maxSwipe, Math.min(currentX, maxSwipe));
-            content.style.transform = `translateX(${translate}px)`;
-
-            if (translate < -10) {
-                container.classList.add('is-swiping');
-                container.classList.remove('is-swiping-right');
-            } else if (translate > 10) {
-                container.classList.add('is-swiping-right');
-                container.classList.remove('is-swiping');
-            } else {
-                container.classList.remove('is-swiping', 'is-swiping-right');
-            }
-        }, { passive: true });
-
-        content.addEventListener('touchend', () => {
-            if (!isDragging) return;
-
-            isDragging = false;
-            content.style.transition = 'transform .25s ease';
-
-            if (currentX <= -swipeThreshold) {
-                content.style.transform = `translateX(-${maxSwipe}px)`;
-                container.classList.add('is-swiping');
-                container.classList.remove('is-swiping-right');
-            } else if (currentX >= swipeThreshold) {
-                content.style.transform = `translateX(${maxSwipe}px)`;
-                container.classList.add('is-swiping-right');
-                container.classList.remove('is-swiping');
-            } else {
-                content.style.transform = 'translateX(0)';
-                setTimeout(() => {
-                    container.classList.remove('is-swiping', 'is-swiping-right');
-                }, 250);
-            }
-        });
-    });
 }

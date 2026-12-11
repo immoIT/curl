@@ -1,9 +1,12 @@
 // Folder expansion/locking and extraction controls.
 
+const openFolders = new Set();
+
 function toggleFolder(folderId) {
-    const childContainer = document.getElementById(`children-${folderId}`);
-    const icon = document.getElementById(`icon-${folderId}`);
-    const folderElement = document.getElementById(`file-${folderId}`);
+    const idStr = String(folderId);
+    const childContainer = document.getElementById(`children-${idStr}`);
+    const icon = document.getElementById(`icon-${idStr}`);
+    const folderElement = document.getElementById(`file-${idStr}`);
     
     if (!childContainer || !icon || !folderElement) return;
 
@@ -30,6 +33,7 @@ function toggleFolder(folderId) {
                 
                 if (sibChildContainer && !sibChildContainer.classList.contains('d-none')) {
                     sibChildContainer.classList.add('d-none');
+                    openFolders.delete(sibId);
                     
                     const sibIcon = document.getElementById(`icon-${sibId}`);
                     if (sibIcon) sibIcon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
@@ -42,6 +46,7 @@ function toggleFolder(folderId) {
                         nestedContainer.classList.add('d-none');
                         
                         const nestedId = nestedContainer.id.replace('children-', '');
+                        openFolders.delete(nestedId);
                         const nestedIcon = document.getElementById(`icon-${nestedId}`);
                         if (nestedIcon) nestedIcon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
                         
@@ -59,13 +64,37 @@ function toggleFolder(folderId) {
     const arrow = folderElement.querySelector('.bi-chevron-down, .bi-chevron-up');
     if (childContainer.classList.contains('d-none')) {
         childContainer.classList.remove('d-none');
+        openFolders.add(idStr);
         icon.className = 'bi bi-folder2-open text-warning fs-5 me-2';
         if (arrow) arrow.className = 'bi bi-chevron-up ms-auto text-muted small flex-shrink-0';
     } else {
         childContainer.classList.add('d-none');
+        openFolders.delete(idStr);
         icon.className = 'bi bi-folder-fill text-warning fs-5 me-2';
         if (arrow) arrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
+
+        const openNested = childContainer.querySelectorAll('div[id^="children-"]:not(.d-none)');
+        openNested.forEach(nested => {
+            nested.classList.add('d-none');
+            openFolders.delete(nested.id.replace('children-', ''));
+        });
     }
+}
+
+function restoreOpenFolders() {
+    openFolders.forEach(folderId => {
+        const childContainer = document.getElementById(`children-${folderId}`);
+        const icon = document.getElementById(`icon-${folderId}`);
+        const folderElement = document.getElementById(`file-${folderId}`);
+
+        if (!childContainer || !icon || !folderElement) return;
+
+        childContainer.classList.remove('d-none');
+        icon.className = 'bi bi-folder2-open text-warning fs-5 me-2';
+
+        const arrow = folderElement.querySelector('.bi-chevron-down, .bi-chevron-up');
+        if (arrow) arrow.className = 'bi bi-chevron-up ms-auto text-muted small flex-shrink-0';
+    });
 }
 
 function toggleFolderLock(folderId, folderName) {
@@ -102,7 +131,6 @@ function toggleFolderLock(folderId, folderName) {
                 lockedFolders = data.locked_folders;
                 localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
                 
-                // ✅ Reset to page 1 to ensure the unlocked folder is visible
                 loadSavedFiles(1);
                 updateGlobalLockUI();
                 
@@ -127,7 +155,6 @@ function triggerUnlockCaptcha() {
         return;
     }
     
-    // Generate a random 6-character alphanumeric string
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     let captchaStr = '';
     for (let i = 0; i < 6; i++) {
@@ -140,17 +167,15 @@ function triggerUnlockCaptcha() {
     
     const inputEl = document.getElementById('captchaAnswer');
     inputEl.value = '';
-    inputEl.type = 'text'; // Ensures the input accepts letters even if HTML was set to "number"
+    inputEl.type = 'text';
     
     const captchaModal = new bootstrap.Modal(document.getElementById('captchaModal'));
     captchaModal.show();
 }
 
 function verifyCaptcha() {
-    // We remove parseInt so it reads the exact string the user typed
     const userAnswer = document.getElementById('captchaAnswer').value.trim();
     
-    // Strict equality check (case-sensitive)
     if (userAnswer === captchaExpectedAnswer) {
         isLibraryLocked = false;
         
@@ -205,9 +230,6 @@ function extractAudio(fileId, filename) {
             
             switchView('dashboard');
             showActiveDownloads();
-            // The backend immediately reports the task over Socket.IO.
-            // The spinner state therefore stays authoritative on the server and
-            // is restored automatically after a page refresh.
             
         } else {
             showToast('Failed to start: ' + data.error, 'danger');
@@ -226,8 +248,6 @@ function extractAudio(fileId, filename) {
     });
 }
 
-// Toggle sequential auto-extraction for one Library root folder.
-// The server owns the queue so it keeps running even if the library is paged/refreshed.
 function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
     if (event) {
         event.preventDefault();
@@ -319,9 +339,6 @@ function extractZip(fileId, filename) {
             
             switchView('dashboard');
             showActiveDownloads();
-            // The backend immediately reports the task over Socket.IO.
-            // The spinner state therefore stays authoritative on the server and
-            // is restored automatically after a page refresh.
             
         } else {
             showToast('Failed to start: ' + data.error, 'danger');

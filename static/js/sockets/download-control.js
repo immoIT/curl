@@ -41,7 +41,7 @@ function handleComplete(data) {
         if (statusText) statusText.innerHTML = '<span class="text-success">Completed</span>';
         el.querySelector('.btn-group').innerHTML = `<a href="#" class="btn btn-sm btn-success disabled">Saved</a>`;
         
-        loadSavedFiles();
+        loadSavedFiles(currentLibraryPage, true);
         
         setTimeout(() => {
             el.style.opacity = '0';

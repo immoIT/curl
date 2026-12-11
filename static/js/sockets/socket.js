@@ -1,3 +1,5 @@
+// Socket.IO connection and real-time library/download event handlers.
+
 socket = io();
 
 socket.on('connect', () => {
@@ -18,22 +20,20 @@ socket.on('connect', () => {
     const ac = document.getElementById('activeCount');
     if(ac) ac.innerText = 0;
 
-    // Fetch locked folders from server and sync localStorage
     fetch('/get_locks')
         .then(r => r.json())
         .then(serverLocks => {
             lockedFolders = serverLocks;
             localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
             updateGlobalLockUI();
-            loadSavedFiles();
         })
-        .catch(err => console.warn('Failed to fetch locks from server', err));
+        .catch(err => console.warn('Failed to fetch locks from server', err))
+        .finally(() => {
+            loadSavedFiles();
+        });
 
-    loadSavedFiles();
     socket.emit('request_active_downloads');
 });
-
-
 
 socket.on('disconnect', () => {
     const status = document.getElementById('connectionStatus');
@@ -51,4 +51,3 @@ socket.on('download_progress', (data) => updateDownloadUI(data));
 socket.on('download_complete', (data) => handleComplete(data));
 socket.on('download_error', (data) => handleError(data));
 socket.on('download_paused', (data) => handlePaused(data));
-
