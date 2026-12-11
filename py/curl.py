@@ -2584,15 +2584,11 @@ def torrent_download_task(download_id, magnet_url, socketio):
             main_torrent_folder_id = main_folder.get('id')
             logger.info(f"torrent_download_task: created torrent folder {detected_filename} (id={main_torrent_folder_id})")
         if is_folder:
-            VIDEO_EXTENSIONS = ('.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv', '.3gp', '.wmv', '.ts')
             for root, dirs, files in os.walk(final_path):
+                dirs.sort()
+                files.sort()
                 for file in files:
-                    if file.lower().endswith(VIDEO_EXTENSIONS):
-                        file_list.append(os.path.join(root, file))
-            if not file_list:
-                for root, dirs, files in os.walk(final_path):
-                    for file in files:
-                        file_list.append(os.path.join(root, file))
+                    file_list.append(os.path.join(root, file))
             actual_upload_size = sum(os.path.getsize(f) for f in file_list)
         else:
             actual_upload_size = os.path.getsize(final_path)
@@ -2604,10 +2600,14 @@ def torrent_download_task(download_id, magnet_url, socketio):
         upload_start_time = time.time()
         last_upload_emit = 0
         if is_folder:
+            folder_cache = {}
             for idx, file_path in enumerate(file_list):
                 if controller.is_cancelled: break
                 file_name = os.path.basename(file_path)
                 file_size = os.path.getsize(file_path)
+                rel_dir = os.path.relpath(os.path.dirname(file_path), final_path)
+                target_parent_id = ensure_drive_folder(service, main_torrent_folder_id, rel_dir, folder_cache)
+                is_video_file = file_name.lower().endswith(VIDEO_EXTENSIONS)
                 def folder_upload_callback(status):
                     nonlocal last_upload_emit
                     now = time.time()
@@ -2628,8 +2628,8 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     file_name,
                     download_id,
                     folder_upload_callback,
-                    parent_id=main_torrent_folder_id,
-                    force_new_folder=True
+                    parent_id=target_parent_id,
+                    force_new_folder=is_video_file
                 )
                 if drive_file:
                     uploaded_items.append({
@@ -2722,6 +2722,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
         if os.path.exists(task_meta_dir):
             try: shutil.rmtree(task_meta_dir, ignore_errors=True)
             except: pass
+
 def download_with_smart_filename(controller, socketio_instance):
     download_id = controller.download_id
     url = controller.url
