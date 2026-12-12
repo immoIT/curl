@@ -621,6 +621,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     video.preload = "auto";
     video.setAttribute('playsinline', '');
     progressFill.style.width = '0%';
+    clearProgressBufferBar();
     document.getElementById('currTime').innerText = "00:00";
     document.getElementById('durTime').innerText = "00:00";
     video.playbackRate = 1.0;
@@ -718,6 +719,7 @@ function closePlayer() {
     subOffset = 0;
     setPlayerSyncing(false);
     progressFill.style.width = '0%';
+    clearProgressBufferBar();
     document.getElementById('currTime').innerText = '00:00';
     document.getElementById('durTime').innerText = '00:00';
     video.onloadeddata = null;
@@ -1589,6 +1591,7 @@ video.addEventListener('timeupdate', () => {
     if (!isNaN(video.duration)) {
         const pct = (video.currentTime / video.duration) * 100;
         progressFill.style.width = pct + '%';
+        updateProgressBufferBar();
         document.getElementById('currTime').innerText = fmt(video.currentTime);
         document.getElementById('durTime').innerText = fmt(video.duration);
         
@@ -1603,6 +1606,139 @@ video.addEventListener('timeupdate', () => {
         }
     }
 });
+
+// =========================================================
+// YOUTUBE-STYLE BUFFERED CHUNKS PROGRESS BAR
+// =========================================================
+let progressBufferLayer = null;
+
+function ensureProgressBufferLayer() {
+    if (!progressBg) return null;
+    if (progressBufferLayer && progressBg.contains(progressBufferLayer)) {
+        return progressBufferLayer;
+    }
+    let existing = document.getElementById('progressBufferLayer');
+    if (!existing) {
+        existing = document.createElement('div');
+        existing.id = 'progressBufferLayer';
+        existing.className = 'progress-buffer-layer';
+        if (progressFill && progressFill.parentNode === progressBg) {
+            progressBg.insertBefore(existing, progressFill);
+        } else {
+            progressBg.prepend(existing);
+        }
+    }
+    progressBufferLayer = existing;
+    return progressBufferLayer;
+}
+
+function getMergedBufferedIntervals(timeRanges, duration) {
+    const intervals = [];
+    if (!timeRanges || !timeRanges.length || !Number.isFinite(duration) || duration <= 0) {
+        return intervals;
+    }
+    for (let i = 0; i < timeRanges.length; i++) {
+        try {
+            const start = Math.max(0, Math.min(duration, timeRanges.start(i)));
+            const end = Math.max(0, Math.min(duration, timeRanges.end(i)));
+            if (end > start) {
+                intervals.push([start, end]);
+            }
+        } catch (_) {}
+    }
+    if (intervals.length <= 1) return intervals;
+    intervals.sort((a, b) => a[0] - b[0]);
+    const merged = [intervals[0]];
+    for (let i = 1; i < intervals.length; i++) {
+        const prev = merged[merged.length - 1];
+        const curr = intervals[i];
+        if (curr[0] <= prev[1] + 0.1) {
+            prev[1] = Math.max(prev[1], curr[1]);
+        } else {
+            merged.push(curr);
+        }
+    }
+    return merged;
+}
+
+function intersectBufferedIntervals(listA, listB) {
+    const result = [];
+    let i = 0;
+    let j = 0;
+    while (i < listA.length && j < listB.length) {
+        const start = Math.max(listA[i][0], listB[j][0]);
+        const end = Math.min(listA[i][1], listB[j][1]);
+        if (end > start) {
+            result.push([start, end]);
+        }
+        if (listA[i][1] < listB[j][1]) i++;
+        else j++;
+    }
+    return result;
+}
+
+function clearProgressBufferBar() {
+    const layer = ensureProgressBufferLayer();
+    if (layer) layer.innerHTML = '';
+}
+
+function updateProgressBufferBar() {
+    const layer = ensureProgressBufferLayer();
+    if (!layer || !video) return;
+
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) {
+        if (layer.childElementCount > 0) layer.innerHTML = '';
+        return;
+    }
+
+    let intervals = getMergedBufferedIntervals(video.buffered, duration);
+
+    // When an external extracted audio track is active and loaded, intersect with
+    // audio buffered ranges so the grey bar reflects truly playable buffered chunks.
+    if (
+        intervals.length > 0 &&
+        typeof isExternalAudioActive === 'function' &&
+        isExternalAudioActive() &&
+        externalAudio &&
+        externalAudio.readyState >= 1 &&
+        externalAudio.buffered &&
+        externalAudio.buffered.length > 0
+    ) {
+        const audioIntervals = getMergedBufferedIntervals(externalAudio.buffered, duration);
+        if (audioIntervals.length > 0) {
+            intervals = intersectBufferedIntervals(intervals, audioIntervals);
+        }
+    }
+
+    // Reuse existing segment elements for smooth, jank-free CSS transitions
+    while (layer.childElementCount > intervals.length) {
+        layer.lastElementChild.remove();
+    }
+    for (let i = 0; i < intervals.length; i++) {
+        let seg = layer.children[i];
+        if (!seg) {
+            seg = document.createElement('div');
+            seg.className = 'progress-buffer-segment';
+            layer.appendChild(seg);
+        }
+        const leftPct = (intervals[i][0] / duration) * 100;
+        const widthPct = ((intervals[i][1] - intervals[i][0]) / duration) * 100;
+        seg.style.left = `${leftPct.toFixed(3)}%`;
+        seg.style.width = `${widthPct.toFixed(3)}%`;
+    }
+}
+
+ensureProgressBufferLayer();
+
+['progress', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeking', 'seeked', 'waiting', 'playing', 'emptied'].forEach(ev => {
+    video.addEventListener(ev, updateProgressBufferBar);
+});
+
+['progress', 'loadeddata', 'canplay', 'canplaythrough', 'seeked', 'emptied'].forEach(ev => {
+    externalAudio.addEventListener(ev, updateProgressBufferBar);
+});
+
 
 function fmt(s) { 
     if(isNaN(s) || s < 0) return "00:00"; 

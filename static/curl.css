@@ -687,12 +687,32 @@ video {
     height: 6px; 
 }
 
+.progress-buffer-layer {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.progress-buffer-segment {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: rgba(255, 255, 255, 0.42);
+    border-radius: 10px;
+    pointer-events: none;
+    transition: width 0.2s linear, left 0.2s linear;
+}
+
 .progress-fill {
     height: 100%; 
     background: var(--bs-primary); 
     width: 0%; 
     border-radius: 10px; 
     position: relative;
+    z-index: 2;
     box-shadow: 0 0 10px rgba(0,0,0,0.3);
 }
 
