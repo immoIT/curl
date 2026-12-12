@@ -19,6 +19,8 @@ const playerSkeleton = document.getElementById('playerSkeleton');
 let isSkeletonVisible = false;
 let skeletonHidden = false;
 let audioSyncComplete = false;
+let waitingSyncTimer = null;
+let skeletonFallbackTimer = null;
 
 let playerModalInstance = null;
 let hideTimer;
@@ -58,25 +60,28 @@ function showSkeleton() {
     }
 }
 
+function clearWaitingSyncTimer() {
+    if (waitingSyncTimer) {
+        clearTimeout(waitingSyncTimer);
+        waitingSyncTimer = null;
+    }
+}
+
+function clearSkeletonFallbackTimer() {
+    if (skeletonFallbackTimer) {
+        clearTimeout(skeletonFallbackTimer);
+        skeletonFallbackTimer = null;
+    }
+}
+
 function hideSkeleton() {
+    clearSkeletonFallbackTimer();
     if (!skeletonHidden && isSkeletonVisible) {
         if (playerSkeleton) playerSkeleton.classList.add('hidden');
         isSkeletonVisible = false;
         skeletonHidden = true;
         // Do NOT show controls automatically.
         // They will only appear when the user clicks/taps.
-    }
-}
-
-function onWaiting() {
-    if (!video.paused && !video.ended) {
-        showSkeleton();
-    }
-}
-
-function onPlaying() {
-    if (audioSyncComplete) {
-        hideSkeleton();
     }
 }
 
@@ -374,6 +379,7 @@ function setPlayerSyncing(isSyncing) {
         video.style.opacity = '0.5';
         hideControls(true);
     } else {
+        clearWaitingSyncTimer();
         if (bufferingIcon) bufferingIcon.style.display = 'none';
         hideSkeleton(); // Hides the skeleton loader when playback resumes
         video.style.opacity = '1';
@@ -461,11 +467,13 @@ video.addEventListener('play', () => {
 });
 
 video.addEventListener('pause', () => {
+    clearWaitingSyncTimer();
     if (isExternalAudioActive()) externalAudio.pause();
     showControls();
 });
 
 video.addEventListener('ended', () => {
+    clearWaitingSyncTimer();
     if (isExternalAudioActive()) externalAudio.pause();
     const driveId = video.getAttribute('data-drive-id');
     const filename = videoTitle.innerText;
@@ -522,13 +530,23 @@ video.addEventListener('seeked', () => {
 
 video.addEventListener('waiting', () => {
     if (isExternalAudioActive()) externalAudio.pause();
-    setTimeout(() => {
-        if (video.readyState < 3) setPlayerSyncing(true);
+    clearWaitingSyncTimer();
+    if (video.paused || video.ended) return;
+
+    waitingSyncTimer = setTimeout(() => {
+        waitingSyncTimer = null;
+        const isModalOpen = document.getElementById('playerModal')?.classList.contains('show');
+        if (isModalOpen && !video.paused && !video.ended && video.readyState < 3) {
+            setPlayerSyncing(true);
+        }
     }, 500);
 });
 
 video.addEventListener('playing', () => {
-    setPlayerSyncing(false);
+    clearWaitingSyncTimer();
+    if (audioSyncComplete) {
+        setPlayerSyncing(false);
+    }
     if (isExternalAudioActive() && externalAudio.paused && !video.paused) {
         snapSync();
         playExternalAudioOnce(audioSelectionToken);
@@ -645,8 +663,11 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     video.src = streamUrl;
     video.load();
     audioSyncComplete = !driveId;
+    clearWaitingSyncTimer();
+    clearSkeletonFallbackTimer();
     showSkeleton();
-    setTimeout(() => {
+    skeletonFallbackTimer = setTimeout(() => {
+        skeletonFallbackTimer = null;
         hideSkeleton();
     }, 15000);
     const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
@@ -661,8 +682,6 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
         };
         video.addEventListener('loadedmetadata', onMetaLoad);
     }
-    video.addEventListener('waiting', onWaiting);
-    video.addEventListener('playing', onPlaying);
     if (!driveId) {
         video.oncanplay = function() {
             video.play()
@@ -726,8 +745,8 @@ function closePlayer() {
     video.onerror = null;
     video.oncanplay = null;
 
-    video.removeEventListener('waiting', onWaiting);
-    video.removeEventListener('playing', onPlaying);
+    clearWaitingSyncTimer();
+    clearSkeletonFallbackTimer();
 
     audioSyncComplete = false;
 
