@@ -670,17 +670,20 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
         skeletonFallbackTimer = null;
         hideSkeleton();
     }, 15000);
-    const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
-    const savedTime = localStorage.getItem(storageKey);
-    if (savedTime) {
-        const resumeTime = parseFloat(savedTime);
-        const onMetaLoad = () => {
-            if (resumeTime > 0 && resumeTime < video.duration) {
-                video.currentTime = resumeTime;
-            }
-            video.removeEventListener('loadedmetadata', onMetaLoad);
-        };
-        video.addEventListener('loadedmetadata', onMetaLoad);
+    const startFromBeginning = localStorage.getItem('startVideosFromBeginning') === 'true';
+    if (!startFromBeginning) {
+        const storageKey = driveId ? `resume_${driveId}` : `resume_${filename}`;
+        const savedTime = localStorage.getItem(storageKey);
+        if (savedTime) {
+            const resumeTime = parseFloat(savedTime);
+            const onMetaLoad = () => {
+                if (resumeTime > 0 && resumeTime < video.duration) {
+                    video.currentTime = resumeTime;
+                }
+                video.removeEventListener('loadedmetadata', onMetaLoad);
+            };
+            video.addEventListener('loadedmetadata', onMetaLoad);
+        }
     }
     if (!driveId) {
         video.oncanplay = function() {
