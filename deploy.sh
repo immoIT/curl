@@ -344,6 +344,11 @@ chmod 600 ~/gatekeeper/403.html
 # ============================================================
 
 cat > ~/gatekeeper/default.conf <<EOF
+map \$http_upgrade \$connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
 
     listen ${GATEKEEPER_PORT};
@@ -361,6 +366,42 @@ server {
         root /usr/share/nginx/html;
 
         internal;
+    }
+
+    # ==========================================
+    # MEDIA STREAMING (no disk buffering, direct backpressure)
+    # ==========================================
+
+    location ~ ^/(stream_drive|download_drive|stream|stream_local)/ {
+
+        if (\$http_x_worker_secret != "${WORKER_SECRET}") {
+
+            return 403;
+        }
+
+        proxy_pass http://127.0.0.1:${APP_PORT};
+
+        proxy_http_version 1.1;
+
+        proxy_set_header Host \$host;
+
+        proxy_set_header X-Real-IP \$remote_addr;
+
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+
+        proxy_set_header X-Forwarded-Proto \$scheme;
+
+        proxy_set_header Connection "";
+
+        proxy_buffering off;
+
+        proxy_request_buffering off;
+
+        proxy_max_temp_file_size 0;
+
+        proxy_read_timeout 3600;
+
+        proxy_send_timeout 3600;
     }
 
     # ==========================================
@@ -400,7 +441,7 @@ server {
 
         proxy_set_header Upgrade \$http_upgrade;
 
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection \$connection_upgrade;
 
         proxy_read_timeout 3600;
 

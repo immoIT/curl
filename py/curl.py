@@ -77,11 +77,11 @@ SCOPES = ['https://www.googleapis.com/auth/drive']
 STREAM_SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stream_settings.json")
 
 DEFAULT_STREAM_SETTINGS = {
-    "chunk_size_kb": 256,
-    "max_range_mb": 8,
-    "prefetch_queue_size": 16,
+    "chunk_size_kb": 512,
+    "max_range_mb": 32,
+    "prefetch_queue_size": 32,
     "connect_timeout": 10,
-    "read_timeout": 15,
+    "read_timeout": 10,
     "max_retries": 5,
     "retry_chunks": 4,
     "metadata_cache_ttl": 300,
@@ -171,6 +171,13 @@ manual_extraction_lock = threading.Lock()
 # GOOGLE DRIVE AUTHENTICATION & HISTORY
 # ============================================================================
 
+def _write_token(creds):
+    # Atomic replace so concurrent stream requests never read a half-written token.json.
+    tmp_path = f"{TOKEN_PATH}.{threading.get_ident()}.tmp"
+    with open(tmp_path, "w") as f:
+        f.write(creds.to_json())
+    os.replace(tmp_path, TOKEN_PATH)
+
 def get_credentials():
     creds = None
     if os.path.exists(TOKEN_PATH):
@@ -182,8 +189,7 @@ def get_credentials():
         if creds and creds.expired and creds.refresh_token:
             try:
                 creds.refresh(Request())
-                with open(TOKEN_PATH, 'w') as token:
-                    token.write(creds.to_json())
+                _write_token(creds)
             except Exception:
                 return None
         else:
@@ -1776,8 +1782,7 @@ def _refresh_auth_headers():
         creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
         if creds and creds.refresh_token:
             creds.refresh(Request())
-            with open(TOKEN_PATH, "w") as f:
-                f.write(creds.to_json())
+            _write_token(creds)
             if creds.token:
                 return {"Authorization": f"Bearer {creds.token}"}
     except Exception:
@@ -1799,20 +1804,35 @@ def _open_upstream(file_id, headers, cfg=None):
             e
         )
         return None
-def _cap_range_header(range_header, max_bytes):
-    if not range_header or not max_bytes or max_bytes <= 0:
-        return range_header
-    m = re.match(r"^\s*bytes=(\d+)-(\d*)\s*$", range_header)
+def _parse_range_header(range_header):
+    m = re.match(r"^\s*bytes=(\d+)-(\d*)\s*$", range_header or "")
     if not m:
-        return range_header
+        return None
     start = int(m.group(1))
-    req_end = int(m.group(2)) if m.group(2) else None
-    capped_end = start + max_bytes - 1
-    if req_end is not None:
-        capped_end = min(req_end, capped_end)
-    if capped_end < start:
-        return range_header
-    return f"bytes={start}-{capped_end}"
+    end = int(m.group(2)) if m.group(2) else None
+    if end is not None and end < start:
+        return None
+    return start, end
+RETRYABLE_UPSTREAM_STATUS = (429, 500, 502, 503, 504)
+def _open_initial_upstream(file_id, base_fwd, build_fwd, cfg):
+    refreshed_once = False
+    attempts = 0
+    while True:
+        upstream = _open_upstream(file_id, build_fwd(), cfg)
+        if upstream is not None and upstream.status_code == 401 and not refreshed_once:
+            upstream.close(); refreshed_once = True
+            refreshed = _refresh_auth_headers()
+            if not refreshed:
+                return None, Response("Drive authentication unavailable", status=503)
+            base_fwd.update(refreshed)
+            continue
+        if upstream is None or upstream.status_code in RETRYABLE_UPSTREAM_STATUS:
+            attempts += 1
+            if attempts < min(cfg["max_retries"], 3):
+                if upstream is not None: upstream.close()
+                time.sleep(min(0.5 * attempts, 2.0))
+                continue
+        return upstream, None
 def _srt_response(file_id):
     auth = _stream_auth_headers()
     if not auth:
@@ -1989,6 +2009,170 @@ def _prefetch_generator(file_id, base_headers, start, end, initial, cfg):
             except queue.Empty: break
 
 
+# Sequential readers keep one Drive connection open across the browser's capped
+# range requests, so the next segment is already buffered instead of paying a new
+# Drive round-trip (the cause of the periodic one-time stalls on large videos).
+READER_IDLE_TIMEOUT = 20
+READER_STALE_TIMEOUT = 600
+READER_MAX_PER_FILE = 3
+READER_MAX_TOTAL = 8
+
+_drive_readers = []
+_drive_readers_lock = threading.Lock()
+_drive_reader_reaper_started = False
+
+
+class _DriveReader:
+    def __init__(self, file_id, base_headers, start, total, upstream, cfg, content_type, etag):
+        self.file_id = file_id
+        self.pos = start
+        self.total = total
+        self.content_type = content_type
+        self.etag = etag
+        self.q = queue.Queue(maxsize=cfg["prefetch_queue_size"])
+        self.stop_event = threading.Event()
+        self.leftover = b""
+        self.finished = False
+        self.in_use = True
+        self.last_used = time.time()
+        threading.Thread(
+            target=_resumable_reader,
+            args=(file_id, dict(base_headers), start, total, self.q, self.stop_event, upstream, cfg),
+            daemon=True
+        ).start()
+
+    @property
+    def closed(self):
+        return self.stop_event.is_set()
+
+    def read(self, max_bytes):
+        data = self.leftover
+        while not data:
+            if self.finished or self.closed:
+                return b""
+            try:
+                item = self.q.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            if item is None:
+                self.finished = True
+                return b""
+            data = item
+        if len(data) > max_bytes:
+            self.leftover = data[max_bytes:]
+            data = data[:max_bytes]
+        else:
+            self.leftover = b""
+        self.pos += len(data)
+        self.last_used = time.time()
+        return data
+
+    def close(self):
+        self.stop_event.set()
+        self.leftover = b""
+        while True:
+            try: self.q.get_nowait()
+            except queue.Empty: break
+
+
+def _reap_drive_readers_locked():
+    now = time.time()
+    for r in _drive_readers:
+        if r.closed:
+            continue
+        if r.in_use:
+            if now - r.last_used > READER_STALE_TIMEOUT:
+                r.close()
+        elif r.finished or now - r.last_used > READER_IDLE_TIMEOUT:
+            r.close()
+    _drive_readers[:] = [r for r in _drive_readers if not r.closed]
+
+
+def _evict_drive_readers_locked(file_id):
+    for r in sorted(_drive_readers, key=lambda x: x.last_used):
+        if r.in_use or r.closed:
+            continue
+        live = [x for x in _drive_readers if not x.closed]
+        per_file = sum(1 for x in live if x.file_id == file_id)
+        if (r.file_id == file_id and per_file > READER_MAX_PER_FILE) or len(live) > READER_MAX_TOTAL:
+            r.close()
+    _drive_readers[:] = [r for r in _drive_readers if not r.closed]
+
+
+def _drive_reader_reaper_loop():
+    while True:
+        time.sleep(5)
+        with _drive_readers_lock:
+            _reap_drive_readers_locked()
+
+
+def _take_drive_reader(file_id, start):
+    with _drive_readers_lock:
+        _reap_drive_readers_locked()
+        for r in _drive_readers:
+            if r.file_id == file_id and r.pos == start and not (r.in_use or r.closed or r.finished):
+                r.in_use = True
+                r.last_used = time.time()
+                return r
+    return None
+
+
+def _register_drive_reader(reader):
+    global _drive_reader_reaper_started
+    with _drive_readers_lock:
+        _drive_readers.append(reader)
+        _evict_drive_readers_locked(reader.file_id)
+        start_reaper = not _drive_reader_reaper_started
+        _drive_reader_reaper_started = True
+    if start_reaper:
+        threading.Thread(target=_drive_reader_reaper_loop, daemon=True).start()
+
+
+def _release_drive_reader(reader, reusable):
+    with _drive_readers_lock:
+        reader.in_use = False
+        reader.last_used = time.time()
+        if not reusable or reader.finished or reader.pos >= reader.total:
+            reader.close()
+
+
+def _drive_reader_generator(reader, length):
+    released = False
+    try:
+        remaining = length
+        while remaining > 0:
+            chunk = reader.read(remaining)
+            if not chunk:
+                logger.warning("stream_drive reader ended early for %s at %d", reader.file_id, reader.pos)
+                return
+            remaining -= len(chunk)
+            if remaining == 0:
+                # Release before the final yield so the browser's next segment request finds it ready.
+                _release_drive_reader(reader, reusable=True)
+                released = True
+            yield chunk
+    finally:
+        if not released:
+            _release_drive_reader(reader, reusable=False)
+
+
+def _drive_reader_response(reader, start, req_end, cfg):
+    total = reader.total
+    end_incl = total - 1 if req_end is None else min(req_end, total - 1)
+    if cfg["max_range_bytes"] > 0:
+        end_incl = min(end_incl, start + cfg["max_range_bytes"] - 1)
+    length = end_incl - start + 1
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": reader.content_type,
+        "Content-Range": f"bytes {start}-{end_incl}/{total}",
+        "Content-Length": str(length),
+    }
+    if reader.etag:
+        headers["ETag"] = reader.etag
+    return Response(_drive_reader_generator(reader, length), status=206, headers=headers)
+
+
 def _stream_drive_response(file_id, as_attachment=False):
     cfg = get_stream_config()
     if request.method == "HEAD" and not as_attachment:
@@ -1997,24 +2181,31 @@ def _stream_drive_response(file_id, as_attachment=False):
         headers = {"Accept-Ranges": "bytes", "Content-Type": meta.get("mimeType") or "application/octet-stream"}
         if size.isdigit(): headers["Content-Length"] = size
         return Response(status=200, headers=headers)
+    range_header = None if as_attachment else request.headers.get("Range")
+    if_range = None if as_attachment else request.headers.get("If-Range")
+    req_range = _parse_range_header(range_header)
+    if req_range:
+        warm = _take_drive_reader(file_id, req_range[0])
+        if warm is not None:
+            if not if_range or if_range == warm.etag:
+                logger.debug("stream_drive warm segment for %s at %d", file_id, req_range[0])
+                return _drive_reader_response(warm, req_range[0], req_range[1], cfg)
+            _release_drive_reader(warm, reusable=True)
     auth = _stream_auth_headers()
     if not auth:
         return Response("Drive authentication unavailable", status=503)
     base_fwd = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
-    fwd = dict(base_fwd)
-    range_header = request.headers.get("Range")
-    effective_range = _cap_range_header(range_header, cfg["max_range_bytes"]) if (range_header and not as_attachment) else None
-    if effective_range: fwd["Range"] = effective_range
-    if_range = request.headers.get("If-Range")
-    if if_range and not as_attachment: fwd["If-Range"] = if_range
-    upstream = _open_upstream(file_id, fwd, cfg)
-    if upstream is not None and upstream.status_code == 401:
-        upstream.close(); refreshed = _refresh_auth_headers()
-        if not refreshed: return Response("Drive authentication unavailable", status=503)
-        base_fwd.update(refreshed); fwd = dict(base_fwd)
-        if effective_range: fwd["Range"] = effective_range
-        if if_range and not as_attachment: fwd["If-Range"] = if_range
-        upstream = _open_upstream(file_id, fwd, cfg)
+
+    def build_fwd():
+        fwd = dict(base_fwd)
+        # Ask Drive for an open-ended range so the same connection keeps reading ahead past this segment.
+        if req_range: fwd["Range"] = f"bytes={req_range[0]}-"
+        elif range_header: fwd["Range"] = range_header
+        if if_range: fwd["If-Range"] = if_range
+        return fwd
+
+    upstream, error_response = _open_initial_upstream(file_id, base_fwd, build_fwd, cfg)
+    if error_response is not None: return error_response
     if upstream is None: return Response("Drive connection failed", status=502)
     if upstream.status_code == 404:
         upstream.close(); return Response("File not found", status=404)
@@ -2048,6 +2239,10 @@ def _stream_drive_response(file_id, as_attachment=False):
     if status_code == 206:
         parsed = _parse_content_range(upstream.headers.get("Content-Range"))
         if parsed: start, end, _total = parsed
+        if req_range and parsed and _total and start == req_range[0]:
+            reader = _DriveReader(file_id, base_fwd, start, _total, upstream, cfg, content_type, upstream.headers.get("ETag"))
+            _register_drive_reader(reader)
+            return _drive_reader_response(reader, start, req_range[1], cfg)
     else:
         try: end = int(upstream.headers.get("Content-Length") or 0)
         except (TypeError, ValueError): end = 0

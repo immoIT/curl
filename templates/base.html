@@ -191,7 +191,7 @@
                     <div class="mb-4 border-bottom pb-3">
                         <div class="d-flex justify-content-between align-items-center mb-2">
                             <label class="form-label fw-bold mb-0"><i class="bi bi-hdd-network-fill me-2 text-primary"></i>Streaming Settings</label>
-                            <span id="streamRamEstimate" class="badge bg-info-subtle text-info-emphasis border" style="font-size: 0.7rem;">Buffer: 4.0 MB / stream</span>
+                            <span id="streamRamEstimate" class="badge bg-info-subtle text-info-emphasis border" style="font-size: 0.7rem;">Read-ahead: 16.0 MB / stream</span>
                         </div>
 
                         <div class="d-flex flex-wrap gap-1 mb-3">
@@ -205,15 +205,15 @@
                         <div class="row g-2">
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="ss_chunk_size_kb">Chunk Size (64–2048 KB)</label>
-                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_chunk_size_kb" min="64" max="2048" step="64" value="256">
+                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_chunk_size_kb" min="64" max="2048" step="64" value="512">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="ss_max_range_mb">Max Range (0–64 MB)</label>
-                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_max_range_mb" min="0" max="64" step="1" value="8">
+                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_max_range_mb" min="0" max="64" step="1" value="32">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="ss_prefetch_queue_size">Prefetch Queue (4–64)</label>
-                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_prefetch_queue_size" min="4" max="64" step="1" value="16">
+                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_prefetch_queue_size" min="4" max="64" step="1" value="32">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="ss_connect_timeout">Connect Timeout (3–60s)</label>
@@ -221,7 +221,7 @@
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="ss_read_timeout">Read Timeout (5–120s)</label>
-                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_read_timeout" min="5" max="120" step="1" value="15">
+                                <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_read_timeout" min="5" max="120" step="1" value="10">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small mb-1" for="ss_max_retries">Max Retries (1–20)</label>
@@ -246,7 +246,7 @@
                                 <i class="bi bi-check2-circle me-1"></i>Save Streaming Settings
                             </button>
                         </div>
-                        <div class="form-text">Applies immediately to new streams without restarting the server. Set Max Range to 0 to disable capping.</div>
+                        <div class="form-text">Applies immediately to new streams without restarting the server. Read-ahead (Chunk Size × Prefetch Queue) is kept ready on the server so the next part of the video starts instantly; raise it if big HD videos still pause. Max Range is the size of each part sent to the browser (0 = no limit).</div>
                     </div>
 
                     <div class="mb-4">
@@ -427,33 +427,33 @@
 
             const STREAM_PRESETS = {
                 low: {
-                    chunk_size_kb: 128,
-                    max_range_mb: 4,
-                    prefetch_queue_size: 8,
+                    chunk_size_kb: 256,
+                    max_range_mb: 16,
+                    prefetch_queue_size: 16,
                     connect_timeout: 10,
-                    read_timeout: 15,
+                    read_timeout: 10,
                     max_retries: 6,
                     retry_chunks: 4,
                     metadata_cache_ttl: 300,
                     metadata_cache_max: 100
                 },
                 balanced: {
-                    chunk_size_kb: 256,
-                    max_range_mb: 8,
-                    prefetch_queue_size: 16,
+                    chunk_size_kb: 512,
+                    max_range_mb: 32,
+                    prefetch_queue_size: 32,
                     connect_timeout: 10,
-                    read_timeout: 15,
+                    read_timeout: 10,
                     max_retries: 5,
                     retry_chunks: 4,
                     metadata_cache_ttl: 300,
                     metadata_cache_max: 200
                 },
                 fast: {
-                    chunk_size_kb: 512,
-                    max_range_mb: 16,
-                    prefetch_queue_size: 24,
+                    chunk_size_kb: 1024,
+                    max_range_mb: 48,
+                    prefetch_queue_size: 32,
                     connect_timeout: 10,
-                    read_timeout: 20,
+                    read_timeout: 15,
                     max_retries: 5,
                     retry_chunks: 4,
                     metadata_cache_ttl: 600,
@@ -491,20 +491,20 @@
             }
 
             function updateRamEstimate() {
-                const chunkKb = parseInt(document.getElementById('ss_chunk_size_kb')?.value || '256', 10) || 0;
-                const queueSize = parseInt(document.getElementById('ss_prefetch_queue_size')?.value || '16', 10) || 0;
+                const chunkKb = parseInt(document.getElementById('ss_chunk_size_kb')?.value || '512', 10) || 0;
+                const queueSize = parseInt(document.getElementById('ss_prefetch_queue_size')?.value || '32', 10) || 0;
                 const ramMb = (chunkKb * queueSize) / 1024;
                 const badge = document.getElementById('streamRamEstimate');
                 if (badge) {
-                    badge.textContent = `Buffer: ${ramMb.toFixed(1)} MB / stream`;
+                    badge.textContent = `Read-ahead: ${ramMb.toFixed(1)} MB / stream`;
                     badge.classList.remove(
                         'bg-info-subtle', 'text-info-emphasis',
                         'bg-warning-subtle', 'text-warning-emphasis',
                         'bg-danger-subtle', 'text-danger-emphasis'
                     );
-                    if (ramMb >= 64) {
+                    if (ramMb >= 96) {
                         badge.classList.add('bg-danger-subtle', 'text-danger-emphasis');
-                    } else if (ramMb >= 16) {
+                    } else if (ramMb >= 48) {
                         badge.classList.add('bg-warning-subtle', 'text-warning-emphasis');
                     } else {
                         badge.classList.add('bg-info-subtle', 'text-info-emphasis');
