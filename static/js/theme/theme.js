@@ -10,6 +10,7 @@ const boltThemeLoader = document.getElementById('themeLoader');
 const boltConvertAudioToggle = document.getElementById('convertAudioToggle');
 
 function updateThemeIcon(isDark) {
+    BoltLog.call('theme.updateThemeIcon');
     if(boltThemeIcon) boltThemeIcon.className = isDark ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
 }
 
@@ -25,6 +26,7 @@ if (boltCurrentDarkMode === 'dark') {
 
 if(boltThemeToggle) {
     boltThemeToggle.addEventListener('change', () => {
+        BoltLog.call('theme.boltThemeToggle');
         const isDark = boltThemeToggle.checked;
         const mode = isDark ? 'dark' : 'light';
         
@@ -42,12 +44,14 @@ if (boltConvertAudioToggle) {
     boltConvertAudioToggle.checked = savedConvertSetting === 'true';
     
     boltConvertAudioToggle.addEventListener('change', () => {
+        BoltLog.call('theme.boltConvertAudioToggle');
         localStorage.setItem('convertHQAudio', boltConvertAudioToggle.checked);
     });
 }
 
 if(boltApplyThemeBtn && boltThemeSelect) {
     boltApplyThemeBtn.addEventListener('click', () => {
+        BoltLog.call('theme.boltApplyThemeBtn');
         const themeName = boltThemeSelect.value;
         const modalEl = document.getElementById('settingsModal');
         if(modalEl) bootstrap.Modal.getOrCreateInstance(modalEl).hide();

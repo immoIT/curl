@@ -1,6 +1,7 @@
 // Touch swipe behavior plus library sorting and last-played tracking.
 
 function attachSwipeListeners() {
+    BoltLog.call('swipe.attachSwipeListeners');
     document.querySelectorAll('.root-folder-swipe').forEach(container => {
         const content = container.querySelector('.swipe-content');
 
@@ -70,6 +71,7 @@ function attachSwipeListeners() {
 }
 
 function toggleLibrarySort() {
+    BoltLog.call('swipe.toggleLibrarySort');
     const btn = document.getElementById('sortToggleBtn');
     if (!btn) return;
     
@@ -85,6 +87,7 @@ function toggleLibrarySort() {
 }
 
 function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = null) {
+    BoltLog.call('swipe.syncLastPlayedTracking');
     if (!filename) return;
     
     const prevDriveId = localStorage.getItem('bolt_last_played_id');
@@ -111,6 +114,7 @@ function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = n
 }
 
 function renderLastPlayedSidebar() {
+    BoltLog.call('swipe.renderLastPlayedSidebar');
     const section = document.getElementById('lastPlayedSidebarSection');
     const titleEl = document.getElementById('lastPlayedVideoTitle');
     const wrapper = document.getElementById('lastPlayedActionWrapper');
@@ -132,5 +136,6 @@ function renderLastPlayedSidebar() {
 }
 
 function setupLastPlayedSidebar() {
+    BoltLog.call('swipe.setupLastPlayedSidebar');
     renderLastPlayedSidebar();
 }

@@ -10,3 +10,7 @@ secrets/
 downloads/*
 data/*
 *.log
+clint_secrets.json
+curl_bp.log.*
+cookies.txt
+__pycache__/

@@ -1,6 +1,7 @@
 // Library item and audio-track deletion controls.
 
 function deleteFile(fileId, filename) {
+    BoltLog.call('delete.deleteFile');
     showConfirm({
         title: 'Delete File?',
         message: `Permanently delete "${filename}"?`,
@@ -29,7 +30,7 @@ function deleteFile(fileId, filename) {
             }, 300);
         }
 
-        fetch('/delete_file', {
+        BoltLog.http('/delete_file', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ file_id: fileId })
@@ -50,6 +51,7 @@ function deleteFile(fileId, filename) {
 }
 
 function confirmDeleteAudio(fileId, lang, parentName) {
+    BoltLog.call('delete.confirmDeleteAudio');
     showConfirm({
         title: 'Delete Audio Track?',
         message: `Permanently delete the "${lang}" audio track for "${parentName}"?`,
@@ -60,7 +62,7 @@ function confirmDeleteAudio(fileId, lang, parentName) {
         
         showToast(`Deleting ${lang} track...`, 'info');
 
-        fetch('/delete_file', {
+        BoltLog.http('/delete_file', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ file_id: fileId })

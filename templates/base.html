@@ -188,6 +188,15 @@
                         </div>
                     </div>
 
+                    <section class="mb-4 border-bottom pb-3" aria-label="Diagnostics">
+                        <h6 class="fw-bold"><i class="bi bi-activity me-2 text-primary"></i>Diagnostics</h6>
+                        <div class="form-check form-switch">
+                            <input id="traceFunctions" type="checkbox" class="form-check-input">
+                            <label class="form-check-label" for="traceFunctions">Trace JavaScript functions</label>
+                        </div>
+                        <div class="form-text mb-2">Playback and network events are recorded automatically. Export before refreshing this page.</div>
+                        <button type="button" class="btn btn-sm btn-outline-primary" id="exportDiagnostics">Export browser logs</button>
+                    </section>
                     <div class="mb-4 border-bottom pb-3">
                         <div class="d-flex justify-content-between align-items-center mb-2">
                             <label class="form-label fw-bold mb-0"><i class="bi bi-hdd-network-fill me-2 text-primary"></i>Streaming Settings</label>
@@ -208,7 +217,7 @@
                                 <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_chunk_size_kb" min="64" max="2048" step="64" value="256">
                             </div>
                             <div class="col-6">
-                                <label class="form-label small mb-1" for="ss_max_range_mb">Max Range (0–64 MB)</label>
+                                <label class="form-label small mb-1" for="ss_max_range_mb">Drive fetch size (0–64 MB)</label>
                                 <input type="number" class="form-control form-control-sm stream-setting-input" id="ss_max_range_mb" min="0" max="64" step="1" value="8">
                             </div>
                             <div class="col-6">
@@ -246,7 +255,7 @@
                                 <i class="bi bi-check2-circle me-1"></i>Save Streaming Settings
                             </button>
                         </div>
-                        <div class="form-text">Applies immediately to new streams without restarting the server. Set Max Range to 0 to disable capping.</div>
+                        <div class="form-text">Applies immediately to new streams without restarting the server. 0 disables the Drive fetch limit. Browser ranges stay intact. Partial responses up to 8 MiB are verified before delivery.</div>
                     </div>
 
                     <div class="mb-4">
@@ -409,8 +418,8 @@
         </div>
     </div>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
-    <script src="{{ url_for('static', filename='ply.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/core/diagnostics.js', v='range2') }}"></script>
+    <script src="{{ url_for('static', filename='js/app.js', v='range2') }}"></script>
     <script>
         (function() {
             const STREAM_KEYS = [
@@ -473,10 +482,12 @@
             };
 
             function notify(msg, type) {
+                BoltLog.call('base.notify');
                 if (typeof showToast === 'function') showToast(msg, type);
             }
 
             function highlightMatchingPreset() {
+                BoltLog.call('base.highlightMatchingPreset');
                 const current = {};
                 STREAM_KEYS.forEach(key => {
                     const el = document.getElementById(`ss_${key}`);
@@ -491,6 +502,7 @@
             }
 
             function updateRamEstimate() {
+                BoltLog.call('base.updateRamEstimate');
                 const chunkKb = parseInt(document.getElementById('ss_chunk_size_kb')?.value || '256', 10) || 0;
                 const queueSize = parseInt(document.getElementById('ss_prefetch_queue_size')?.value || '16', 10) || 0;
                 const ramMb = (chunkKb * queueSize) / 1024;
@@ -514,6 +526,7 @@
             }
 
             function populateStreamInputs(settings) {
+                BoltLog.call('base.populateStreamInputs');
                 if (!settings) return;
                 STREAM_KEYS.forEach(key => {
                     const el = document.getElementById(`ss_${key}`);
@@ -523,7 +536,8 @@
             }
 
             function loadStreamSettings() {
-                fetch('/stream_settings')
+                BoltLog.call('base.loadStreamSettings');
+                BoltLog.http('/stream_settings')
                     .then(r => r.json())
                     .then(data => {
                         if (data && data.success) populateStreamInputs(data.settings);
@@ -532,6 +546,7 @@
             }
 
             window.applyStreamPreset = function(name) {
+                BoltLog.call('base.applyStreamPreset');
                 const preset = STREAM_PRESETS[name];
                 if (!preset) return;
                 populateStreamInputs(preset);
@@ -540,6 +555,7 @@
             };
 
             window.saveStreamSettings = function() {
+                BoltLog.call('base.saveStreamSettings');
                 const payload = {};
                 STREAM_KEYS.forEach(key => {
                     const el = document.getElementById(`ss_${key}`);
@@ -548,7 +564,7 @@
                 const btn = document.getElementById('saveStreamSettingsBtn');
                 if (btn) btn.disabled = true;
 
-                fetch('/stream_settings', {
+                BoltLog.http('/stream_settings', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
@@ -569,7 +585,8 @@
             };
 
             window.resetStreamSettings = function() {
-                fetch('/stream_settings', {
+                BoltLog.call('base.resetStreamSettings');
+                BoltLog.http('/stream_settings', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ reset: true })

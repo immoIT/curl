@@ -2,6 +2,7 @@
 
 if(document.getElementById('downloadForm')) {
     document.getElementById('downloadForm').addEventListener('submit', (e) => {
+        BoltLog.record('direct_submit');
         e.preventDefault();
         const url = document.getElementById('url').value.trim();
         

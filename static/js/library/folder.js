@@ -3,6 +3,7 @@
 const openFolders = new Set();
 
 function toggleFolder(folderId) {
+    BoltLog.call('folder.toggleFolder');
     const idStr = String(folderId);
     const childContainer = document.getElementById(`children-${idStr}`);
     const icon = document.getElementById(`icon-${idStr}`);
@@ -82,6 +83,7 @@ function toggleFolder(folderId) {
 }
 
 function restoreOpenFolders() {
+    BoltLog.call('folder.restoreOpenFolders');
     openFolders.forEach(folderId => {
         const childContainer = document.getElementById(`children-${folderId}`);
         const icon = document.getElementById(`icon-${folderId}`);
@@ -98,6 +100,7 @@ function restoreOpenFolders() {
 }
 
 function toggleFolderLock(folderId, folderName) {
+    BoltLog.call('folder.toggleFolderLock');
     const item = document.getElementById(`file-${folderId}`);
     const container = document.querySelector(`.swipe-container[data-id="${folderId}"]`);
     
@@ -120,7 +123,7 @@ function toggleFolderLock(folderId, folderName) {
         btnClass: 'btn-warning',
         iconClass: iconClass
     }, () => {
-        fetch('/toggle_lock', {
+        BoltLog.http('/toggle_lock', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ folder_id: folderId })
@@ -147,6 +150,7 @@ function toggleFolderLock(folderId, folderName) {
 }
 
 function triggerUnlockCaptcha() {
+    BoltLog.call('folder.triggerUnlockCaptcha');
     if (!isLibraryLocked) {
         isLibraryLocked = true;
         updateGlobalLockUI();
@@ -174,6 +178,7 @@ function triggerUnlockCaptcha() {
 }
 
 function verifyCaptcha() {
+    BoltLog.call('folder.verifyCaptcha');
     const userAnswer = document.getElementById('captchaAnswer').value.trim();
     
     if (userAnswer === captchaExpectedAnswer) {
@@ -194,6 +199,7 @@ function verifyCaptcha() {
 }
 
 function updateGlobalLockUI() {
+    BoltLog.call('folder.updateGlobalLockUI');
     const icon = document.getElementById('globalLockIcon');
     if (isLibraryLocked) {
         icon.className = 'bi bi-lock-fill fs-6 text-danger';
@@ -203,6 +209,7 @@ function updateGlobalLockUI() {
 }
 
 function extractAudio(fileId, filename) {
+    BoltLog.call('folder.extractAudio');
     const btn = document.getElementById(`extract-btn-${fileId}`);
     
     if(btn) {
@@ -214,7 +221,7 @@ function extractAudio(fileId, filename) {
 
     const convertHQ = localStorage.getItem('convertHQAudio') === 'true';
 
-    fetch('/extract_audio_manual', {
+    BoltLog.http('/extract_audio_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -249,6 +256,7 @@ function extractAudio(fileId, filename) {
 }
 
 function extractSubtitles(fileId, filename) {
+    BoltLog.call('folder.extractSubtitles');
     const btn = document.getElementById(`extract-sub-btn-${fileId}`);
 
     if (btn) {
@@ -258,7 +266,7 @@ function extractSubtitles(fileId, filename) {
 
     showToast(`Queued subtitle extraction for ${filename}...`, 'info');
 
-    fetch('/extract_subs_manual', {
+    BoltLog.http('/extract_subs_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -290,6 +298,7 @@ function extractSubtitles(fileId, filename) {
 }
 
 function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
+    BoltLog.call('folder.toggleAutoExtraction');
     if (event) {
         event.preventDefault();
         event.stopPropagation();
@@ -301,7 +310,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
 
     updateAutoExtractionButton(rootFolderId, nextState);
 
-    fetch(nextState ? '/auto_extract_folder/start' : '/auto_extract_folder/stop', {
+    BoltLog.http(nextState ? '/auto_extract_folder/start' : '/auto_extract_folder/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -341,6 +350,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
 }
 
 function updateAutoExtractionButton(rootFolderId, enabled) {
+    BoltLog.call('folder.updateAutoExtractionButton');
     const btn = document.getElementById(`auto-extract-${rootFolderId}`);
     if (!btn) return;
 
@@ -356,6 +366,7 @@ function updateAutoExtractionButton(rootFolderId, enabled) {
 }
 
 function extractZip(fileId, filename) {
+    BoltLog.call('folder.extractZip');
     const btn = document.getElementById(`extract-zip-btn-${fileId}`);
     
     if(btn) {
@@ -365,7 +376,7 @@ function extractZip(fileId, filename) {
 
     showToast(`Queued extraction for ${filename}...`, 'info');
 
-    fetch('/extract_zip_manual', {
+    BoltLog.http('/extract_zip_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 

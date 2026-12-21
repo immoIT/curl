@@ -2,6 +2,8 @@
 
 Bolt Downloader is a Flask + Socket.IO downloader application with direct URL and Google Drive support.
 
+See [Playback diagnostics](DIAGNOSTICS.md) for browser log export, server logging, range handling and offline tests.
+
 ## Deployment architecture
 
 ```text

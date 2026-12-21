@@ -1,6 +1,7 @@
 // Socket.IO connection and real-time library/download event handlers.
 
 socket = io();
+BoltLog.socketEvents(socket);
 
 socket.on('connect', () => {
     const status = document.getElementById('connectionStatus');
@@ -20,7 +21,7 @@ socket.on('connect', () => {
     const ac = document.getElementById('activeCount');
     if(ac) ac.innerText = 0;
 
-    fetch('/get_locks')
+    BoltLog.http('/get_locks')
         .then(r => r.json())
         .then(serverLocks => {
             lockedFolders = serverLocks;

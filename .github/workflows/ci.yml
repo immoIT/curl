@@ -200,6 +200,8 @@ jobs:
             --exclude='*.pyc' \
             --exclude='token.json' \
             --exclude='client_secrets.json' \
+            --exclude='clint_secrets.json' \
+            --exclude='curl_bp.log*' \
             --exclude='downloads' \
             -czf - . |
           ssh \

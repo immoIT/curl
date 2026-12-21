@@ -7,22 +7,22 @@ ASYNC_MODE = 'threading'
 
 try:
     import eventlet
-    # We still keep socket/dns False to avoid the YouTube DNS resolution error
     eventlet.monkey_patch() 
     ASYNC_MODE = 'eventlet'
     print(f"System: Eventlet detected and loaded. Async Mode set to: {ASYNC_MODE}")
-    print("System: Note - Socket/DNS patching disabled to prevent resolution errors.")
+    
 except Exception as e:
     ASYNC_MODE = 'threading'
-    print(f"System: Eventlet not found or failed to load ({e}).")
+    print(f"System: Eventlet unavailable ({type(e).__name__}).")
     print(f"System: Falling back to standard: {ASYNC_MODE}")
 
 from flask import Flask
 from flask_socketio import SocketIO
+from py.diagnostics import logger
 from py.curl import curl_bp, register_socket_events
 
 try:
-    print("System: Initializing Flask application instance...")
+    logger.info("application_start mode=%s", ASYNC_MODE)
     app = Flask(__name__)
     app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'bolt-downloader-secure-key')
 
@@ -38,10 +38,10 @@ try:
     print("System: Registering SocketIO event handlers...")
     register_socket_events(socketio)
     
-    print("System: Application setup complete.")
+    logger.info("application_ready routes=%s", len(app.url_map._rules))
 
 except Exception as e:
-    print(f"CRITICAL ERROR during initialization: {e}")
+    logger.exception("application_init_failed")
     sys.exit(1)
 
 if __name__ == "__main__":
@@ -58,6 +58,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\nSystem: Shutdown signal received (Ctrl+C).")
     except Exception as e:
-        print(f"\nCRITICAL SERVER ERROR: {e}")
+        logger.exception("server_failed")
     finally:
-        print("--- Server Shutdown Complete ---")
+        logger.info("server_shutdown")

@@ -4,6 +4,7 @@ let isLibraryFetching = false;
 let libraryFetchSeq = 0;
 
 function getFileIcon(filename) {
+    BoltLog.call('library.getFileIcon');
     if (!filename) return 'bi-file-earmark-fill text-secondary';
     const ext = filename.split('.').pop().toLowerCase();
     
@@ -51,23 +52,27 @@ function getFileIcon(filename) {
 }
 
 function isVideo(filename) {
+    BoltLog.call('library.isVideo');
     if (!filename) return false;
     const ext = filename.split('.').pop().toLowerCase();
     return ['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v'].includes(ext);
 }
 
 function buildIntentLink(fileUrl, title) {
+    BoltLog.call('library.buildIntentLink');
     let rawUrl = fileUrl.replace(/^https?:\/\//, '');
     const scheme = fileUrl.startsWith('https') ? 'https' : 'http';
     return `intent://${rawUrl}#Intent;scheme=${scheme};action=android.intent.action.VIEW;type=video/*;S.title=${encodeURIComponent(title)};end`;
 }
 
 function triggerSubtitleUpload(fileId) {
+    BoltLog.call('library.triggerSubtitleUpload');
     subtitleUploadTargetId = fileId;
     document.getElementById('librarySubFileInput').click();
 }
 
 function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
+    BoltLog.call('library.loadSavedFiles');
     currentLibraryPage = Math.max(1, page || 1);
 
     const refreshIcon = document.getElementById('refreshIcon');
@@ -77,6 +82,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
     if (!c) return;
 
     function renderSkeleton(count = 6) {
+        BoltLog.call('library.renderSkeleton');
         let html = '';
         for (let i = 0; i < count; i++) {
             html += `
@@ -108,7 +114,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
     renderSkeleton();
     const startTime = Date.now();
 
-    fetch(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`)
+    BoltLog.http(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`)
     .then(r => r.json())
     .then(data => {
         if (reqSeq !== libraryFetchSeq) return;
@@ -131,6 +137,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
     });
 
     function renderLibraryFromCache() {
+        BoltLog.call('library.renderLibraryFromCache');
         if (!Array.isArray(libraryFilesCache)) return;
 
         const filterTree = (file) => {
@@ -359,6 +366,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
 }
 
 function setupSubtitleUpload() {
+    BoltLog.call('library.setupSubtitleUpload');
     const fileInput = document.getElementById('librarySubFileInput');
     if (fileInput) {
         fileInput.addEventListener('change', function() {
@@ -369,7 +377,7 @@ function setupSubtitleUpload() {
 
             showToast('Uploading subtitle...', 'info');
 
-            fetch(`/upload_sub/${subtitleUploadTargetId}`, {
+            BoltLog.http(`/upload_sub/${subtitleUploadTargetId}`, {
                 method: 'POST',
                 body: formData
             })

@@ -2,7 +2,7 @@
 # IMPORTS & DEPENDENCIES
 # ============================================================================
 
-from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context
+from flask import Blueprint, request, render_template, jsonify, Response
 from flask_socketio import emit
 import requests
 from requests.adapters import HTTPAdapter
@@ -32,31 +32,16 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from googleapiclient.errors import HttpError
 import logging
-
-# ============================================================================
-# LOGGING & FLASK BLUEPRINT SETUP
-# ============================================================================
-
-logger = logging.getLogger('curl_bp')
-
-logger.setLevel(logging.DEBUG)
-
-console = logging.StreamHandler()
-console.setLevel(logging.INFO)
-formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-console.setFormatter(formatter)
-logger.addHandler(console)
-
-file_handler = logging.FileHandler('curl_bp.log')
-file_handler.setLevel(logging.DEBUG)
-file_handler.setFormatter(formatter)
-logger.addHandler(file_handler)
+from .diagnostics import (
+    elapsed, install_http, logger, playback_report, socket_event, trace, traced, worker_thread,
+)
 
 # ============================================================================
 # RUNTIME FLAGS, PATHS & APPLICATION CONFIGURATION
 # ============================================================================
 
 curl_bp = Blueprint('curl', __name__)
+install_http(curl_bp)
 
 socketio_instance = None
 
@@ -102,6 +87,7 @@ STREAM_SETTINGS_BOUNDS = {
 
 _stream_settings_lock = threading.Lock()
 
+@traced
 def _sanitize_stream_settings(raw):
     clean = dict(DEFAULT_STREAM_SETTINGS)
     if not isinstance(raw, dict):
@@ -115,6 +101,7 @@ def _sanitize_stream_settings(raw):
                 pass
     return clean
 
+@traced
 def _load_stream_settings():
     if not os.path.exists(STREAM_SETTINGS_FILE):
         return dict(DEFAULT_STREAM_SETTINGS)
@@ -125,12 +112,14 @@ def _load_stream_settings():
         logger.exception("Failed to load stream_settings.json; using defaults")
         return dict(DEFAULT_STREAM_SETTINGS)
 
+@traced
 def _save_stream_settings(settings_dict):
     with open(STREAM_SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(settings_dict, f, indent=2)
 
 stream_settings = _load_stream_settings()
 
+@traced
 def get_stream_config():
     with _stream_settings_lock:
         s = dict(stream_settings)
@@ -171,12 +160,14 @@ manual_extraction_lock = threading.Lock()
 # GOOGLE DRIVE AUTHENTICATION & HISTORY
 # ============================================================================
 
+@traced
 def get_credentials():
     creds = None
     if os.path.exists(TOKEN_PATH):
         try:
             creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
-        except Exception:
+        except Exception as exc:
+            logger.warning("credential_read_failed type=%s", type(exc).__name__)
             return None
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
@@ -184,15 +175,18 @@ def get_credentials():
                 creds.refresh(Request())
                 with open(TOKEN_PATH, 'w') as token:
                     token.write(creds.to_json())
-            except Exception:
+            except Exception as exc:
+                logger.warning("credential_refresh_failed type=%s", type(exc).__name__)
                 return None
         else:
             return None
     return creds
+@traced
 def get_gdrive_service():
     creds = get_credentials()
     if not creds: return None
     return build('drive', 'v3', credentials=creds)
+@traced
 def load_history_from_drive():
     global download_history
     service = get_gdrive_service()
@@ -221,6 +215,7 @@ def load_history_from_drive():
     except Exception as e:
         logger.exception("Error loading history from Drive")
         download_history = []
+@traced
 def sync_history_to_drive():
     global download_history
     service = get_gdrive_service()
@@ -246,6 +241,7 @@ load_history_from_drive()
 # SUBTITLE SYNC PERSISTENCE
 # ============================================================================
 
+@traced
 def _load_subtitle_syncs_from_drive():
     """Load per-video subtitle offsets from a small Drive-backed JSON file."""
     global subtitle_syncs
@@ -276,6 +272,7 @@ def _load_subtitle_syncs_from_drive():
     except Exception:
         logger.exception("Failed to load subtitle syncs from Drive")
         subtitle_syncs = {}
+@traced
 def _save_subtitle_syncs_to_drive():
     """Persist the complete per-video subtitle offset map to Google Drive."""
     service = get_gdrive_service()
@@ -321,6 +318,7 @@ VIDEO_FORMATS = {"360p": "134", "480p": "135", "720p": "136", "1080p": "137"}
 # YOUTUBE / YT-DLP CONFIGURATION & FILE METADATA
 # ============================================================================
 
+@traced
 def get_ydl_opts(is_download=False, res_id=None):
     opts = {
         "quiet": True,
@@ -338,6 +336,7 @@ def get_ydl_opts(is_download=False, res_id=None):
             "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title)s - %(format_note)s.%(ext)s"),
         })
     return opts
+@traced
 def get_file_metadata(file_id):
     try:
         service = get_gdrive_service()
@@ -352,6 +351,7 @@ def get_file_metadata(file_id):
 # AUDIO EXTRACTION ENGINE
 # ============================================================================
 
+@traced
 def _format_audio_channels(stream):
     layout = str(stream.get("channel_layout") or "").strip()
     if layout:
@@ -380,6 +380,7 @@ def _format_audio_channels(stream):
         pass
     return ""
 
+@traced
 def probe_audio_from_url(video_url, headers=None, controller=None, convert_hq=False):
     if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE:
         logger.error("Audio probe unavailable: ffmpeg/ffprobe missing")
@@ -510,6 +511,7 @@ def probe_audio_from_url(video_url, headers=None, controller=None, convert_hq=Fa
         })
     return tracks, total_duration
 
+@traced
 def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=None,
                          convert_hq=False, controller=None, output_dir=None,
                          selected_tracks=None, total_duration=None):
@@ -548,6 +550,7 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
         "-reconnect_on_http_error", "429,500,502,503,504",
         "-reconnect_delay_max", "10",
     ]
+    @traced
     def cancelled():
         return bool(controller and controller.is_cancelled)
     try:
@@ -725,6 +728,7 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
 # AUDIO EXTRACTION TASK & DRIVE UPLOAD
 # ============================================================================
 
+@traced
 def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, allow_select=True):
     logger.info(
         "extraction_task started: download_id=%s file_id=%s filename=%s allow_select=%s",
@@ -743,6 +747,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
         "speed": "Fetching audio...", "eta": "--", "downloaded": 0, "total_size": 0
     }
     active_downloads[download_id] = controller
+    @traced
     def emit_error(message):
         if socketio and not controller.is_cancelled:
             socketio.emit("download_error", {
@@ -893,6 +898,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
             extracted_langs.append(lang_tag)
             upload_start_time = time.time()
             last_upload_emit = 0.0
+            @traced
             def upload_callback(upload_status):
                 nonlocal last_upload_emit
                 now = time.time()
@@ -967,6 +973,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
 # FILE UPLOAD, DELETE & FORMAT HELPERS
 # ============================================================================
 
+@traced
 def format_bytes_val(size):
     if not size: return "0 B"
     power = 2**10
@@ -976,6 +983,7 @@ def format_bytes_val(size):
         size /= power
         n += 1
     return f"{size:.2f} {power_labels[n]}B"
+@traced
 def upload_file_to_drive(filepath, filename, download_id, progress_callback=None, parent_id=None, force_new_folder=False):
     service = get_gdrive_service()
     if not service:
@@ -1021,6 +1029,7 @@ def upload_file_to_drive(filepath, filename, download_id, progress_callback=None
     except Exception as e:
         logger.exception(f"upload_file_to_drive failed for {filename}")
         return None
+@traced
 def delete_drive_file(file_id):
     service = get_gdrive_service()
     if not service:
@@ -1038,6 +1047,7 @@ def delete_drive_file(file_id):
 # SUBTITLE / URL / FILENAME HELPERS
 # ============================================================================
 
+@traced
 def srt_to_vtt(srt_content):
     try:
         text = srt_content.decode('utf-8', errors='ignore').replace('\r\n', '\n')
@@ -1045,12 +1055,14 @@ def srt_to_vtt(srt_content):
         return "WEBVTT\n\n" + text
     except:
         return "WEBVTT\n\n"
+@traced
 def extract_gdrive_id(url):
     patterns = [r'/file/d/([^/]+)', r'id=([^&]+)', r'/open\?id=([^&]+)']
     for p in patterns:
         match = re.search(p, url)
         if match: return match.group(1)
     return None
+@traced
 def extract_filename_from_headers(response_headers):
     try:
         content_disposition = response_headers.get('content-disposition', '')
@@ -1066,6 +1078,7 @@ def extract_filename_from_headers(response_headers):
     except:
         pass
     return None
+@traced
 def extract_filename_from_url(url):
     try:
         parsed = urlparse(url)
@@ -1082,6 +1095,7 @@ def extract_filename_from_url(url):
         return filename
     except:
         return 'download_file'
+@traced
 def get_smart_filename(url, response_headers=None, custom=None):
     if custom and custom.strip():
         return custom.strip()
@@ -1091,11 +1105,13 @@ def get_smart_filename(url, response_headers=None, custom=None):
     name = extract_filename_from_url(url)
     if name != 'download_file': return name
     return f"download_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+@traced
 def format_speed(speed):
     if isinstance(speed, str): return speed
     if speed < 1024: return f"{speed:.1f} B/s"
     elif speed < 1024**2: return f"{speed/1024:.1f} KB/s"
     else: return f"{speed/1024**2:.1f} MB/s"
+@traced
 def format_time(seconds):
     if not seconds or seconds < 0: return "--"
     try:
@@ -1113,6 +1129,7 @@ LOCKED_FOLDERS_FILE = os.path.join(BASE_DIR, "locked_folders.json")
 # LOCKED FOLDER STORAGE
 # ============================================================================
 
+@traced
 def get_locked_folders():
     """Return list of locked folder IDs from server storage."""
     if not os.path.exists(LOCKED_FOLDERS_FILE):
@@ -1122,6 +1139,7 @@ def get_locked_folders():
             return json.load(f)
     except Exception:
         return []
+@traced
 def save_locked_folders(lst):
     """Save locked folder IDs to server storage."""
     with open(LOCKED_FOLDERS_FILE, 'w') as f:
@@ -1132,26 +1150,32 @@ def save_locked_folders(lst):
 
 @curl_bp.route("/", methods=["GET"])
 
+@traced
 def index():
     logger.info(f"GET / - active_view='dashboard'")
     return render_template('curl.html', active_view='dashboard')
 @curl_bp.route("/direct", methods=["GET"])
+@traced
 def direct_view():
     logger.info("GET /direct")
     return render_template('curl.html', active_view='direct')
 @curl_bp.route("/drive", methods=["GET"])
+@traced
 def drive_view():
     logger.info("GET /drive")
     return render_template('curl.html', active_view='drive')
 @curl_bp.route("/youtube", methods=["GET"])
+@traced
 def youtube_view():
     logger.info("GET /youtube")
     return render_template('curl.html', active_view='youtube')
 @curl_bp.route("/torrent", methods=["GET"])
+@traced
 def torrent_view():
     logger.info("GET /torrent")
     return render_template('curl.html', active_view='torrent')
 @curl_bp.route("/healthz", methods=["GET"])
+@traced
 def healthz():
     logger.debug("healthz called")
     return jsonify({"status": "ok"}), 200
@@ -1161,6 +1185,7 @@ def healthz():
 
 @curl_bp.route('/youtube/fetch_info', methods=['POST'])
 
+@traced
 def fetch_info():
     data = request.get_json()
     url = data.get('url')
@@ -1192,6 +1217,7 @@ def fetch_info():
         logger.exception(f"youtube/fetch_info failed for {url}")
         return jsonify({'success': False, 'error': str(e)})
 @curl_bp.route('/youtube/download_and_upload', methods=['POST'])
+@traced
 def youtube_download_task():
     data = request.get_json()
     url = data.get('url')
@@ -1202,6 +1228,7 @@ def youtube_download_task():
     download_id = f"yt_{int(time.time())}"
     logger.info(f"youtube_download_task: download_id={download_id}, url={url}, res={res}")
     active_downloads[download_id] = DownloadController(download_id, url)
+    @traced
     def task():
         filepath = None
         try:
@@ -1222,6 +1249,7 @@ def youtube_download_task():
                 })
             upload_start_time = time.time()
             last_upload_emit = 0
+            @traced
             def upload_callback(status):
                 nonlocal last_upload_emit
                 now = time.time()
@@ -1276,7 +1304,7 @@ def youtube_download_task():
             if socketio_instance:
                 socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
             active_downloads.pop(download_id, None)
-    threading.Thread(target=task, daemon=True).start()
+    worker_thread(target=task, daemon=True).start()
     return jsonify(success=True)
 @curl_bp.route("/detect_filename", methods=["POST"])
 
@@ -1284,6 +1312,7 @@ def youtube_download_task():
 # FILE NAMING, DRIVE FOLDER & LIBRARY ROUTES
 # ============================================================================
 
+@traced
 def detect_filename_route():
     data = request.get_json()
     url = data.get('url', '')
@@ -1311,6 +1340,7 @@ def detect_filename_route():
     except Exception as e:
         logger.exception("detect_filename failed unexpectedly")
         return jsonify({'success': False, 'error': str(e)})
+@traced
 def get_or_create_downloads_folder():
     service = get_gdrive_service()
     if not service: return None
@@ -1331,6 +1361,7 @@ def get_or_create_downloads_folder():
     except Exception as e:
         logger.exception("Error managing downloads folder")
         return None
+@traced
 def update_audio_tags_in_history(video_file_id, audio_langs_list):
     global download_history
     updated = False
@@ -1350,6 +1381,7 @@ def update_audio_tags_in_history(video_file_id, audio_langs_list):
         return True
     return False
 @curl_bp.route("/list_files", methods=["GET"])
+@traced
 def list_files_route():
     global download_history
     page = request.args.get('page', 1, type=int)
@@ -1394,6 +1426,7 @@ def list_files_route():
     except Exception as e:
         logger.exception("list_files API error")
         return jsonify({'files': [], 'total_pages': 0})
+    @traced
     def natural_sort_key(value):
         """Sort names alphabetically while keeping numbered seasons/episodes in numeric order.
 
@@ -1402,12 +1435,15 @@ def list_files_route():
         """
         text = str(value or '').strip().casefold()
         return [(1, int(part)) if part.isdigit() else (0, part) for part in re.split(r'(\d+)', text) if part]
+    @traced
     def library_name_sort_key(node):
         return (0 if node.get('is_folder', False) else 1, natural_sort_key(node.get('name', '')))
+    @traced
     def library_child_sort_key(node):
         if node.get('is_folder', False):
             return (0, natural_sort_key(node.get('name', '')))
         return (1, -int(node.get('size', 0) or 0), natural_sort_key(node.get('name', '')))
+    @traced
     def build_tree(item_id, processed=None):
         if processed is None: processed = set()
         if item_id in processed or item_id not in item_map: return None
@@ -1476,6 +1512,7 @@ def list_files_route():
         'total_pages': total_pages,
         'items_per_page': items_per_page
     })
+@traced
 def add_to_history(file_res):
     global download_history
     entry = {
@@ -1492,6 +1529,7 @@ def add_to_history(file_res):
     download_history.append(entry)
     sync_history_to_drive()
 @curl_bp.route("/delete_file", methods=["POST"])
+@traced
 def delete_file_route():
     data = request.get_json()
     file_id = data.get('file_id')
@@ -1553,6 +1591,7 @@ def delete_file_route():
 # SUBTITLE ROUTES & VIDEO METADATA
 # ============================================================================
 
+@traced
 def get_subtitle_sync(video_file_id):
     """Return the persistent subtitle offset for one video."""
     try:
@@ -1563,6 +1602,7 @@ def get_subtitle_sync(video_file_id):
         logger.exception("get_subtitle_sync failed for %s", video_file_id)
         return jsonify({'success': False, 'offset': 0.0, 'error': str(e)}), 500
 @curl_bp.route("/subtitle_sync/<video_file_id>", methods=["POST"])
+@traced
 def save_subtitle_sync(video_file_id):
     """Save one video's subtitle offset so it follows the video across devices."""
     data = request.get_json(silent=True) or {}
@@ -1581,6 +1621,7 @@ def save_subtitle_sync(video_file_id):
     logger.info("Saved subtitle sync: video=%s offset=%ss", video_file_id, offset)
     return jsonify({'success': True, 'offset': offset})
 @curl_bp.route("/upload_sub/<video_file_id>", methods=["POST"])
+@traced
 def upload_sub(video_file_id):
     logger.info(f"upload_sub for video_file_id={video_file_id}")
     if 'file' not in request.files:
@@ -1602,6 +1643,7 @@ def upload_sub(video_file_id):
         logger.exception(f"upload_sub failed for {filename}")
         return jsonify({'success': False, 'error': str(e)})
 @curl_bp.route("/get_subs/<file_id>", methods=["GET"])
+@traced
 def get_subs(file_id):
     logger.info(f"get_subs for file_id={file_id}")
     service = get_gdrive_service()
@@ -1631,6 +1673,7 @@ def get_subs(file_id):
         logger.exception(f"get_subs error for {file_id}")
         return jsonify([])
 @curl_bp.route("/upload_sub_url", methods=["POST"])
+@traced
 def upload_sub_url():
     data = request.get_json()
     url = data.get('url')
@@ -1665,6 +1708,7 @@ def upload_sub_url():
         logger.exception(f"upload_sub_url error for {url}")
         return jsonify({'success': False, 'error': str(e)})
 @curl_bp.route("/get_folder_audio/<file_id>", methods=["GET"])
+@traced
 def get_folder_audio(file_id):
     logger.info(f"get_folder_audio for file_id={file_id}")
     target_entry = next((f for f in download_history if f.get('gdrive_id') == file_id), None)
@@ -1702,6 +1746,7 @@ def get_folder_audio(file_id):
     logger.info(f"get_folder_audio: found {len(audio_tracks)} audio tracks")
     return jsonify(audio_tracks)
 @curl_bp.route("/delete_subtitle", methods=["POST"])
+@traced
 def delete_subtitle_route():
     data = request.get_json(silent=True) or {}
     file_id = data.get('file_id')
@@ -1717,6 +1762,7 @@ def delete_subtitle_route():
         logger.error(f"delete_subtitle: failed to delete {file_id}")
         return jsonify({'success': False, 'error': 'Drive deletion failed'})
 @curl_bp.route("/video_meta/<file_id>", methods=["GET"])
+@traced
 def get_video_meta(file_id):
     logger.info(f"get_video_meta for {file_id}")
     creds = get_credentials()
@@ -1740,21 +1786,27 @@ def get_video_meta(file_id):
 # GOOGLE DRIVE STREAMING & HTTP RESPONSE HELPERS
 # ============================================================================
 
+@traced
 def download_drive(file_id):
     logger.info(f"download_drive: file_id={file_id}")
     return _stream_drive_response(file_id, as_attachment=True)
 @curl_bp.route("/stream_drive/<file_id>", methods=["GET", "HEAD"])
+@traced
 def stream_drive(file_id):
     return _stream_drive_response(file_id, as_attachment=False)
+@traced
 def _drive_media_url(file_id):
     return f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+@traced
 def _get_stream_metadata(file_id):
     cfg = get_stream_config()
     now = time.time()
     with _metadata_cache_lock:
         cached = _metadata_cache.get(file_id)
         if cached and now - cached[0] < cfg["metadata_cache_ttl"]:
+            logger.debug("metadata_cache_hit")
             return cached[1]
+    logger.debug("metadata_cache_miss")
     meta = get_file_metadata(file_id)
     with _metadata_cache_lock:
         max_entries = cfg["metadata_cache_max"]
@@ -1766,11 +1818,13 @@ def _get_stream_metadata(file_id):
                 _metadata_cache.pop(key, None)
         _metadata_cache[file_id] = (now, meta)
     return meta
+@traced
 def _stream_auth_headers():
     creds = get_credentials()
     if not creds or not creds.token:
         return None
     return {"Authorization": f"Bearer {creds.token}"}
+@traced
 def _refresh_auth_headers():
     try:
         creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
@@ -1783,36 +1837,7 @@ def _refresh_auth_headers():
     except Exception:
         logger.exception("stream_drive token refresh failed")
     return None
-def _open_upstream(file_id, headers, cfg=None):
-    cfg = cfg or get_stream_config()
-    try:
-        return _stream_session.get(
-            _drive_media_url(file_id),
-            headers=headers,
-            stream=True,
-            timeout=(cfg["connect_timeout"], cfg["read_timeout"]),
-        )
-    except requests.RequestException as e:
-        logger.error(
-            "stream_drive upstream connect failed for %s: %s",
-            file_id,
-            e
-        )
-        return None
-def _cap_range_header(range_header, max_bytes):
-    if not range_header or not max_bytes or max_bytes <= 0:
-        return range_header
-    m = re.match(r"^\s*bytes=(\d+)-(\d*)\s*$", range_header)
-    if not m:
-        return range_header
-    start = int(m.group(1))
-    req_end = int(m.group(2)) if m.group(2) else None
-    capped_end = start + max_bytes - 1
-    if req_end is not None:
-        capped_end = min(req_end, capped_end)
-    if capped_end < start:
-        return range_header
-    return f"bytes={start}-{capped_end}"
+@traced
 def _srt_response(file_id):
     auth = _stream_auth_headers()
     if not auth:
@@ -1844,229 +1869,413 @@ def _srt_response(file_id):
             file_id
         )
         return Response("Subtitle conversion failed", status=500)
-def _parse_content_range(value):
-    m = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", value or "")
-    if not m:
-        return None
-    total = None if m.group(3) == "*" else int(m.group(3))
-    return int(m.group(1)), int(m.group(2)) + 1, total
+
+# All byte intervals inside the server use an exclusive end. Only Drive requests
+# are windowed. The browser sees one response covering its original interval.
+_STAGE_LIMIT = 8 * 1024**2
+_RANGE = re.compile(r"bytes=([0-9]{0,20})-([0-9]{0,20})", re.I)
+_CONTENT_RANGE = re.compile(r"bytes\s+([0-9]{1,20})-([0-9]{1,20})/([0-9]{1,20}|\*)", re.I)
 
 
-def _put_chunk(q, chunk, stop_event):
-    while not stop_event.is_set():
-        try:
-            q.put(chunk, timeout=1.0)
-            return True
-        except queue.Full:
-            continue
-    return False
+class DriveFailure(IOError):
+    def __init__(self, reason, status=502):
+        super().__init__(reason)
+        self.status = status
 
 
-def _finish_reader(q, stop_event):
-    while not stop_event.is_set():
-        try:
-            q.put(None, timeout=1.0)
+def _drive_error(exc):
+    # requests wraps urllib3 read timeouts as ConnectionError during iter_content.
+    if isinstance(exc, (requests.Timeout, TimeoutError)) or "timed out" in str(exc).lower():
+        return DriveFailure("drive_timeout", 504)
+    return DriveFailure(type(exc).__name__)
+
+
+def _open_upstream(file_id, headers, cfg):
+    return _stream_session.get(
+        _drive_media_url(file_id), headers=headers, stream=True,
+        timeout=(cfg["connect_timeout"], cfg["read_timeout"]),
+    )
+
+
+def _invalid_range(total=None):
+    headers = {"Accept-Ranges": "bytes"}
+    if total is not None:
+        headers["Content-Range"] = f"bytes */{total}"
+    return Response(status=416, headers=headers)
+
+
+def _media_size(file_id):
+    size = str(_get_stream_metadata(file_id).get("size", ""))
+    return int(size) if size.isdigit() else None
+
+
+class _DriveTransfer:
+    def __init__(self, file_id, auth, cfg):
+        self.file_id = file_id
+        self.headers = {**auth, "Accept-Encoding": "identity"}
+        self.cfg = cfg
+        self.stop = threading.Event()
+        self.started = time.monotonic()
+        self.etag = None
+        self.total = None
+        self.retries = 0
+        self.failures = 0
+        self.refreshed = False
+        self.sent = 0
+        self.offset = self.start = 0
+        self.end = None
+        self.ids = trace.get()
+
+    def window(self, start, end):
+        limit = self.cfg["max_range_bytes"]
+        if limit:
+            end = min(start + limit, end) if end is not None else start + limit
+        return f"bytes={start}-{end - 1 if end is not None else ''}"
+
+    def retry(self, error):
+        if self.stop.is_set():
             return
-        except queue.Full:
-            continue
+        self.failures += 1
+        if self.failures > self.cfg["max_retries"]:
+            logger.error("drive_exhausted reason=%s offset=%s retries=%s", error, self.offset, self.retries)
+            raise error
+        self.retries += 1
+        delay = min(.25 * self.failures, 2)
+        logger.warning("drive_retry reason=%s offset=%s attempt=%s delay_s=%s",
+                       error, self.offset, self.failures, delay)
+        self.stop.wait(delay)
 
-
-def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial, cfg):
-    upstream = initial
-    offset = start
-    attempts = 0
-    chunk_size = cfg["chunk_size"]
-    max_retries = cfg["max_retries"]
-    retry_chunks = cfg["retry_chunks"]
-    try:
-        while offset < end and not stop_event.is_set():
-            skip = 0
-            if upstream is None:
-                headers = dict(base_headers)
-                headers["Range"] = f"bytes={offset}-{end - 1}"
-                upstream = _open_upstream(file_id, headers, cfg)
-                if upstream is None:
-                    attempts += 1
-                    if attempts >= max_retries:
-                        logger.error("stream_drive resume connect failed for %s at %d", file_id, offset)
-                        return
-                    stop_event.wait(min(0.5 * attempts, 3.0))
-                    continue
-                if upstream.status_code == 401:
-                    upstream.close(); upstream = None
-                    refreshed = _refresh_auth_headers()
-                    if refreshed:
-                        base_headers.update(refreshed)
-                    attempts += 1
-                    if attempts >= max_retries:
-                        return
-                    continue
-                if upstream.status_code not in (200, 206):
-                    logger.error("stream_drive resume status %s for %s", upstream.status_code, file_id)
-                    upstream.close(); upstream = None
-                    attempts += 1
-                    if attempts >= max_retries:
-                        return
-                    stop_event.wait(min(0.5 * attempts, 3.0))
-                    continue
-                if upstream.status_code == 200:
-                    skip = offset
-                else:
-                    parsed = _parse_content_range(upstream.headers.get("Content-Range"))
-                    if parsed:
-                        got = parsed[0]
-                        if got > offset:
-                            upstream.close(); upstream = None
-                            attempts += 1
-                            if attempts >= max_retries:
-                                return
-                            stop_event.wait(min(0.5 * attempts, 3.0))
-                            continue
-                        skip = offset - got
-            served_chunks = 0
+    def open(self, requested, if_range=None):
+        while not self.stop.is_set():
+            headers = dict(self.headers)
+            if requested:
+                headers["Range"] = requested
+            if if_range:
+                headers["If-Range"] = if_range
+            started = time.monotonic()
             try:
-                for chunk in upstream.iter_content(chunk_size=chunk_size):
-                    if stop_event.is_set():
-                        return
-                    if not chunk:
+                response = _open_upstream(self.file_id, headers, self.cfg)
+                if response is None:
+                    raise requests.ConnectionError()
+            except (requests.RequestException, OSError) as exc:
+                self.retry(_drive_error(exc))
+                continue
+            code = response.status_code
+            logger.info("drive_open range=%s status=%s ms=%s", requested, code, elapsed(started))
+            if code in (200, 206, 416, 404):
+                return response
+            response.close()
+            if code == 401:
+                if not self.refreshed:
+                    self.refreshed = True
+                    auth = _refresh_auth_headers()
+                    if auth:
+                        self.headers.update(auth)
+                        logger.info("drive_auth_refreshed")
                         continue
-                    if skip:
-                        if skip >= len(chunk):
-                            skip -= len(chunk); continue
-                        chunk = chunk[skip:]; skip = 0
-                    if offset + len(chunk) > end:
-                        chunk = chunk[:end - offset]
-                    if not chunk:
-                        break
-                    offset += len(chunk); served_chunks += 1
-                    if not _put_chunk(q, chunk, stop_event):
-                        return
-                    if offset >= end:
-                        return
-                if served_chunks >= retry_chunks:
-                    attempts = 0
-                upstream.close(); upstream = None
-                attempts += 1
-                if attempts >= max_retries:
-                    logger.error("stream_drive early EOF for %s at %d", file_id, offset)
-                    return
-                stop_event.wait(min(0.5 * attempts, 3.0))
-            except Exception:
-                logger.exception("stream_drive mid-stream error for %s at offset %d, reconnecting", file_id, offset)
-                try: upstream.close()
-                except Exception: pass
-                upstream = None
-                attempts = 1 if served_chunks >= retry_chunks else attempts + 1
-                if attempts >= max_retries:
-                    logger.error("stream_drive giving up for %s at offset %d", file_id, offset)
-                    return
-                stop_event.wait(min(0.5 * attempts, 3.0))
-    finally:
+                raise DriveFailure("drive_auth", 503)
+            if code in (408, 429) or 500 <= code <= 599:
+                self.retry(DriveFailure(f"drive_http_{code}", 504 if code in (408, 504) else 502))
+                continue
+            raise DriveFailure(f"drive_http_{code}")
+        raise DriveFailure("cancelled")
+
+    def validate(self, response, initial=False, suffix=None):
+        h = response.headers
+        if h.get("Content-Encoding", "identity").lower() != "identity":
+            raise DriveFailure("encoded_range")
+        if not initial and self.etag and h.get("ETag") != self.etag:
+            raise DriveFailure("etag_changed")
+        length = h.get("Content-Length")
+        if length is not None and not re.fullmatch(r"[0-9]{1,20}", str(length)):
+            raise DriveFailure("bad_length")
+        if response.status_code == 200 and initial:
+            # A failed If-Range validator (or Drive ignoring Range) means full body.
+            self.start = self.offset = 0
+            self.total = self.end = int(length) if length is not None else _media_size(self.file_id)
+            return self.end
+        if response.status_code != 206:
+            raise DriveFailure(f"resume_http_{response.status_code}")
+        match = _CONTENT_RANGE.fullmatch(h.get("Content-Range", "").strip())
+        if not match:
+            raise DriveFailure("bad_content_range")
+        left, right, size = match.groups()
+        left, right = int(left), int(right) + 1
+        total = int(size) if size != "*" else self.total
+        if total is None:
+            total = _media_size(self.file_id)
+        if total is None or not (left < right <= total):
+            raise DriveFailure("bad_total")
+        if self.total is not None and self.total != total:
+            raise DriveFailure("size_changed")
+        if length is not None and int(length) != right - left:
+            raise DriveFailure("length_mismatch")
+        self.total = total
+        if initial:
+            if suffix is not None:
+                self.start = self.offset = max(0, total - suffix)
+            self.end = min(total, self.end) if self.end is not None else total
+        if left != self.offset or right > self.end:
+            raise DriveFailure("wrong_offset")
+        return right
+
+    def read(self, response, boundary):
+        """Only failed windows consume retries. Resume at the exact next byte."""
         try:
-            if upstream is not None: upstream.close()
-        except Exception: pass
-        _finish_reader(q, stop_event)
+            while not self.stop.is_set() and (self.end is None or self.offset < self.end):
+                if response is None:
+                    validator = self.etag if self.etag and not self.etag.startswith("W/") else None
+                    response = self.open(self.window(self.offset, self.end), validator)
+                    boundary = self.validate(response)
+                count = 0
+                failure = None
+                started = time.monotonic()
+                try:
+                    previous = time.monotonic()
+                    for chunk in response.iter_content(chunk_size=self.cfg["chunk_size"]):
+                        read_ms = elapsed(previous)
+                        if read_ms >= 500:
+                            logger.warning("drive_slow_read ms=%s offset=%s", read_ms, self.offset)
+                        if self.stop.is_set():
+                            return
+                        if not chunk:
+                            continue
+                        if boundary is not None and len(chunk) > boundary - self.offset:
+                            raise DriveFailure("body_overrun")
+                        count += 1
+                        self.offset += len(chunk)
+                        if count >= self.cfg["retry_chunks"]:
+                            self.failures = 0
+                        yield chunk
+                        previous = time.monotonic()
+                        if self.offset == boundary:
+                            break
+                    if boundary is None:
+                        self.end = self.offset
+                        return
+                    if self.offset != boundary:
+                        failure = DriveFailure("early_eof")
+                except DriveFailure:
+                    raise
+                except (requests.RequestException, OSError) as exc:
+                    failure = _drive_error(exc)
+                finally:
+                    response.close()
+                    response = None
+                logger.debug("drive_window offset=%s boundary=%s chunks=%s ms=%s",
+                             self.offset, boundary, count, elapsed(started))
+                if failure:
+                    if boundary is None:
+                        raise failure
+                    self.retry(failure)
+                else:
+                    self.failures = 0
+        finally:
+            if response is not None:
+                response.close()
+
+    def prefetch(self, source):
+        pending = queue.Queue(maxsize=self.cfg["prefetch_queue_size"])
+
+        def put(item):
+            while not self.stop.is_set():
+                try:
+                    pending.put(item, timeout=.2)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def reader():
+            try:
+                for chunk in source:
+                    if not put(chunk):
+                        return
+                put(None)
+            except Exception as exc:
+                put(exc if isinstance(exc, DriveFailure) else _drive_error(exc))
+            finally:
+                source.close()
+
+        worker_thread(target=reader).start()
+        try:
+            while True:
+                started = time.monotonic()
+                item = pending.get()
+                delay = elapsed(started)
+                if delay >= 500:
+                    token = trace.set(self.ids)
+                    try:
+                        logger.warning("prefetch_wait ms=%s queued=%s offset=%s", delay, pending.qsize(), self.offset)
+                    finally:
+                        trace.reset(token)
+                if isinstance(item, DriveFailure):
+                    raise item
+                if item is None:
+                    return
+                yield item
+        finally:
+            self.stop.set()
+
+    def summary(self, event, reason="-"):
+        # The Flask request has already ended while WSGI consumes the body.
+        token = trace.set(self.ids)
+        try:
+            self._log_summary(event, reason)
+        finally:
+            trace.reset(token)
+
+    def _log_summary(self, event, reason):
+        expected = self.end - self.start if self.end is not None else None
+        level = logging.ERROR if event == "stream_failed" else logging.INFO
+        logger.log(level, "%s reason=%s expected=%s fetched=%s yielded=%s missing=%s retries=%s ms=%s offset=%s",
+                   event, reason, expected, self.offset - self.start, self.sent,
+                   expected - self.sent if expected is not None else None, self.retries, elapsed(self.started), self.offset)
+
+    def body(self, source):
+        # WSGI headers are committed at this point. Propagate errors so the server
+        # aborts the transport instead of finishing a truncated response normally.
+        try:
+            for chunk in source:
+                self.sent += len(chunk)
+                yield chunk
+            if self.end is not None and self.sent != self.end - self.start:
+                raise DriveFailure("incomplete_body")
+            self.summary("stream_complete")
+        except GeneratorExit:
+            self.summary("stream_closed", "consumer_closed")
+            raise
+        except Exception as exc:
+            self.summary("stream_failed", exc if isinstance(exc, DriveFailure) else type(exc).__name__)
+            raise
+        finally:
+            self.stop.set()
+            source.close()
 
 
-def _prefetch_generator(file_id, base_headers, start, end, initial, cfg):
-    q = queue.Queue(maxsize=cfg["prefetch_queue_size"])
-    stop_event = threading.Event()
-    threading.Thread(
-        target=_resumable_reader,
-        args=(file_id, base_headers, start, end, q, stop_event, initial, cfg),
-        daemon=True
-    ).start()
-    try:
-        while True:
-            item = q.get()
-            if item is None:
-                return
-            yield item
-    finally:
-        stop_event.set()
-        while True:
-            try: q.get_nowait()
-            except queue.Empty: break
-
-
+@traced
 def _stream_drive_response(file_id, as_attachment=False):
     cfg = get_stream_config()
-    if request.method == "HEAD" and not as_attachment:
+    if request.method == "HEAD":
         meta = _get_stream_metadata(file_id)
-        size = str(meta.get("size") or "")
-        headers = {"Accept-Ranges": "bytes", "Content-Type": meta.get("mimeType") or "application/octet-stream"}
-        if size.isdigit(): headers["Content-Length"] = size
-        return Response(status=200, headers=headers)
+        result = Response(status=200, headers={"Accept-Ranges": "bytes",
+                          "Content-Type": meta.get("mimeType") or "application/octet-stream"})
+        size = str(meta.get("size", ""))
+        if size.isdigit():
+            result.content_length = int(size)
+        else:
+            result.automatically_set_content_length = False
+        return result
     auth = _stream_auth_headers()
     if not auth:
+        logger.warning("drive_auth_unavailable")
         return Response("Drive authentication unavailable", status=503)
-    base_fwd = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
-    fwd = dict(base_fwd)
-    range_header = request.headers.get("Range")
-    effective_range = _cap_range_header(range_header, cfg["max_range_bytes"]) if (range_header and not as_attachment) else None
-    if effective_range: fwd["Range"] = effective_range
-    if_range = request.headers.get("If-Range")
-    if if_range and not as_attachment: fwd["If-Range"] = if_range
-    upstream = _open_upstream(file_id, fwd, cfg)
-    if upstream is not None and upstream.status_code == 401:
-        upstream.close(); refreshed = _refresh_auth_headers()
-        if not refreshed: return Response("Drive authentication unavailable", status=503)
-        base_fwd.update(refreshed); fwd = dict(base_fwd)
-        if effective_range: fwd["Range"] = effective_range
-        if if_range and not as_attachment: fwd["If-Range"] = if_range
-        upstream = _open_upstream(file_id, fwd, cfg)
-    if upstream is None: return Response("Drive connection failed", status=502)
-    if upstream.status_code == 404:
-        upstream.close(); return Response("File not found", status=404)
-    if upstream.status_code not in (200, 206, 416):
-        code = upstream.status_code; upstream.close()
-        logger.error("stream_drive upstream status %s for %s", code, file_id)
-        return Response("Drive error", status=502)
-    ctype = (upstream.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    meta = None
-    if not (ctype.startswith("video/") or ctype.startswith("audio/")):
-        meta = _get_stream_metadata(file_id)
-        if (meta.get("name") or "").lower().endswith(".srt"):
-            upstream.close(); return _srt_response(file_id)
-    content_type = upstream.headers.get("Content-Type")
-    if not content_type or content_type.split(";")[0].strip().lower() == "application/octet-stream":
-        if meta is None: meta = _get_stream_metadata(file_id)
-        content_type = meta.get("mimeType") or "application/octet-stream"
-    resp_headers = {"Accept-Ranges": "bytes", "Content-Type": content_type}
-    for h in ("Content-Length", "Content-Range", "ETag"):
-        v = upstream.headers.get(h)
-        if v: resp_headers[h] = v
-    if as_attachment:
-        if meta is None: meta = _get_stream_metadata(file_id)
-        raw_name = meta.get("name") or "downloaded_file"
-        ascii_name = raw_name.encode("ascii", "ignore").decode("ascii").replace('"', "")
-        resp_headers["Content-Disposition"] = f'attachment; filename="{ascii_name}"'
-    if upstream.status_code == 416:
-        upstream.close(); return Response(status=416, headers=resp_headers)
-    status_code = upstream.status_code
-    start, end = 0, 0
-    if status_code == 206:
-        parsed = _parse_content_range(upstream.headers.get("Content-Range"))
-        if parsed: start, end, _total = parsed
-    else:
-        try: end = int(upstream.headers.get("Content-Length") or 0)
-        except (TypeError, ValueError): end = 0
-    if end <= start:
-        if meta is None: meta = _get_stream_metadata(file_id)
-        try: total = int(meta.get("size") or 0)
-        except (TypeError, ValueError): total = 0
-        if total > 0:
-            if status_code == 206 and start: end = total
-            else: start, end = 0, total
-    if end <= start:
-        def simple_passthrough():
-            try:
-                for chunk in upstream.iter_content(chunk_size=cfg["chunk_size"]):
-                    if chunk: yield chunk
-            except Exception: logger.exception("stream_drive mid-stream error for %s", file_id)
-            finally: upstream.close()
-        return Response(stream_with_context(simple_passthrough()), status=status_code, headers=resp_headers)
-    return Response(stream_with_context(_prefetch_generator(file_id, base_fwd, start, end, upstream, cfg)), status=status_code, headers=resp_headers)
+    transfer = _DriveTransfer(file_id, auth, cfg)
+    requested = request.headers.get("Range") if not as_attachment else None
+    first = suffix = None
+    if requested is not None:
+        match = _RANGE.fullmatch(requested.strip())
+        if not match or not any(match.groups()):
+            return _invalid_range(_media_size(file_id))
+        left, right = match.groups()
+        if left:
+            transfer.start = transfer.offset = int(left)
+            if right:
+                transfer.end = int(right) + 1
+                if transfer.end <= transfer.start:
+                    return _invalid_range(_media_size(file_id))
+            first = transfer.window(transfer.start, transfer.end)
+        else:
+            suffix = int(right)
+            if not suffix:
+                return _invalid_range(_media_size(file_id))
+            first = f"bytes=-{suffix}"
+            if 0 < cfg["max_range_bytes"] < suffix:
+                transfer.total = _media_size(file_id)
+                if transfer.total:
+                    first = transfer.window(max(0, transfer.total - suffix), transfer.total)
+    logger.info("stream_start range=%s kind=%s settings=%s", requested, request.args.get("kind")
+                if request.args.get("kind") in ("video", "audio", "subtitle") else "other", cfg)
+    upstream = source = None
+    try:
+        upstream = transfer.open(first, request.headers.get("If-Range") if first else None)
+        code = upstream.status_code
+        if code == 404:
+            return Response("File not found", status=404)
+        if code == 416:
+            match = re.fullmatch(r"bytes \*/([0-9]{1,20})", upstream.headers.get("Content-Range", ""))
+            return _invalid_range(int(match[1]) if match else _media_size(file_id))
+        if code == 206 and not first:
+            raise DriveFailure("unexpected_partial")
+        content_type = upstream.headers.get("Content-Type") or "application/octet-stream"
+        mime = content_type.split(";")[0].strip().lower()
+        meta = {}
+        if as_attachment or not mime.startswith(("video/", "audio/")):
+            meta = _get_stream_metadata(file_id)
+            if not as_attachment and (meta.get("name") or "").lower().endswith(".srt"):
+                upstream.close()
+                upstream = None
+                return _srt_response(file_id)
+            if mime == "application/octet-stream":
+                content_type = meta.get("mimeType") or content_type
+        transfer.etag = upstream.headers.get("ETag")
+        boundary = transfer.validate(upstream, initial=True, suffix=suffix)
+        headers = {"Accept-Ranges": "bytes", "Content-Type": content_type, "X-Accel-Buffering": "no"}
+        for name in ("ETag", "Last-Modified"):
+            if upstream.headers.get(name):
+                headers[name] = upstream.headers[name]
+        if as_attachment:
+            name = (meta.get("name") or "downloaded_file").encode("ascii", "ignore").decode()
+            headers["Content-Disposition"] = 'attachment; filename="' + re.sub(r'["\r\n]', '', name) + '"'
+        length = transfer.end - transfer.start if transfer.end is not None else None
+        if length is not None:
+            headers["Content-Length"] = str(length)
+        if code == 206:
+            headers["Content-Range"] = f"bytes {transfer.start}-{transfer.end - 1}/{transfer.total}"
+        logger.info("stream_plan status=%s start=%s expected=%s total=%s", code, transfer.start, length, transfer.total)
+        if length == 0:
+            return Response(b"", status=code, headers=headers)
+        source = transfer.read(upstream, boundary)
+        upstream = None
+        if code == 206 and length <= _STAGE_LIMIT:
+            # Keep the common bounded range atomic without buffering whole movies.
+            chunks = list(source)
+            if transfer.offset != transfer.end:
+                raise DriveFailure("staging_incomplete")
+            source = (part for part in chunks)
+        else:
+            source = transfer.prefetch(source)
+            first_chunk = next(source, None)
+            if first_chunk is None:
+                if length is not None:
+                    raise DriveFailure("empty_body")
+                return Response(b"", status=code, headers=headers)
+            source = _prepend(first_chunk, source)
+        logger.info("stream_ready ms=%s", elapsed(transfer.started))
+        response = Response(transfer.body(source), status=code, headers=headers)
+        response.call_on_close(transfer.stop.set)
+        return response
+    except Exception as exc:
+        if not isinstance(exc, DriveFailure):
+            logger.exception("drive_response_error type=%s", type(exc).__name__)
+            exc = _drive_error(exc)
+        transfer.stop.set()
+        if source is not None:
+            source.close()
+        transfer.summary("stream_failed", exc)
+        return Response("Drive stream unavailable", status=exc.status, headers={"Cache-Control": "no-store"})
+    finally:
+        if upstream is not None:
+            upstream.close()
+
+
+def _prepend(first, rest):
+    try:
+        yield first
+        yield from rest
+    finally:
+        rest.close()
+
 
 @curl_bp.route('/stream/<filename>')
 
@@ -2074,6 +2283,7 @@ def _stream_drive_response(file_id, as_attachment=False):
 # LOCAL FILE / AUDIO STREAMING
 # ============================================================================
 
+@traced
 def stream_file(filename):
     file_path = os.path.join(DOWNLOAD_DIR, filename)
     logger.info(f"stream_file: {filename}")
@@ -2082,6 +2292,7 @@ def stream_file(filename):
         return "File not found", 404
     return Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
 @curl_bp.route('/stream_local/<folder_id>/<filename>')
+@traced
 def stream_local_audio(folder_id, filename):
     safe_folder = folder_id.replace('..', '')
     safe_filename = filename.replace('..', '')
@@ -2111,10 +2322,12 @@ def stream_local_audio(folder_id, filename):
 # AUTOMATIC AUDIO EXTRACTION QUEUE
 # ============================================================================
 
+@traced
 def _natural_sort_key(value):
     text = str(value or '').strip().casefold()
     return [(1, int(part)) if part.isdigit() else (0, part)
             for part in re.split(r'(\d+)', text) if part]
+@traced
 def _get_root_extraction_queue(root_folder_id):
     """Return videos in deterministic folder order for one Library root.
 
@@ -2152,11 +2365,13 @@ def _get_root_extraction_queue(root_folder_id):
         for parent in item.get("parents", []):
             children.setdefault(parent, []).append(item)
     video_exts = VIDEO_EXTENSIONS
+    @traced
     def is_video(item):
         return (
             item.get("mimeType") != "application/vnd.google-apps.folder"
             and str(item.get("name", "")).lower().endswith(video_exts)
         )
+    @traced
     def has_audio(item, siblings):
         file_id = item.get("id")
         for sibling in siblings:
@@ -2168,6 +2383,7 @@ def _get_root_extraction_queue(root_folder_id):
         return False
     queue = []
     visited = set()
+    @traced
     def walk(folder_id):
         if folder_id in visited:
             return
@@ -2193,6 +2409,7 @@ def _get_root_extraction_queue(root_folder_id):
             walk(folder["id"])
     walk(root_folder_id)
     return queue
+@traced
 def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_event):
     logger.info(
         "Auto extraction started: root=%s name=%s",
@@ -2270,6 +2487,7 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
         with auto_extraction_lock:
             auto_extraction_jobs.pop(root_folder_id, None)
 @curl_bp.route("/auto_extract_folder/start", methods=["POST"])
+@traced
 def start_auto_extract_folder():
     data = request.get_json(silent=True) or {}
     root_folder_id = data.get("root_folder_id")
@@ -2283,7 +2501,7 @@ def start_auto_extract_folder():
             return jsonify({"success": True, "already_running": True})
         stop_event = threading.Event()
         auto_extraction_jobs[root_folder_id] = stop_event
-    threading.Thread(
+    worker_thread(
         target=_auto_extraction_worker,
         args=(root_folder_id, root_folder_name, convert_hq, stop_event),
         daemon=True,
@@ -2291,6 +2509,7 @@ def start_auto_extract_folder():
     ).start()
     return jsonify({"success": True, "already_running": False})
 @curl_bp.route("/auto_extract_folder/stop", methods=["POST"])
+@traced
 def stop_auto_extract_folder():
     data = request.get_json(silent=True) or {}
     root_folder_id = data.get("root_folder_id")
@@ -2307,6 +2526,7 @@ def stop_auto_extract_folder():
 # MANUAL EXTRACTION, ZIP & FOLDER UTILITIES
 # ============================================================================
 
+@traced
 def extract_audio_manual():
     data = request.get_json(silent=True) or {}
     file_id = data.get('file_id')
@@ -2333,7 +2553,7 @@ def extract_audio_manual():
                     'download_id': existing_id
                 })
         download_id = f"ext_{uuid.uuid4().hex[:8]}"
-    threading.Thread(target=extraction_task, args=(download_id, file_id, filename, socketio_instance, convert_hq), daemon=True).start()
+    worker_thread(target=extraction_task, args=(download_id, file_id, filename, socketio_instance, convert_hq), daemon=True).start()
     return jsonify({'success': True, 'download_id': download_id})
 
 TEXT_SUBTITLE_CODECS = {
@@ -2387,6 +2607,7 @@ SUBTITLE_LANG_MAP = {
     "fil": "FIL", "tl": "FIL", "tgl": "FIL", "filipino": "FIL", "tagalog": "FIL",
 }
 
+@traced
 def _normalize_subtitle_lang(raw_lang, raw_title, sub_idx):
     lang_clean = str(raw_lang or "").strip().lower()
     if lang_clean and lang_clean not in ("und", "unknown", "none"):
@@ -2405,6 +2626,7 @@ def _normalize_subtitle_lang(raw_lang, raw_title, sub_idx):
                 return SUBTITLE_LANG_MAP[token]
     return f"SUB{sub_idx + 1}"
 
+@traced
 def probe_subtitles_from_url(video_url, headers=None, controller=None, source_size=0):
     if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE:
         logger.error("Subtitle probe unavailable: ffmpeg/ffprobe missing")
@@ -2511,6 +2733,7 @@ def probe_subtitles_from_url(video_url, headers=None, controller=None, source_si
         logger.exception("probe_subtitles_from_url failed for %s", video_url)
         return [], 0.0, 0
 
+@traced
 def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, video_size_bytes=0,
                                socketio=None, download_id=None, headers=None,
                                controller=None, output_dir=None):
@@ -2539,6 +2762,7 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
         "-reconnect_on_http_error", "429,500,502,503,504",
         "-reconnect_delay_max", "10",
     ]
+    @traced
     def cancelled():
         return bool(controller and controller.is_cancelled)
     try:
@@ -2679,6 +2903,7 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
         logger.exception("extract_subtitles_from_url failed for %s", video_url)
         return []
 
+@traced
 def subtitle_extraction_task(download_id, file_id, filename, socketio):
     logger.info("subtitle_extraction_task started: download_id=%s file_id=%s filename=%s", download_id, file_id, filename)
     controller = DownloadController(download_id, f"drive://{file_id}", mode="extract_sub")
@@ -2695,6 +2920,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
     }
     active_downloads[download_id] = controller
 
+    @traced
     def emit_error(message):
         if socketio and not controller.is_cancelled:
             socketio.emit("download_error", {
@@ -2910,6 +3136,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
         active_downloads.pop(download_id, None)
 
 @curl_bp.route("/extract_subs_manual", methods=["POST"])
+@traced
 def extract_subs_manual():
     data = request.get_json(silent=True) or {}
     file_id = data.get("file_id")
@@ -2925,18 +3152,20 @@ def extract_subs_manual():
             ):
                 return jsonify({"success": True, "already_running": True, "download_id": existing_id})
         download_id = f"sub_{uuid.uuid4().hex[:8]}"
-    threading.Thread(
+    worker_thread(
         target=subtitle_extraction_task,
         args=(download_id, file_id, filename, socketio_instance),
         daemon=True
     ).start()
     return jsonify({"success": True, "download_id": download_id})
 
+@traced
 def safe_zip_name(name: str) -> str:
     name = (name or "").strip()
     name = re.sub(r'[<>:"/\|?*\x00- ]', "_", name)
     name = re.sub(r"\s+", " ", name).strip()
     return (name[:150]) or "download"
+@traced
 def _safe_extract_member_path(dest_root: str, member_name: str) -> str:
     dest_abs = os.path.abspath(dest_root)
     rel = member_name.replace("\\", "/").lstrip("/")
@@ -2946,6 +3175,7 @@ def _safe_extract_member_path(dest_root: str, member_name: str) -> str:
         target = os.path.join(dest_abs, safe_base)
     return target
 
+@traced
 def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio=None,
                      download_id=None, display_name=None) -> list:
     """
@@ -2964,6 +3194,7 @@ def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio
     total_unzip_bytes = 0
     chunk_size = 512 * 1024
 
+    @traced
     def emit_unzip_progress(force=False):
         nonlocal last_emit, prev_emit_time, prev_extracted_bytes
         if not socketio or not download_id:
@@ -3000,6 +3231,7 @@ def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio
         prev_emit_time = now
         prev_extracted_bytes = extracted_bytes
 
+    @traced
     def extract_one(current_zip_path, current_root):
         nonlocal all_files, extracted_bytes, total_unzip_bytes
         logger.info(f"extract_one: extracting {current_zip_path} into {current_root}")
@@ -3049,6 +3281,7 @@ def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio
     logger.info(f"extract_all_zips: finished, found {len(all_files)} non-ZIP files")
     return all_files
 
+@traced
 def ensure_drive_folder(service, root_parent_id: str, relative_folder_path: str, cache: dict):
     """Create nested Drive folders for a relative path and return the final folder id."""
     if not relative_folder_path or relative_folder_path in ('.', os.sep):
@@ -3081,6 +3314,7 @@ def ensure_drive_folder(service, root_parent_id: str, relative_folder_path: str,
         current_parent = folder_id
     return current_parent
 
+@traced
 def zip_extraction_url_task(controller, socketio=None):
     download_id = controller.download_id
     url = controller.url
@@ -3273,6 +3507,7 @@ def zip_extraction_url_task(controller, socketio=None):
                 file_name = os.path.basename(local_file)
                 file_size = os.path.getsize(local_file)
                 logger.debug(f"ZIP: uploading {file_name} to {target_folder_id}")
+                @traced
                 def upload_callback(status):
                     nonlocal last_upload_emit
                     now = time.time()
@@ -3376,6 +3611,7 @@ def zip_extraction_url_task(controller, socketio=None):
 # ============================================================================
 
 class DownloadController:
+    @traced
     def __init__(self, download_id, url, filename_mode='original', custom_filename=None, mode='direct'):
         self.download_id = download_id
         self.url = url
@@ -3392,6 +3628,7 @@ class DownloadController:
         self.session.mount('http://', adapter)
         self.session.mount('https://', adapter)
         self.session.headers.update({'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'})
+    @traced
     def determine_filename(self, response_headers=None):
         if self.final_filename: return self.final_filename
         self.final_filename = get_smart_filename(self.url, response_headers, self.custom_filename)
@@ -3401,6 +3638,7 @@ class DownloadController:
 # TORRENT & SMART DOWNLOAD TASKS
 # ============================================================================
 
+@traced
 def _extract_magnet_display_name(url):
     try:
         if url.lower().startswith("magnet:"):
@@ -3416,6 +3654,7 @@ def _extract_magnet_display_name(url):
         pass
     return "Fetching Torrent Metadata..."
 
+@traced
 def _parse_aria2_torrent_files(info_output, root_name=""):
     files = []
     if not info_output:
@@ -3427,6 +3666,7 @@ def _parse_aria2_torrent_files(info_output, root_name=""):
     size_bytes = 0
     size_str = ""
 
+    @traced
     def flush():
         nonlocal current_idx, path_parts, size_bytes, size_str
         if current_idx is None:
@@ -3491,7 +3731,9 @@ def _parse_aria2_torrent_files(info_output, root_name=""):
     flush()
     return files
 
+@traced
 def torrent_download_task(download_id, magnet_url, socketio):
+    @traced
     def _fmt_bytes(size):
         if not size: return "0 B"
         power = 2**10
@@ -3885,6 +4127,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 rel_dir = os.path.relpath(os.path.dirname(file_path), final_path)
                 target_parent_id = ensure_drive_folder(service, main_torrent_folder_id, rel_dir, folder_cache)
                 is_video_file = file_name.lower().endswith(VIDEO_EXTENSIONS)
+                @traced
                 def folder_upload_callback(status):
                     nonlocal last_upload_emit
                     now = time.time()
@@ -3923,6 +4166,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     })
                 uploaded_accumulated += file_size
         else:
+            @traced
             def file_upload_callback(status):
                 nonlocal last_upload_emit
                 now = time.time()
@@ -4000,6 +4244,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
             if os.path.exists(task_meta_dir):
                 try: shutil.rmtree(task_meta_dir, ignore_errors=True)
                 except: pass
+@traced
 def probe_direct_url(controller):
     url = controller.url
     filename = controller.custom_filename.strip() if (controller.custom_filename and controller.custom_filename.strip()) else None
@@ -4063,6 +4308,7 @@ def probe_direct_url(controller):
         "content_type": content_type,
     }
 
+@traced
 def direct_download_task(controller, socketio):
     download_id = controller.download_id
     if not hasattr(controller, "selection_event") or controller.selection_event is None:
@@ -4152,6 +4398,7 @@ def direct_download_task(controller, socketio):
             socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
         active_downloads.pop(download_id, None)
 
+@traced
 def download_with_smart_filename(controller, socketio_instance):
     download_id = controller.download_id
     url = controller.url
@@ -4227,6 +4474,7 @@ def download_with_smart_filename(controller, socketio_instance):
                 })
             upload_start_time = time.time()
             last_upload_emit = 0
+            @traced
             def upload_callback(status):
                 nonlocal last_upload_emit
                 now = time.time()
@@ -4285,6 +4533,7 @@ def download_with_smart_filename(controller, socketio_instance):
 # SYSTEM STATS, SOCKET EVENTS & LOCK API
 # ============================================================================
 
+@traced
 def background_system_stats(socketio):
     while True:
         try:
@@ -4294,16 +4543,24 @@ def background_system_stats(socketio):
         except:
             logger.exception("background_system_stats error")
             time.sleep(5)
+@traced
 def register_socket_events(socketio):
     global socketio_instance
     socketio_instance = socketio
-    threading.Thread(target=background_system_stats, args=(socketio,), daemon=True).start()
+    socketio.on_event('playback_diagnostic', playback_report)
+    worker_thread(target=background_system_stats, args=(socketio,), daemon=True).start()
     @socketio.on('connect')
-    def handle_connect():
-        logger.info(f"Socket connected: {request.sid}")
+    @socket_event
+    def handle_connect(auth=None):
+        logger.info("socket_connected")
+    @socketio.on('disconnect')
+    @socket_event
+    def handle_disconnect(reason=None):
+        logger.info("socket_disconnected")
     @socketio.on('request_active_downloads')
+    @socket_event
     def handle_request_active_downloads():
-        logger.info(f"request_active_downloads from {request.sid}")
+        logger.info("active_downloads_requested count=%s", len(active_downloads))
         if active_downloads:
             for did, c in active_downloads.items():
                 if not c.is_cancelled:
@@ -4326,6 +4583,7 @@ def register_socket_events(socketio):
                     if getattr(c, 'is_paused', False):
                         emit('download_paused', {'download_id': did, 'silent': True})
     @socketio.on('start_download')
+    @socket_event
     def handle_start(data):
         did = str(uuid.uuid4())
         url = data.get('url', '').strip()
@@ -4340,10 +4598,11 @@ def register_socket_events(socketio):
         c.initial_extract_zip = extract_zip
         active_downloads[did] = c
         if mode == 'torrent':
-            threading.Thread(target=torrent_download_task, args=(did, url, socketio), daemon=True).start()
+            worker_thread(target=torrent_download_task, args=(did, url, socketio), daemon=True).start()
         else:
-            threading.Thread(target=direct_download_task, args=(c, socketio), daemon=True).start()
+            worker_thread(target=direct_download_task, args=(c, socketio), daemon=True).start()
     @socketio.on('pause_download')
+    @socket_event
     def handle_pause(data):
         did = data.get('download_id')
         logger.info(f"pause_download: {did}")
@@ -4351,6 +4610,7 @@ def register_socket_events(socketio):
             active_downloads[did].is_paused = True
             emit('download_paused', {'download_id': did, 'silent': False})
     @socketio.on('resume_download')
+    @socket_event
     def handle_resume(data):
         did = data.get('download_id')
         logger.info(f"resume_download: {did}")
@@ -4359,12 +4619,13 @@ def register_socket_events(socketio):
             c.is_paused = False
             c.active_run_id = str(uuid.uuid4())
             if c.mode == 'torrent':
-                threading.Thread(target=torrent_download_task, args=(did, c.url, socketio), daemon=True).start()
+                worker_thread(target=torrent_download_task, args=(did, c.url, socketio), daemon=True).start()
             elif c.mode == 'zip':
-                threading.Thread(target=zip_extraction_url_task, args=(c, socketio), daemon=True).start()
+                worker_thread(target=zip_extraction_url_task, args=(c, socketio), daemon=True).start()
             else:
-                threading.Thread(target=download_with_smart_filename, args=(c, socketio), daemon=True).start()
+                worker_thread(target=download_with_smart_filename, args=(c, socketio), daemon=True).start()
     @socketio.on('cancel_download')
+    @socket_event
     def handle_cancel(data):
         did = data.get('download_id')
         logger.info(f"cancel_download: {did}")
@@ -4405,6 +4666,7 @@ def register_socket_events(socketio):
                     logger.exception("Cleanup error for cancelled paused direct/zip %s", did)
                 active_downloads.pop(did, None)
     @socketio.on('confirm_direct_download')
+    @socket_event
     def handle_confirm_direct_download(data):
         did = data.get('download_id')
         extract_zip = bool(data.get('extract_zip', False))
@@ -4421,6 +4683,7 @@ def register_socket_events(socketio):
             if ev:
                 ev.set()
     @socketio.on('confirm_sub_extraction')
+    @socket_event
     def handle_confirm_sub_extraction(data):
         did = data.get('download_id')
         selected = data.get('selected_indices') or []
@@ -4438,6 +4701,7 @@ def register_socket_events(socketio):
             if ev:
                 ev.set()
     @socketio.on('confirm_audio_extraction')
+    @socket_event
     def handle_confirm_audio_extraction(data):
         did = data.get('download_id')
         selected = data.get('selected_indices') or []
@@ -4455,6 +4719,7 @@ def register_socket_events(socketio):
             if ev:
                 ev.set()
     @socketio.on('confirm_torrent_download')
+    @socket_event
     def handle_confirm_torrent_download(data):
         did = data.get('download_id')
         selected = data.get('selected_indices') or []
@@ -4472,10 +4737,12 @@ def register_socket_events(socketio):
             if ev:
                 ev.set()
 @curl_bp.route('/get_locks', methods=['GET'])
+@traced
 def get_locks():
     """Return the current list of locked folder IDs."""
     return jsonify(get_locked_folders())
 @curl_bp.route('/toggle_lock', methods=['POST'])
+@traced
 def toggle_lock():
     """Toggle lock status for a folder and return updated list."""
     data = request.get_json()
@@ -4495,6 +4762,7 @@ def toggle_lock():
 # ============================================================================
 
 @curl_bp.route('/stream_settings', methods=['GET'])
+@traced
 def get_stream_settings_route():
     with _stream_settings_lock:
         current = dict(stream_settings)
@@ -4506,6 +4774,7 @@ def get_stream_settings_route():
     })
 
 @curl_bp.route('/stream_settings', methods=['POST'])
+@traced
 def save_stream_settings_route():
     global stream_settings
     data = request.get_json(silent=True) or {}
@@ -4523,4 +4792,5 @@ def save_stream_settings_route():
         except Exception as e:
             logger.exception("Failed saving stream_settings.json")
             return jsonify({'success': False, 'error': str(e)}), 500
+    logger.info("stream_settings_saved settings=%s", updated)
     return jsonify({'success': True, 'settings': updated})

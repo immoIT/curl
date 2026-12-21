@@ -1,11 +1,11 @@
 {
-  "chunk_size_kb": 256,
-  "max_range_mb": 8,
-  "prefetch_queue_size": 16,
+  "chunk_size_kb": 1024,
+  "max_range_mb": 64,
+  "prefetch_queue_size": 64,
   "connect_timeout": 10,
-  "read_timeout": 15,
+  "read_timeout": 10,
   "max_retries": 5,
-  "retry_chunks": 4,
+  "retry_chunks": 5,
   "metadata_cache_ttl": 300,
-  "metadata_cache_max": 200
+  "metadata_cache_max": 300
 }

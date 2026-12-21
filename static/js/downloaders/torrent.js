@@ -2,6 +2,7 @@
 
 if(document.getElementById('torrentForm')) {
     document.getElementById('torrentForm').addEventListener('submit', (e) => {
+        BoltLog.record('torrent_submit');
         e.preventDefault();
         const url = document.getElementById('torrentUrl').value.trim();
         

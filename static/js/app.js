@@ -27,9 +27,10 @@
     ];
 
     function loadScript(src) {
+        BoltLog.call('app.loadScript');
         return new Promise((resolve, reject) => {
             const script = document.createElement('script');
-            script.src = src;
+            script.src = src + '?v=range2';
             script.async = false;
             script.onload = resolve;
             script.onerror = () => reject(new Error('Failed to load ' + src));
@@ -38,9 +39,17 @@
     }
 
     async function boot() {
+        BoltLog.call('app.boot');
         try {
             for (const src of modules) {
-                await loadScript(src);
+                const start = performance.now();
+                try {
+                    await loadScript(src);
+                    BoltLog.record('module_loaded', {src, ms: Math.round(performance.now() - start)});
+                } catch (err) {
+                    BoltLog.record('module_failed', {src});
+                    throw err;
+                }
             }
 
             // library.js contains the original subtitle input setup as a callable

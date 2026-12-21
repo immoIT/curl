@@ -1,6 +1,7 @@
 // Active-download dashboard rendering and progress updates.
 
 function escapeSubHtml(str) {
+    BoltLog.call('download-ui.escapeSubHtml');
     return String(str || '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -10,6 +11,7 @@ function escapeSubHtml(str) {
 }
 
 function ensureSubLineLoaderStyle() {
+    BoltLog.call('download-ui.ensureSubLineLoaderStyle');
     if (document.getElementById('subExtractLineLoaderStyle')) return;
     const style = document.createElement('style');
     style.id = 'subExtractLineLoaderStyle';
@@ -76,6 +78,7 @@ function ensureSubLineLoaderStyle() {
 }
 
 function getStackedStatusIcon(topLabel, bottomLabel, colorClass = 'text-warning') {
+    BoltLog.call('download-ui.getStackedStatusIcon');
     ensureSubLineLoaderStyle();
     return (
         `<span class="${colorClass} d-inline-flex flex-column align-items-center lh-1" style="min-width: 56px;">` +
@@ -87,14 +90,17 @@ function getStackedStatusIcon(topLabel, bottomLabel, colorClass = 'text-warning'
 }
 
 function getExtractStatusIcon(label = 'SUBS') {
+    BoltLog.call('download-ui.getExtractStatusIcon');
     return getStackedStatusIcon('EXTRACTING', label, 'text-warning');
 }
 
 function getSubExtractStatusIcon() {
+    BoltLog.call('download-ui.getSubExtractStatusIcon');
     return getExtractStatusIcon('SUBS');
 }
 
 function getUnzipStatusIcon() {
+    BoltLog.call('download-ui.getUnzipStatusIcon');
     ensureSubLineLoaderStyle();
     return (
         '<span class="text-warning d-inline-flex flex-column align-items-center lh-1" style="min-width: 58px;">' +
@@ -105,6 +111,7 @@ function getUnzipStatusIcon() {
 }
 
 function createDownloadItem(data) {
+    BoltLog.call('download-ui.createDownloadItem');
     const div = document.createElement('div');
     div.id = `download-${data.download_id}`;
     div.className = 'download-item';
@@ -147,6 +154,7 @@ function createDownloadItem(data) {
 }
 
 function updateSubSelectionSummary(downloadId) {
+    BoltLog.call('download-ui.updateSubSelectionSummary');
     const panel = document.getElementById(`sub-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -172,6 +180,7 @@ function updateSubSelectionSummary(downloadId) {
 }
 
 function toggleAllSubCheckboxes(downloadId, checkedState) {
+    BoltLog.call('download-ui.toggleAllSubCheckboxes');
     const panel = document.getElementById(`sub-select-panel-${downloadId}`);
     if (!panel) return;
     panel.querySelectorAll('.sub-select-cb').forEach(cb => {
@@ -181,6 +190,7 @@ function toggleAllSubCheckboxes(downloadId, checkedState) {
 }
 
 function toggleSubDropdownBody(downloadId) {
+    BoltLog.call('download-ui.toggleSubDropdownBody');
     const body = document.getElementById(`sub-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`sub-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -191,6 +201,7 @@ function toggleSubDropdownBody(downloadId) {
 }
 
 function confirmSubExtraction(downloadId) {
+    BoltLog.call('download-ui.confirmSubExtraction');
     const panel = document.getElementById(`sub-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -225,6 +236,7 @@ function confirmSubExtraction(downloadId) {
 }
 
 function renderSubSelectionPanel(cardEl, data) {
+    BoltLog.call('download-ui.renderSubSelectionPanel');
     const did = data.download_id;
     let panel = document.getElementById(`sub-select-panel-${did}`);
     if (panel) return;
@@ -274,6 +286,7 @@ function renderSubSelectionPanel(cardEl, data) {
 
 
 function updateAudioSelectionSummary(downloadId) {
+    BoltLog.call('download-ui.updateAudioSelectionSummary');
     const panel = document.getElementById(`audio-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -299,6 +312,7 @@ function updateAudioSelectionSummary(downloadId) {
 }
 
 function toggleAllAudioCheckboxes(downloadId, checkedState) {
+    BoltLog.call('download-ui.toggleAllAudioCheckboxes');
     const panel = document.getElementById(`audio-select-panel-${downloadId}`);
     if (!panel) return;
     panel.querySelectorAll('.audio-select-cb').forEach(cb => {
@@ -308,6 +322,7 @@ function toggleAllAudioCheckboxes(downloadId, checkedState) {
 }
 
 function toggleAudioDropdownBody(downloadId) {
+    BoltLog.call('download-ui.toggleAudioDropdownBody');
     const body = document.getElementById(`audio-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`audio-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -318,6 +333,7 @@ function toggleAudioDropdownBody(downloadId) {
 }
 
 function confirmAudioExtraction(downloadId) {
+    BoltLog.call('download-ui.confirmAudioExtraction');
     const panel = document.getElementById(`audio-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -352,6 +368,7 @@ function confirmAudioExtraction(downloadId) {
 }
 
 function renderAudioSelectionPanel(cardEl, data) {
+    BoltLog.call('download-ui.renderAudioSelectionPanel');
     const did = data.download_id;
     let panel = document.getElementById(`audio-select-panel-${did}`);
     if (panel) return;
@@ -402,6 +419,7 @@ function renderAudioSelectionPanel(cardEl, data) {
 
 
 function updateTorrentSelectionSummary(downloadId) {
+    BoltLog.call('download-ui.updateTorrentSelectionSummary');
     const panel = document.getElementById(`torrent-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -438,6 +456,7 @@ function updateTorrentSelectionSummary(downloadId) {
 }
 
 function toggleAllTorrentCheckboxes(downloadId, checkedState) {
+    BoltLog.call('download-ui.toggleAllTorrentCheckboxes');
     const panel = document.getElementById(`torrent-select-panel-${downloadId}`);
     if (!panel) return;
     panel.querySelectorAll('.torrent-select-cb').forEach(cb => {
@@ -447,6 +466,7 @@ function toggleAllTorrentCheckboxes(downloadId, checkedState) {
 }
 
 function toggleTorrentDropdownBody(downloadId) {
+    BoltLog.call('download-ui.toggleTorrentDropdownBody');
     const body = document.getElementById(`torrent-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`torrent-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -457,6 +477,7 @@ function toggleTorrentDropdownBody(downloadId) {
 }
 
 function confirmTorrentDownload(downloadId) {
+    BoltLog.call('download-ui.confirmTorrentDownload');
     const panel = document.getElementById(`torrent-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -491,6 +512,7 @@ function confirmTorrentDownload(downloadId) {
 }
 
 function getTorrentExtBadgeClass(ext) {
+    BoltLog.call('download-ui.getTorrentExtBadgeClass');
     const e = String(ext || '').toUpperCase();
     if (['MP4', 'MKV', 'WEBM', 'MOV', 'AVI', 'M4V', 'TS', 'FLV'].includes(e)) {
         return 'bg-danger-subtle text-danger-emphasis border';
@@ -505,6 +527,7 @@ function getTorrentExtBadgeClass(ext) {
 }
 
 function renderTorrentSelectionPanel(cardEl, data) {
+    BoltLog.call('download-ui.renderTorrentSelectionPanel');
     const did = data.download_id;
     let panel = document.getElementById(`torrent-select-panel-${did}`);
     if (panel) return;
@@ -555,6 +578,7 @@ function renderTorrentSelectionPanel(cardEl, data) {
 
 
 function updateDirectSelectionSummary(downloadId) {
+    BoltLog.call('download-ui.updateDirectSelectionSummary');
     const panel = document.getElementById(`direct-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -580,6 +604,7 @@ function updateDirectSelectionSummary(downloadId) {
 }
 
 function toggleDirectDropdownBody(downloadId) {
+    BoltLog.call('download-ui.toggleDirectDropdownBody');
     const body = document.getElementById(`direct-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`direct-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -590,6 +615,7 @@ function toggleDirectDropdownBody(downloadId) {
 }
 
 function confirmDirectDownload(downloadId) {
+    BoltLog.call('download-ui.confirmDirectDownload');
     const panel = document.getElementById(`direct-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -621,6 +647,7 @@ function confirmDirectDownload(downloadId) {
 }
 
 function renderDirectSelectionPanel(cardEl, data) {
+    BoltLog.call('download-ui.renderDirectSelectionPanel');
     const did = data.download_id;
     let panel = document.getElementById(`direct-select-panel-${did}`);
     if (panel) return;
@@ -668,6 +695,7 @@ function renderDirectSelectionPanel(cardEl, data) {
 }
 
 function updateExtractionButton(fileId, isExtracting) {
+    BoltLog.call('download-ui.updateExtractionButton');
     if (!fileId) return;
 
     const btn = document.getElementById(`extract-btn-${fileId}`);
@@ -685,6 +713,7 @@ function updateExtractionButton(fileId, isExtracting) {
 }
 
 function updateSubExtractionButton(fileId, isExtracting) {
+    BoltLog.call('download-ui.updateSubExtractionButton');
     if (!fileId) return;
 
     const btn = document.getElementById(`extract-sub-btn-${fileId}`);
@@ -702,6 +731,7 @@ function updateSubExtractionButton(fileId, isExtracting) {
 }
 
 function updateDownloadUI(data) {
+    BoltLog.call('download-ui.updateDownloadUI');
     if (cancelledIds.has(data.download_id)) return;
 
     const isSubExtract = data.mode === 'extract_sub' || data.download_id.startsWith('sub_');

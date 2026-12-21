@@ -1,6 +1,7 @@
 // Input, validation, formatting, and clipboard utilities.
 
 function formatBytes(bytes, decimals = 2) {
+    BoltLog.call('utils.formatBytes');
     if (!+bytes) return '0 B';
     if (typeof bytes === 'string') return bytes;
 
@@ -12,6 +13,7 @@ function formatBytes(bytes, decimals = 2) {
 }
 
 function showToast(msg, type='primary') {
+    BoltLog.call('utils.showToast');
     const toastEl = document.getElementById('liveToast');
     const toast = new bootstrap.Toast(toastEl);
     
@@ -23,6 +25,7 @@ function showToast(msg, type='primary') {
 }
 
 async function pasteText(id) {
+    BoltLog.call('utils.pasteText');
     try {
         const text = await navigator.clipboard.readText();
         const el = document.getElementById(id);
@@ -39,6 +42,7 @@ async function pasteText(id) {
 }
 
 function detectFilename() {
+    BoltLog.call('utils.detectFilename');
     const inputUrlEl = document.getElementById('url');
     const url = inputUrlEl.value.trim();
     const wrapper = document.getElementById('filenamePreviewWrapper');
@@ -56,7 +60,7 @@ function detectFilename() {
         return;
     }
 
-    fetch('/detect_filename', {
+    BoltLog.http('/detect_filename', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({url})
@@ -91,12 +95,14 @@ function detectFilename() {
 }
 
 function debounceDirectUrl(immediate = false) {
+    BoltLog.call('utils.debounceDirectUrl');
      clearTimeout(directUrlDebounceTimer);
      if(immediate) validateDirectUrl();
      else directUrlDebounceTimer = setTimeout(validateDirectUrl, 800);
 }
 
 function validateDirectUrl() {
+    BoltLog.call('utils.validateDirectUrl');
      const input = document.getElementById('url');
      const url = input.value.trim();
      
@@ -117,12 +123,14 @@ function validateDirectUrl() {
 }
 
 function debounceConvertGDrive(immediate = false) {
+    BoltLog.call('utils.debounceConvertGDrive');
     clearTimeout(debounceTimer);
     if(immediate) validateAndConvert();
     else debounceTimer = setTimeout(validateAndConvert, 800);
 }
 
 function validateAndConvert() {
+    BoltLog.call('utils.validateAndConvert');
     const input = document.getElementById('gdriveUrl');
     const url = input.value.trim();
     const resultDiv = document.getElementById('gdriveResult');
@@ -155,6 +163,7 @@ function validateAndConvert() {
 }
 
 function copyGDriveLink() {
+    BoltLog.call('utils.copyGDriveLink');
     const link = document.getElementById('hiddenDirectLink').value;
     if(link) {
         navigator.clipboard.writeText(link).then(() => showToast('Direct Link Copied!', 'success'));

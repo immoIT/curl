@@ -2,6 +2,13 @@
 
 set -e
 
+# Log stages, never command arguments or the environment.
+deploy_stage=0
+log_deploy_stage() {
+    deploy_stage="$1"
+    printf '[deploy] stage=%s elapsed_s=%s\n' "$deploy_stage" "$SECONDS"
+}
+
 # ============================================================
 # CURL DEPLOYMENT SCRIPT
 # ============================================================
@@ -9,6 +16,7 @@ set -e
 # ============================================================
 # 0. CONFIGURATION
 # ============================================================
+log_deploy_stage 0
 
 WORKER_NAME="${WORKER_NAME:-curl-v2}"
 APP_PORT="${APP_PORT:-5000}"
@@ -34,6 +42,8 @@ echo ""
 # ============================================================
 
 cleanup() {
+    local status=$?
+    printf '[deploy] exit=%s stage=%s elapsed_s=%s\n' "$status" "$deploy_stage" "$SECONDS"
     rm -f "$DEPLOY_ENV"
     rm -rf "$SECRETS_DIR"
 }
@@ -43,6 +53,7 @@ trap cleanup EXIT
 # ============================================================
 # 1. CHECK DEPLOYMENT ENVIRONMENT
 # ============================================================
+log_deploy_stage 1
 
 if [ ! -f "$DEPLOY_ENV" ]; then
     echo "ERROR: $DEPLOY_ENV not found."
@@ -55,6 +66,7 @@ chmod 600 "$DEPLOY_ENV"
 # ============================================================
 # 2. LOAD DEPLOYMENT SECRETS
 # ============================================================
+log_deploy_stage 2
 
 echo "Loading deployment secrets..."
 
@@ -63,6 +75,7 @@ source "$DEPLOY_ENV"
 # ============================================================
 # 3. DECODE SECRETS
 # ============================================================
+log_deploy_stage 3
 
 if [ -z "${SECRET_KEY_B64:-}" ]; then
     echo "ERROR: SECRET_KEY_B64 is missing."
@@ -102,6 +115,7 @@ CLOUDFLARE_API_TOKEN="$(
 # ============================================================
 # 4. PROJECT DIRECTORY
 # ============================================================
+log_deploy_stage 4
 
 cd ~/curl
 
@@ -112,6 +126,7 @@ pwd
 # ============================================================
 # 5. PREPARE GOOGLE CREDENTIALS IN SCRATCHPAD
 # ============================================================
+log_deploy_stage 5
 
 echo ""
 echo "Decoding Google credentials to temporary buffer..."
@@ -124,6 +139,7 @@ chmod 600 "$SECRETS_DIR/token.json"
 # ============================================================
 # 6. PREPARE GOOGLE CLIENT SECRETS IN SCRATCHPAD
 # ============================================================
+log_deploy_stage 6
 
 if [ -n "${GOOGLE_CLIENT_SECRETS_JSON_B64:-}" ]; then
 
@@ -142,6 +158,7 @@ echo "Google credentials prepared in temporary buffer."
 # ============================================================
 # 7. REMOVE OLD APPLICATION CONTAINER
 # ============================================================
+log_deploy_stage 7
 
 echo ""
 echo "=========================================="
@@ -156,6 +173,7 @@ sudo docker rm -f curl_container 2>/dev/null || true
 # ============================================================
 # 8. BUILD DOCKER IMAGE
 # ============================================================
+log_deploy_stage 8
 
 echo ""
 echo "Building curl-app..."
@@ -167,6 +185,7 @@ sudo docker build \
 # ============================================================
 # 9. CREATE CONTAINER, INJECT SECRETS, AND START
 # ============================================================
+log_deploy_stage 9
 
 echo ""
 echo "Creating application container..."
@@ -202,6 +221,7 @@ sleep 3
 # ============================================================
 # 10. CHECK APPLICATION
 # ============================================================
+log_deploy_stage 10
 
 if ! sudo docker ps \
     --format '{{.Names}}' |
@@ -226,6 +246,7 @@ echo "Application port: $APP_PORT"
 # ============================================================
 # 11. PREPARE NGINX GATEKEEPER
 # ============================================================
+log_deploy_stage 11
 
 echo ""
 echo "=========================================="
@@ -239,6 +260,7 @@ chmod 700 ~/gatekeeper
 # ============================================================
 # 12. CREATE 403 PAGE
 # ============================================================
+log_deploy_stage 12
 
 cat > ~/gatekeeper/403.html <<'EOF'
 <!DOCTYPE html>
@@ -342,6 +364,7 @@ chmod 600 ~/gatekeeper/403.html
 # ============================================================
 # 13. CREATE NGINX CONFIG
 # ============================================================
+log_deploy_stage 13
 
 cat > ~/gatekeeper/default.conf <<EOF
 server {
@@ -414,6 +437,7 @@ chmod 600 ~/gatekeeper/default.conf
 # ============================================================
 # 14. REMOVE OLD NGINX
 # ============================================================
+log_deploy_stage 14
 
 echo ""
 echo "Removing old Nginx container..."
@@ -423,6 +447,7 @@ sudo docker rm -f gatekeeper-v2 2>/dev/null || true
 # ============================================================
 # 15. START NGINX
 # ============================================================
+log_deploy_stage 15
 
 echo ""
 echo "Starting Nginx on port $GATEKEEPER_PORT..."
@@ -439,6 +464,7 @@ sleep 3
 # ============================================================
 # 16. CHECK NGINX
 # ============================================================
+log_deploy_stage 16
 
 if ! sudo docker ps \
     --format '{{.Names}}' |
@@ -463,6 +489,7 @@ echo "Gatekeeper port: $GATEKEEPER_PORT"
 # ============================================================
 # 17. REMOVE OLD QUICK TUNNEL CONTAINER
 # ============================================================
+log_deploy_stage 17
 
 echo ""
 echo "Removing old Quick Tunnel container..."
@@ -472,6 +499,7 @@ sudo docker rm -f cloudflared3 2>/dev/null || true
 # ============================================================
 # 18. START CLOUDFLARE QUICK TUNNEL
 # ============================================================
+log_deploy_stage 18
 
 echo ""
 echo "=========================================="
@@ -494,6 +522,7 @@ sleep 3
 # ============================================================
 # 19. GET TUNNEL URL (WITH RETRY LOOP)
 # ============================================================
+log_deploy_stage 19
 
 MAX_RETRIES=15
 RETRY_COUNT=0
@@ -541,6 +570,7 @@ echo "$TUNNEL_URL"
 # ============================================================
 # 20. PREPARE WORKER DIRECTORY
 # ============================================================
+log_deploy_stage 20
 
 echo ""
 echo "=========================================="
@@ -557,6 +587,7 @@ cd ~/worker
 # ============================================================
 # 21. CREATE WORKER SOURCE
 # ============================================================
+log_deploy_stage 21
 
 cat > ~/worker/src/index.js <<EOF
 export default {
@@ -576,7 +607,22 @@ export default {
       env.WORKER_SECRET
     );
 
-    return fetch(newRequest);
+    // Return the original stream untouched. Only log headers and timing.
+    const start = Date.now();
+    try {
+      const response = await fetch(newRequest);
+      if (url.pathname.startsWith("/stream_drive/") || response.status >= 400) {
+        console.log(JSON.stringify({
+          event: "origin_headers", status: response.status,
+          rid: response.headers.get("X-Request-ID"),
+          ms: Date.now() - start
+        }));
+      }
+      return response;
+    } catch (err) {
+      console.error(JSON.stringify({event: "origin_failed", ms: Date.now() - start}));
+      throw err;
+    }
   },
 
 };
@@ -587,6 +633,7 @@ chmod 600 ~/worker/src/index.js
 # ============================================================
 # 22. CREATE WRANGLER CONFIG
 # ============================================================
+log_deploy_stage 22
 
 cat > ~/worker/wrangler.toml <<EOF
 name = "${WORKER_NAME}"
@@ -606,6 +653,7 @@ echo "Worker configuration created."
 # ============================================================
 # 23. VERIFY CLOUDFLARE TOKEN
 # ============================================================
+log_deploy_stage 23
 
 if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
 
@@ -620,6 +668,7 @@ export CLOUDFLARE_API_TOKEN
 # ============================================================
 # 24. DEPLOY CLOUDFLARE WORKER
 # ============================================================
+log_deploy_stage 24
 
 echo ""
 echo "=========================================="
@@ -664,6 +713,7 @@ echo "Worker deployment command completed successfully."
 # ============================================================
 # 25. SET WORKER SECRET
 # ============================================================
+log_deploy_stage 25
 
 echo ""
 echo "=========================================="
@@ -695,6 +745,7 @@ echo "Worker secret configured successfully."
 # ============================================================
 # 26. AUTOMATICALLY DETECT WORKER URL
 # ============================================================
+log_deploy_stage 26
 
 echo ""
 echo "Detecting Worker URL..."
@@ -708,6 +759,7 @@ WORKER_URL="$(
 # ============================================================
 # 27. FALLBACK WORKER URL DETECTION
 # ============================================================
+log_deploy_stage 27
 
 if [ -z "$WORKER_URL" ]; then
 
@@ -741,6 +793,7 @@ fi
 # ============================================================
 # 28. FINAL WORKER URL CHECK
 # ============================================================
+log_deploy_stage 28
 
 if [ -z "$WORKER_URL" ]; then
 
@@ -761,6 +814,7 @@ fi
 # ============================================================
 # 29. FINAL STATUS
 # ============================================================
+log_deploy_stage 29
 
 echo ""
 echo "=========================================="
@@ -796,6 +850,7 @@ echo ""
 # ============================================================
 # 30. CLEAN SECRET VARIABLES
 # ============================================================
+log_deploy_stage 30
 
 unset SECRET_KEY
 unset WORKER_SECRET
@@ -806,6 +861,7 @@ echo "Temporary secrets cleaned."
 # ============================================================
 # 31. REMOVE TEMP ENVIRONMENT FILE
 # ============================================================
+log_deploy_stage 31
 
 # Using the cleanup function that was set earlier, we don't strictly need these, but they are fine to run.
 rm -f "$DEPLOY_ENV"

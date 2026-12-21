@@ -11,3 +11,7 @@ client_secret*.json
 .env.*
 curl_bp.log
 py/__pycache__/
+clint_secrets.json
+curl_bp.log.*
+cookies.txt
+__pycache__/

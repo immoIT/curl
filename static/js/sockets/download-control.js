@@ -1,6 +1,7 @@
 // Pause, resume, cancel, confirmation, and file deletion controls.
 
 function handleComplete(data) {
+    BoltLog.call('download-control.handleComplete');
     if(cancelledIds.has(data.download_id)) return;
 
     if (data.download_id && (data.download_id.startsWith('ext_') || data.download_id.startsWith('auto_ext_'))) {
@@ -80,6 +81,7 @@ function handleComplete(data) {
 }
 
 function handlePaused(data) {
+    BoltLog.call('download-control.handlePaused');
     if(cancelledIds.has(data.download_id)) return;
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
@@ -97,6 +99,7 @@ function handlePaused(data) {
 
 
 function handleError(data) {
+    BoltLog.call('download-control.handleError');
      if(cancelledIds.has(data.download_id)) return;
 
     if (data.download_id && (data.download_id.startsWith('ext_') || data.download_id.startsWith('auto_ext_'))) {
@@ -158,6 +161,7 @@ const confirmModal = new bootstrap.Modal(confirmModalEl);
 const confirmBtn = document.getElementById('confirmActionBtn');
 
 function showConfirm(config, callback) {
+    BoltLog.call('download-control.showConfirm');
     document.getElementById('modalTitle').textContent = config.title;
     document.getElementById('confirmMessage').textContent = config.message;
     confirmBtn.textContent = config.btnText;
@@ -174,7 +178,8 @@ if(confirmBtn) {
     });
 }
 
-function pauseDownload(id) { 
+function pauseDownload(id) {
+    BoltLog.call('download-control.pauseDownload');
     showConfirm({
         title: 'Pause Download?',
         message: 'Do you want to pause this download temporarily?',
@@ -184,7 +189,8 @@ function pauseDownload(id) {
     }, () => { socket.emit('pause_download', {download_id: id}); });
 }
 
-function resumeDownload(id) { 
+function resumeDownload(id) {
+    BoltLog.call('download-control.resumeDownload');
     const el = document.getElementById(`download-${id}`);
     if (el) {
         el.classList.remove('paused');
@@ -203,7 +209,8 @@ function resumeDownload(id) {
 }
 
 
-function cancelDownload(id) { 
+function cancelDownload(id) {
+    BoltLog.call('download-control.cancelDownload');
     const el = document.getElementById(`download-${id}`);
     const isUploading = el && el.getAttribute('data-phase') === 'uploading';
     const isZipping = el && el.getAttribute('data-phase') === 'zipping';

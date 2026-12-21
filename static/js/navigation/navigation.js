@@ -1,4 +1,5 @@
 function switchView(viewName, navElement) {
+    BoltLog.call('navigation.switchView');
     const sections = {
         direct: document.getElementById('section-direct'),
         drive: document.getElementById('section-drive'),
@@ -71,14 +72,17 @@ window.addEventListener('popstate', (event) => {
 });
 
 function hideActiveDownloads() {
+    BoltLog.call('navigation.hideActiveDownloads');
     document.getElementById('activeDownloadsSection')?.classList.add('d-none');
 }
 
 function showActiveDownloads() {
+    BoltLog.call('navigation.showActiveDownloads');
     document.getElementById('activeDownloadsSection')?.classList.remove('d-none');
 }
 
 function enableEditMode() {
+    BoltLog.call('navigation.enableEditMode');
     const previewMode = document.getElementById('previewModeDisplay');
     const customInput = document.getElementById('customFilename');
     const previewText = document.getElementById('filenamePreview');

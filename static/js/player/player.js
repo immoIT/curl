@@ -48,9 +48,11 @@ let availableAudioTracks = [];
 let currentAudioIdx = 0;
 let syncInterval; 
 const SYNC_THRESHOLD = 0.050;
+BoltLog.watch(video, externalAudio, isExternalAudioActive);
 
 // Skeleton control functions
 function showSkeleton() {
+    BoltLog.call('player.showSkeleton');
     if (playerSkeleton) {
         playerSkeleton.classList.remove('hidden');
         isSkeletonVisible = true;
@@ -61,6 +63,7 @@ function showSkeleton() {
 }
 
 function clearWaitingSyncTimer() {
+    BoltLog.call('player.clearWaitingSyncTimer');
     if (waitingSyncTimer) {
         clearTimeout(waitingSyncTimer);
         waitingSyncTimer = null;
@@ -68,6 +71,7 @@ function clearWaitingSyncTimer() {
 }
 
 function clearSkeletonFallbackTimer() {
+    BoltLog.call('player.clearSkeletonFallbackTimer');
     if (skeletonFallbackTimer) {
         clearTimeout(skeletonFallbackTimer);
         skeletonFallbackTimer = null;
@@ -75,6 +79,7 @@ function clearSkeletonFallbackTimer() {
 }
 
 function hideSkeleton() {
+    BoltLog.call('player.hideSkeleton');
     clearSkeletonFallbackTimer();
     if (!skeletonHidden && isSkeletonVisible) {
         if (playerSkeleton) playerSkeleton.classList.add('hidden');
@@ -86,6 +91,7 @@ function hideSkeleton() {
 }
 
 function loadExternalAudioTracks(driveId) {
+    BoltLog.call('player.loadExternalAudioTracks');
     const menu = document.getElementById('audioMenu');
     const audioBtn = menu ? menu.previousElementSibling : null;
     availableAudioTracks = [{
@@ -99,7 +105,7 @@ function loadExternalAudioTracks(driveId) {
         audioBtn.onclick = null;
     }
     try {
-        fetch(`/get_folder_audio/${driveId}`)
+        BoltLog.http(`/get_folder_audio/${driveId}`)
             .then(res => res.json())
             .then(tracks => {
                 if (Array.isArray(tracks)) {
@@ -186,6 +192,7 @@ function loadExternalAudioTracks(driveId) {
 }
 
 function isExternalAudioActive() {
+    BoltLog.call('player.isExternalAudioActive');
     return externalAudioActive &&
            externalAudioTrackKey !== null &&
            String(window.preferredAudioLabel || '').trim().toUpperCase() !== 'D' &&
@@ -193,6 +200,7 @@ function isExternalAudioActive() {
 }
 
 function stopExternalAudio(resetSource = true) {
+    BoltLog.call('player.stopExternalAudio');
     externalAudioActive = false;
     externalAudioTrackKey = null;
     try { externalAudio.pause(); } catch (e) {}
@@ -207,6 +215,7 @@ function stopExternalAudio(resetSource = true) {
 }
 
 async function playExternalAudioOnce(selectionToken) {
+    BoltLog.call('player.playExternalAudioOnce');
     if (selectionToken !== audioSelectionToken || !isExternalAudioActive() || video.paused) {
         return false;
     }
@@ -236,6 +245,7 @@ async function playExternalAudioOnce(selectionToken) {
 }
 
 async function selectAudioTrack(trackObj, element) {
+    BoltLog.call('player.selectAudioTrack');
     const selectionToken = ++audioSelectionToken;
     const selectedLabel = String(trackObj?.label || 'D').trim().toUpperCase();
     const selectedTrackKey = trackObj?.driveId ? String(trackObj.driveId) : null;
@@ -272,7 +282,7 @@ async function selectAudioTrack(trackObj, element) {
         return;
     }
 
-    const audioSrc = `/stream_drive/${trackObj.driveId}`;
+    const audioSrc = BoltLog.stream(trackObj.driveId, 'audio');
     externalAudioTrackKey = selectedTrackKey;
     externalAudioActive = true;
     externalAudio.src = audioSrc;
@@ -353,6 +363,7 @@ async function selectAudioTrack(trackObj, element) {
 }
 
 function cycleAudio() {
+    BoltLog.call('player.cycleAudio');
     if (availableAudioTracks.length <= 1) {
         showToast("No other audio tracks", "info");
         return;
@@ -372,6 +383,7 @@ function cycleAudio() {
 }
 
 function setPlayerSyncing(isSyncing) {
+    BoltLog.call('player.setPlayerSyncing');
     const bufferingIcon = document.getElementById('bufferingIcon');
     if (isSyncing) {
         if (bufferingIcon) bufferingIcon.style.display = 'block';
@@ -387,6 +399,7 @@ function setPlayerSyncing(isSyncing) {
 }
 
 function snapSync() {
+    BoltLog.call('player.snapSync');
     if (isExternalAudioActive()) {
         externalAudio.currentTime = video.currentTime;
         externalAudio.playbackRate = video.playbackRate;
@@ -394,6 +407,7 @@ function snapSync() {
 }
 
 function manualSnapSync() {
+    BoltLog.call('player.manualSnapSync');
     if (!isExternalAudioActive()) {
         showToast("Using default audio (Sync not required)", "info");
         return;
@@ -410,6 +424,7 @@ function manualSnapSync() {
 }
 
 function ensureMediaReady() {
+    BoltLog.call('player.ensureMediaReady');
     setPlayerSyncing(true);
     const operationToken = audioSelectionToken;
 
@@ -592,6 +607,7 @@ wrapper.addEventListener('focusin', (e) => {
 });
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {
+    BoltLog.call('player.openPlayer');
     // When moving inside the player playlist, keep the language/audio selection
     // from the video that just finished or from the currently playing video.
     // A fresh click from the Library still starts with its explicit language
@@ -626,9 +642,10 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     setPlayerSyncing(true);
     hideControls(true);
     videoTitle.innerText = filename;
+    const playbackId = BoltLog.begin();
     const streamUrl = driveId
-        ? `/stream_drive/${driveId}?t=${Date.now()}`
-        : `/stream/${encodeURIComponent(filename)}?t=${Date.now()}`;
+        ? BoltLog.stream(driveId, 'video')
+        : `/stream/${encodeURIComponent(filename)}?play=${playbackId}`;
     audioSelectionToken++;
     stopExternalAudio(true);
     video.pause();
@@ -662,6 +679,7 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
     if (qualityBtn) qualityBtn.innerHTML = `<span class="btn-text">${detectedRes}</span>`;
     video.src = streamUrl;
     video.load();
+    BoltLog.opened();
     audioSyncComplete = !driveId;
     clearWaitingSyncTimer();
     clearSkeletonFallbackTimer();
@@ -715,6 +733,8 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
 }
 
 function closePlayer() {
+    BoltLog.call('player.closePlayer');
+    BoltLog.close();
     video.pause();
     try {
         video.currentTime = 0;
@@ -770,6 +790,7 @@ const speedValues = [1.0, 2.0, 4.0, 8.0];
 let currentSpeedIdx = 0;
 
 function cycleSpeed() {
+    BoltLog.call('player.cycleSpeed');
     currentSpeedIdx = (currentSpeedIdx + 1) % speedValues.length;
     const newRate = speedValues[currentSpeedIdx];
     video.playbackRate = newRate;
@@ -778,6 +799,7 @@ function cycleSpeed() {
 }
 
 function buildPlaylistForVideo(files) {
+    BoltLog.call('player.buildPlaylistForVideo');
     let playlist = [];
     if (!files) return playlist;
     for (let f of files) {
@@ -791,6 +813,7 @@ function buildPlaylistForVideo(files) {
 }
 
 function playNextVideo() {
+    BoltLog.call('player.playNextVideo');
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -811,6 +834,7 @@ function playNextVideo() {
 }
 
 function playPrevVideo() {
+    BoltLog.call('player.playPrevVideo');
     if (controls.classList.contains('ui-hidden')) {
         return;
     }
@@ -831,6 +855,7 @@ function playPrevVideo() {
 }
 
 function setupPlayerControls() {
+    BoltLog.call('player.setupPlayerControls');
     if (centerPlayBtn && !document.getElementById('centerControlsWrapper')) {
         const controlsContainer = centerPlayBtn.parentNode;
         
@@ -898,6 +923,7 @@ function setupPlayerControls() {
 
 
 function togglePlayPause() {
+    BoltLog.call('player.togglePlayPause');
     if (video.paused) { 
         if (video.readyState < 3) {
             setPlayerSyncing(true);
@@ -917,6 +943,7 @@ function togglePlayPause() {
 }
 
 function toggleMenu(id) {
+    BoltLog.call('player.toggleMenu');
     document.querySelectorAll('.popup-menu').forEach(x => {
         if(x.id !== id) x.classList.remove('active');
     });
@@ -929,6 +956,7 @@ function toggleMenu(id) {
 }
 
 function cycleZoom() {
+    BoltLog.call('player.cycleZoom');
     zoomIdx = (zoomIdx + 1) % zoomModes.length;
     const mode = zoomModes[zoomIdx];
     
@@ -952,10 +980,12 @@ function cycleZoom() {
 }
 
 function toggleRotation() {
+    BoltLog.call('player.toggleRotation');
     setRotationState(!isRotated);
 }
 
 function setRotationState(active) {
+    BoltLog.call('player.setRotationState');
     isRotated = active;
     const dialog = document.querySelector('#playerModal .modal-dialog');
     const content = document.querySelector('#playerModal .modal-content');
@@ -997,6 +1027,7 @@ function setRotationState(active) {
 }
 
 function toggleOverlay(active) {
+    BoltLog.call('player.toggleOverlay');
     if(isRotated) return;
     isOverlay = active;
     const dialog = document.querySelector('#playerModal .modal-dialog');
@@ -1028,6 +1059,7 @@ function toggleOverlay(active) {
 }
 
 async function togglePiP() {
+    BoltLog.call('player.togglePiP');
     try {
         if (video !== document.pictureInPictureElement) await video.requestPictureInPicture();
         else await document.exitPictureInPicture();
@@ -1035,10 +1067,11 @@ async function togglePiP() {
 }
 
 async function loadExistingSubs(driveId) {
+    BoltLog.call('player.loadExistingSubs');
     if (!driveId) return;
 
     try {
-        const res = await fetch(`/get_subs/${driveId}`);
+        const res = await BoltLog.http(`/get_subs/${driveId}`);
         const subs = await res.json();
         
         buildSubMenu(subs);
@@ -1073,6 +1106,7 @@ async function loadExistingSubs(driveId) {
 }
 
 function buildSubMenu(subs) {
+    BoltLog.call('player.buildSubMenu');
     const container = document.getElementById('subListContainer');
     
     video.querySelectorAll('track').forEach(t => t.remove());
@@ -1104,6 +1138,7 @@ function buildSubMenu(subs) {
 }
 
 function updateSubSyncDisplay() {
+    BoltLog.call('player.updateSubSyncDisplay');
     const el = document.getElementById('subSyncValue');
     if (!el) return;
     const value = Number(subOffset || 0);
@@ -1111,9 +1146,10 @@ function updateSubSyncDisplay() {
 }
 
 async function getPersistentSubOffset(driveId) {
+    BoltLog.call('player.getPersistentSubOffset');
     if (!driveId) return 0;
     try {
-        const res = await fetch(`/subtitle_sync/${encodeURIComponent(driveId)}`);
+        const res = await BoltLog.http(`/subtitle_sync/${encodeURIComponent(driveId)}`);
         const data = await res.json();
         if (data && data.success) {
             const offset = Number(data.offset);
@@ -1131,13 +1167,14 @@ async function getPersistentSubOffset(driveId) {
 }
 
 function persistSubOffset(driveId, offset) {
+    BoltLog.call('player.persistSubOffset');
     if (!driveId) return;
     localStorage.setItem(`sub_sync_${driveId}`, Number(offset).toFixed(1));
 
     clearTimeout(subtitleSyncSaveTimer);
     subtitleSyncSaveTimer = setTimeout(async () => {
         try {
-            const res = await fetch(`/subtitle_sync/${encodeURIComponent(driveId)}`, {
+            const res = await BoltLog.http(`/subtitle_sync/${encodeURIComponent(driveId)}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ offset: Number(offset.toFixed(1)) })
@@ -1154,6 +1191,7 @@ function persistSubOffset(driveId, offset) {
 }
 
 function applySubOffsetToVisibleTracks(targetOffset, retries = 20) {
+    BoltLog.call('player.applySubOffsetToVisibleTracks');
     const tracks = video.textTracks;
     let applied = false;
     for (let i = 0; i < tracks.length; i++) {
@@ -1171,6 +1209,7 @@ function applySubOffsetToVisibleTracks(targetOffset, retries = 20) {
 }
 
 function adjustSubOffset(amount) {
+    BoltLog.call('player.adjustSubOffset');
     subOffset = Math.round((subOffset + amount) * 10) / 10;
     const tracks = video.textTracks;
     for (let i = 0; i < tracks.length; i++) {
@@ -1190,6 +1229,7 @@ function adjustSubOffset(amount) {
 
 
 function toggleSubInput(mode) {
+    BoltLog.call('player.toggleSubInput');
     const uploadLabel = document.getElementById('subUploadLabel');
     const pasteBtn = document.getElementById('subPasteBtn');
     if (mode === 'url') {
@@ -1202,6 +1242,7 @@ function toggleSubInput(mode) {
 }
 
 async function fetchSubFromUrl() {
+    BoltLog.call('player.fetchSubFromUrl');
     let url;
     try {
         url = await navigator.clipboard.readText();
@@ -1233,7 +1274,7 @@ async function fetchSubFromUrl() {
     pasteBtn.style.pointerEvents = 'none';
 
     try {
-        const res = await fetch('/upload_sub_url', {
+        const res = await BoltLog.http('/upload_sub_url', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
@@ -1275,6 +1316,7 @@ async function fetchSubFromUrl() {
 }
 
 function addSubToMenu(name, fileId) {
+    BoltLog.call('player.addSubToMenu');
     const container = document.getElementById('subListContainer');
     
     Array.from(video.querySelectorAll('track')).forEach(t => {
@@ -1313,7 +1355,7 @@ function addSubToMenu(name, fileId) {
     const track = document.createElement("track");
     track.kind = "captions"; 
     track.label = name; 
-    track.src = "/stream_drive/" + fileId; 
+    track.src = BoltLog.stream(fileId, 'subtitle'); 
     track.srclang = "en"; 
     video.appendChild(track);
 
@@ -1322,6 +1364,7 @@ function addSubToMenu(name, fileId) {
 
 
 async function deleteSubtitle(fileId, name) {
+    BoltLog.call('player.deleteSubtitle');
     const item = document.getElementById(`sub-item-${fileId}`);
     if (!item) return;
     
@@ -1332,7 +1375,7 @@ async function deleteSubtitle(fileId, name) {
     btn.style.pointerEvents = 'none';
     
     try {
-        const res = await fetch('/delete_subtitle', { 
+        const res = await BoltLog.http('/delete_subtitle', { 
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ file_id: fileId }) 
@@ -1362,6 +1405,7 @@ async function deleteSubtitle(fileId, name) {
 
 
 function toggleSub(enable, el) {
+    BoltLog.call('player.toggleSub');
     for(let i=0; i<video.textTracks.length; i++) video.textTracks[i].mode = 'hidden';
     if(el) {
         document.querySelectorAll('#subListContainer .menu-opt').forEach(x => x.classList.remove('selected'));
@@ -1385,6 +1429,7 @@ const DPAD_HIDE_DELAY = 5000;
 // restarts this timer. When navigation stops, the timer expires and the
 // controls are allowed to hide even if the focused button reports :hover.
 function resetDpadHideTimer() {
+    BoltLog.call('player.resetDpadHideTimer');
     clearTimeout(dpadHideTimer);
 
     isDpadNavigationActive = true;
@@ -1410,6 +1455,7 @@ function resetDpadHideTimer() {
 }
 
 function isPointerOverControls() {
+    BoltLog.call('player.isPointerOverControls');
     // Android TV may synthesize :hover/mouseenter for the focused control.
     // During D-pad navigation that is not real pointer hover and must not
     // prevent the auto-hide timer from hiding the controls.
@@ -1423,6 +1469,7 @@ function isPointerOverControls() {
 }
 
 function attemptControlHide() {
+    BoltLog.call('player.attemptControlHide');
     const isMenuOpen = document.querySelector('.popup-menu.active');
 
     // D-pad navigation owns the hide countdown. Any normal auto-hide timer
@@ -1467,12 +1514,14 @@ function attemptControlHide() {
 }
 
 function scheduleControlHide(delay) {
+    BoltLog.call('player.scheduleControlHide');
     clearTimeout(controlHideTimer);
     if (video.paused) return;
     controlHideTimer = setTimeout(attemptControlHide, delay);
 }
 
 function setPlayerControlsFocusable(enabled) {
+    BoltLog.call('player.setPlayerControlsFocusable');
     if (!controls) return;
 
     controls.querySelectorAll('button, [role="button"], input, select, textarea, a, [tabindex]').forEach(el => {
@@ -1493,6 +1542,7 @@ function setPlayerControlsFocusable(enabled) {
 }
 
 function clearHiddenPlayerFocus() {
+    BoltLog.call('player.clearHiddenPlayerFocus');
     const active = document.activeElement;
     if (!active) return;
 
@@ -1506,6 +1556,7 @@ function clearHiddenPlayerFocus() {
 }
 
 function showControls(delay) {
+    BoltLog.call('player.showControls');
     if (isSkeletonVisible) return;
 
     const bufferingIcon = document.getElementById('bufferingIcon');
@@ -1546,6 +1597,7 @@ function showControls(delay) {
 }
 
 function hideControls(force = false) {
+    BoltLog.call('player.hideControls');
     const isMenuOpen = document.querySelector('.popup-menu.active');
     
     if (!force && (isMenuOpen || video.paused)) return;
@@ -1635,6 +1687,7 @@ video.addEventListener('timeupdate', () => {
 let progressBufferLayer = null;
 
 function ensureProgressBufferLayer() {
+    BoltLog.call('player.ensureProgressBufferLayer');
     if (!progressBg) return null;
     if (progressBufferLayer && progressBg.contains(progressBufferLayer)) {
         return progressBufferLayer;
@@ -1655,6 +1708,7 @@ function ensureProgressBufferLayer() {
 }
 
 function getMergedBufferedIntervals(timeRanges, duration) {
+    BoltLog.call('player.getMergedBufferedIntervals');
     const intervals = [];
     if (!timeRanges || !timeRanges.length || !Number.isFinite(duration) || duration <= 0) {
         return intervals;
@@ -1684,6 +1738,7 @@ function getMergedBufferedIntervals(timeRanges, duration) {
 }
 
 function intersectBufferedIntervals(listA, listB) {
+    BoltLog.call('player.intersectBufferedIntervals');
     const result = [];
     let i = 0;
     let j = 0;
@@ -1700,11 +1755,13 @@ function intersectBufferedIntervals(listA, listB) {
 }
 
 function clearProgressBufferBar() {
+    BoltLog.call('player.clearProgressBufferBar');
     const layer = ensureProgressBufferLayer();
     if (layer) layer.innerHTML = '';
 }
 
 function updateProgressBufferBar() {
+    BoltLog.call('player.updateProgressBufferBar');
     const layer = ensureProgressBufferLayer();
     if (!layer || !video) return;
 
@@ -1762,7 +1819,8 @@ ensureProgressBufferLayer();
 });
 
 
-function fmt(s) { 
+function fmt(s) {
+    BoltLog.call('player.fmt');
     if(isNaN(s) || s < 0) return "00:00"; 
     
     let h = Math.floor(s / 3600);
@@ -1818,7 +1876,7 @@ document.getElementById('subFileInput').addEventListener('change', async functio
         formData.append('file', this.files[0]);
 
         try {
-            const res = await fetch(`/upload_sub/${driveId}`, { method: 'POST', body: formData });
+            const res = await BoltLog.http(`/upload_sub/${driveId}`, { method: 'POST', body: formData });
             const data = await res.json();
             
             if(data.success) {
@@ -1866,6 +1924,7 @@ document.getElementById('subFileInput').addEventListener('change', async functio
  * directional navigation without trapping focus inside the popup.
  * ------------------------------------------------------------ */
 function getPlayerFocusableElements() {
+    BoltLog.call('player.getPlayerFocusableElements');
     if (!controls) return [];
 
     const selectors = [
@@ -1886,6 +1945,7 @@ function getPlayerFocusableElements() {
 }
 
 function getDirectionalPlayerTarget(current, direction) {
+    BoltLog.call('player.getDirectionalPlayerTarget');
     const all = getPlayerFocusableElements();
     if (!current || !all.length) return null;
 
@@ -1938,6 +1998,7 @@ function getDirectionalPlayerTarget(current, direction) {
 }
 
 function movePlayerFocus(direction) {
+    BoltLog.call('player.movePlayerFocus');
     const current = document.activeElement;
     if (!current || !controls.contains(current)) return false;
 
@@ -1949,6 +2010,7 @@ function movePlayerFocus(direction) {
 }
 
 function normalizePopupMenuFocus() {
+    BoltLog.call('player.normalizePopupMenuFocus');
     document.querySelectorAll('.popup-menu .menu-opt').forEach(opt => {
         // Dynamically-created menu options must also become non-focusable while
         // the whole player control bar is hidden.

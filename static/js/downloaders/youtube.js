@@ -8,6 +8,7 @@ if(ytForm) {
 }
 
 function fetchYoutubeInfo() {
+    BoltLog.call('youtube.fetchYoutubeInfo');
     const url = document.getElementById('ytUrl').value;
     const loading = document.getElementById('ytLoading');
     const infoArea = document.getElementById('ytInfoArea');
@@ -19,7 +20,7 @@ function fetchYoutubeInfo() {
     infoArea.classList.add('d-none');
     fetchBtn.disabled = true;
 
-    fetch('/youtube/fetch_info', {
+    BoltLog.http('/youtube/fetch_info', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url })
@@ -65,8 +66,9 @@ function fetchYoutubeInfo() {
 }
 
 async function performYoutubeDownload(url, resolution) {
+    BoltLog.call('youtube.performYoutubeDownload');
     try {
-        const res = await fetch('/youtube/download_and_upload', {
+        const res = await BoltLog.http('/youtube/download_and_upload', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url, resolution })
@@ -82,10 +84,12 @@ async function performYoutubeDownload(url, resolution) {
 }
 
 function showYtLine() {
+    BoltLog.call('youtube.showYtLine');
     document.getElementById('ytThinProgress')?.classList.remove('d-none');
 }
 
 function hideYtLine() {
+    BoltLog.call('youtube.hideYtLine');
     document.getElementById('ytThinProgress')?.classList.add('d-none');
 }
 
