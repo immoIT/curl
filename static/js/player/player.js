@@ -85,7 +85,267 @@ function hideSkeleton() {
     }
 }
 
+// Native-media playback resilience: keep a real, contiguous playable reserve.
+// Never seek forward to hide a stall. A native video element cannot be forced
+// to retain an arbitrary number of seconds; bounded waits respect its limits.
+const playbackGuard = {
+    epoch: 0, open: false, pending: false, reloading: false, stalls: 0,
+    retries: 0, lastTime: 0, lastMovement: 0, lastStable: 0,
+    wantsPlay: false
+};
+
+function cancelPlaybackGuard(reset = false) {
+    playbackGuard.epoch++;
+    playbackGuard.pending = false;
+    playbackGuard.reloading = false;
+    playbackGuard.wantsPlay = false;
+    clearWaitingSyncTimer();
+    if (reset) {
+        playbackGuard.stalls = 0;
+        playbackGuard.retries = 0;
+        playbackGuard.lastTime = 0;
+        playbackGuard.lastMovement = performance.now();
+        playbackGuard.lastStable = 0;
+    }
+}
+
+function playerGuardActive(epoch) {
+    return epoch === playbackGuard.epoch && playbackGuard.open && !!video.getAttribute('src');
+}
+
+function contiguousBufferedAhead(media, at = media.currentTime) {
+    if (!Number.isFinite(at) || !media.buffered) return 0;
+    for (let i = 0; i < media.buffered.length; i++) {
+        const start = media.buffered.start(i), end = media.buffered.end(i);
+        // Do not count the next disconnected segment as playable data.
+        if (at >= start - 0.02 && at < end) return Math.max(0, end - Math.max(start, at));
+    }
+    return 0;
+}
+
+function playableReserve() {
+    const at = video.currentTime;
+    const videoAhead = contiguousBufferedAhead(video, at);
+    if (!isExternalAudioActive()) return videoAhead;
+    return Math.min(videoAhead, contiguousBufferedAhead(externalAudio, at));
+}
+
+function allMediaReady() {
+    return !video.error && !video.seeking && video.readyState >= 3 &&
+        (!isExternalAudioActive() || (!externalAudio.error && !externalAudio.seeking && externalAudio.readyState >= 3));
+}
+
+function sleepPlayback(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
+async function waitForPlayableReserve(epoch, targetSeconds, maxWaitMs) {
+    const started = performance.now();
+    const rate = Math.max(1, video.playbackRate || 1);
+    while (playerGuardActive(epoch)) {
+        const remaining = Number.isFinite(video.duration) ?
+            Math.max(0, video.duration - video.currentTime) : Infinity;
+        const target = Math.min(remaining, targetSeconds * rate);
+        const ahead = playableReserve();
+        if (allMediaReady() && (ahead >= target || remaining <= 0.15)) return true;
+        if (performance.now() - started >= maxWaitMs) {
+            // Some native browsers cap preloading while paused. Never wait
+            // forever for a target the browser cannot reach.
+            return allMediaReady() && (ahead >= Math.min(remaining, 0.75 * rate) ||
+                video.readyState >= 4 && (!isExternalAudioActive() || externalAudio.readyState >= 4));
+        }
+        if (video.error || (isExternalAudioActive() && externalAudio.error)) return false;
+        await sleepPlayback(150);
+    }
+    return false;
+}
+
+function waitMediaEvent(media, event, timeoutMs, epoch) {
+    return new Promise(resolve => {
+        let timer;
+        const finish = ok => {
+            clearTimeout(timer);
+            media.removeEventListener(event, success);
+            media.removeEventListener('error', failure);
+            resolve(ok && playerGuardActive(epoch));
+        };
+        const success = () => finish(true);
+        const failure = () => finish(false);
+        media.addEventListener(event, success, { once: true });
+        media.addEventListener('error', failure, { once: true });
+        timer = setTimeout(failure, timeoutMs);
+    });
+}
+
+async function reloadMediaAtPosition(media, position, epoch) {
+    if (!playerGuardActive(epoch)) return false;
+    // Reopen the exact source and exact timestamp, never skip a frame range.
+    const src = media.getAttribute('src');
+    if (!src || !src.includes('/stream_drive/')) return false;
+    const rate = media.playbackRate, muted = media.muted;
+    const metadata = waitMediaEvent(media, 'loadedmetadata', 12000, epoch);
+    media.load();
+    if (!(await metadata) || !playerGuardActive(epoch)) return false;
+    media.playbackRate = rate;
+    media.muted = muted;
+    if (position > 0 && Number.isFinite(position)) {
+        const end = Number.isFinite(media.duration) ? media.duration : position;
+        const seeked = waitMediaEvent(media, 'seeked', 8000, epoch);
+        media.currentTime = Math.min(position, end);
+        if (media.seeking && !(await seeked)) return false;
+        // A no-op seek may not dispatch seeked; its bounded listener is safe.
+    }
+    return playerGuardActive(epoch);
+}
+
+async function playVideoBounded(epoch) {
+    let timer;
+    try {
+        await Promise.race([
+            video.play(),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Playback start timeout')), 15000); })
+        ]);
+    } catch (error) {
+        if (playerGuardActive(epoch)) video.pause();
+        throw error;
+    } finally { clearTimeout(timer); }
+}
+
+async function playWithReserve(targetSeconds = 12, waitMs = 7000) {
+    const epoch = ++playbackGuard.epoch;
+    playbackGuard.pending = true;
+    playbackGuard.wantsPlay = true;
+    if (playableReserve() < targetSeconds) setPlayerSyncing(true);
+    video.preload = 'auto';
+    externalAudio.preload = 'auto';
+    try {
+        if (isExternalAudioActive() && Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
+            externalAudio.currentTime = video.currentTime;
+        }
+        await waitForPlayableReserve(epoch, targetSeconds, waitMs);
+        if (!playerGuardActive(epoch) || !playbackGuard.wantsPlay) return false;
+        if (video.getAttribute('data-drive-id') && (video.error?.code === 2 || isExternalAudioActive() && externalAudio.error?.code === 2)) {
+            playbackGuard.pending = false;
+            return recoverPlayback('startup network error');
+        }
+        await playVideoBounded(epoch);
+        if (!playerGuardActive(epoch) || !playbackGuard.wantsPlay) return false;
+        return true;
+    } finally {
+        if (epoch === playbackGuard.epoch) {
+            playbackGuard.pending = false;
+            if (audioSyncComplete || !isExternalAudioActive()) setPlayerSyncing(false);
+        }
+    }
+}
+
+async function recoverPlayback(reason) {
+    if (playbackGuard.pending || video.ended || video.seeking ||
+        (!playbackGuard.wantsPlay && video.paused) || !video.getAttribute('data-drive-id')) return false;
+    const epoch = ++playbackGuard.epoch;
+    playbackGuard.pending = true;
+    playbackGuard.wantsPlay = true;
+    playbackGuard.stalls++;
+    playbackGuard.lastStable = 0;
+    const position = video.currentTime;
+    video.pause(); // Already stalled: rebuild reserve rather than resume into another stall.
+    if (isExternalAudioActive()) externalAudio.pause();
+    setPlayerSyncing(true);
+    try {
+        const target = Math.min(24, 8 + playbackGuard.stalls * 4);
+        // If the clock repeatedly freezes despite ready media, reset the native
+        // decoder at the original timestamp, using the same bounded retry budget.
+        if (reason === 'watchdog frozen' && playbackGuard.stalls > 1 && playbackGuard.retries < 3) {
+            playbackGuard.retries++;
+            playbackGuard.reloading = true;
+            try { await reloadMediaAtPosition(video, position, epoch); }
+            finally { if (epoch === playbackGuard.epoch) playbackGuard.reloading = false; }
+        }
+        let ready = await waitForPlayableReserve(epoch, target, 8500);
+        while (!ready && playerGuardActive(epoch) && playbackGuard.wantsPlay && playbackGuard.retries < 3) {
+            // Only reopen an affected source after a genuine underrun or network error.
+            // A healthy but small native buffer must not be thrown away.
+            const videoBad = video.error?.code === 2 || video.readyState < 3 && contiguousBufferedAhead(video, position) < 0.25;
+            const audioBad = isExternalAudioActive() && (externalAudio.error?.code === 2 ||
+                externalAudio.readyState < 3 && contiguousBufferedAhead(externalAudio, position) < 0.25);
+            if (!videoBad && !audioBad) break;
+            if ((video.error && video.error.code !== 2) ||
+                (isExternalAudioActive() && externalAudio.error && externalAudio.error.code !== 2)) break;
+            playbackGuard.retries++;
+            await sleepPlayback(350 * playbackGuard.retries);
+            if (!playerGuardActive(epoch) || !playbackGuard.wantsPlay) return false;
+            playbackGuard.reloading = true;
+            try {
+                if (videoBad && !(await reloadMediaAtPosition(video, position, epoch))) continue;
+                if (audioBad && !(await reloadMediaAtPosition(externalAudio, position, epoch))) continue;
+            } finally {
+                if (epoch === playbackGuard.epoch) playbackGuard.reloading = false;
+            }
+            ready = await waitForPlayableReserve(epoch, target, 8500);
+        }
+        if (!playerGuardActive(epoch) || !playbackGuard.wantsPlay) return false;
+        if (!ready && !allMediaReady()) {
+            playbackGuard.wantsPlay = false;
+            showToast('Playback connection unavailable. Press play to retry.', 'warning');
+            return false;
+        }
+        // Preserve the video position; only align external audio with it.
+        if (isExternalAudioActive()) snapSync();
+        await playVideoBounded(epoch);
+        if (!playerGuardActive(epoch) || !playbackGuard.wantsPlay) return false;
+        if (isExternalAudioActive()) await playExternalAudioOnce(audioSelectionToken);
+        playbackGuard.lastMovement = performance.now();
+        return true;
+    } catch (err) {
+        if (playerGuardActive(epoch)) {
+            playbackGuard.wantsPlay = false;
+            console.warn('Playback recovery failed:', reason, err);
+            showToast('Playback could not recover. Press play to retry.', 'warning');
+        }
+        return false;
+    } finally {
+        if (epoch === playbackGuard.epoch) {
+            playbackGuard.pending = false;
+            playbackGuard.reloading = false;
+            setPlayerSyncing(false);
+            if (video.paused) showControls();
+        }
+    }
+}
+
+// Only monitor actual playback. Never pause a healthy video simply because the
+// reserve is small; that would manufacture a new stall.
+setInterval(() => {
+    if (!playerGuardActive(playbackGuard.epoch) || playbackGuard.pending ||
+        video.paused || video.seeking || video.ended || document.hidden) return;
+    const now = performance.now(), at = video.currentTime;
+    if (Math.abs(at - playbackGuard.lastTime) > 0.025) {
+        playbackGuard.lastTime = at;
+        playbackGuard.lastMovement = now;
+        if (!playbackGuard.lastStable) playbackGuard.lastStable = now;
+        if (now - playbackGuard.lastStable > 30000) {
+            playbackGuard.retries = 0; playbackGuard.stalls = 0;
+        }
+    } else if (now - playbackGuard.lastMovement > 3000 &&
+        (!Number.isFinite(video.duration) || video.duration - at > 0.25)) {
+        playbackGuard.lastStable = 0;
+        recoverPlayback(video.readyState < 3 ? 'watchdog' : 'watchdog frozen');
+    }
+    if (isExternalAudioActive() && !externalAudio.seeking && audioSyncComplete) {
+        if (externalAudio.readyState < 3 && contiguousBufferedAhead(externalAudio, at) < 0.25) {
+            playbackGuard.lastStable = 0;
+            recoverPlayback('audio underrun');
+        } else {
+            if (externalAudio.paused) playExternalAudioOnce(audioSelectionToken);
+            const drift = externalAudio.currentTime - at;
+            if (Math.abs(drift) > 0.45) snapSync();
+            else externalAudio.playbackRate = video.playbackRate *
+                (Math.abs(drift) > 0.08 ? 1 - Math.sign(drift) * 0.025 : 1);
+        }
+    }
+}, 500);
+
 function loadExternalAudioTracks(driveId) {
+    const requestToken = audioSelectionToken;
+    const stillCurrent = () => requestToken === audioSelectionToken && video.getAttribute('data-drive-id') === String(driveId);
     const menu = document.getElementById('audioMenu');
     const audioBtn = menu ? menu.previousElementSibling : null;
     availableAudioTracks = [{
@@ -102,6 +362,7 @@ function loadExternalAudioTracks(driveId) {
         fetch(`/get_folder_audio/${driveId}`)
             .then(res => res.json())
             .then(tracks => {
+                if (!stillCurrent()) return;
                 if (Array.isArray(tracks)) {
                     tracks.forEach(track => {
                         let shortCode = 'TRK';
@@ -150,6 +411,7 @@ function loadExternalAudioTracks(driveId) {
                 selectAudioTrack(trackToSelect, elementToSelect);
             })
             .catch(err => {
+                if (!stillCurrent()) return;
                 console.error("Audio Load Error:", err);
                 if (audioBtn) {
                     audioBtn.innerHTML = '<span class="btn-text">D</span>';
@@ -236,6 +498,8 @@ async function playExternalAudioOnce(selectionToken) {
 }
 
 async function selectAudioTrack(trackObj, element) {
+    cancelPlaybackGuard();
+    const trackGuardEpoch = playbackGuard.epoch;
     const selectionToken = ++audioSelectionToken;
     const selectedLabel = String(trackObj?.label || 'D').trim().toUpperCase();
     const selectedTrackKey = trackObj?.driveId ? String(trackObj.driveId) : null;
@@ -251,6 +515,7 @@ async function selectAudioTrack(trackObj, element) {
     const audioBtn = document.getElementById('audioMenu')?.previousElementSibling;
     if (audioBtn) audioBtn.innerHTML = `<span class="btn-text">${trackObj?.label || 'D'}</span>`;
 
+    audioSyncComplete = false;
     setPlayerSyncing(true);
     hideControls(true);
     video.pause();
@@ -265,33 +530,41 @@ async function selectAudioTrack(trackObj, element) {
         hideSkeleton();
         if (selectionToken !== audioSelectionToken) return;
         try {
-            await video.play();
-        } catch (e) {}
+            if (!(await playWithReserve())) return;
+        } catch (e) { hideSkeleton(); showControls(); return; }
         if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
         showControls(3000);
         return;
     }
 
+    playbackGuard.pending = true;
+    playbackGuard.wantsPlay = true;
     const audioSrc = `/stream_drive/${trackObj.driveId}`;
     externalAudioTrackKey = selectedTrackKey;
     externalAudioActive = true;
+    externalAudio.preload = 'auto';
     externalAudio.src = audioSrc;
     externalAudio.load();
     video.muted = true;
 
     const audioReady = new Promise((resolve, reject) => {
+        if (externalAudio.readyState >= 3) { resolve(); return; }
+        let timeout;
         const onReady = () => {
+            clearTimeout(timeout);
             externalAudio.removeEventListener('canplay', onReady);
             externalAudio.removeEventListener('error', onError);
             resolve();
         };
         const onError = (e) => {
+            clearTimeout(timeout);
             externalAudio.removeEventListener('canplay', onReady);
             externalAudio.removeEventListener('error', onError);
             reject(e);
         };
         externalAudio.addEventListener('canplay', onReady);
         externalAudio.addEventListener('error', onError);
+        timeout = setTimeout(() => onError(new Error('Audio startup timeout')), 15000);
     });
 
     const videoReady = new Promise((resolve) => {
@@ -306,7 +579,7 @@ async function selectAudioTrack(trackObj, element) {
 
     try {
         await Promise.all([audioReady, videoReady]);
-        if (selectionToken !== audioSelectionToken || !isExternalAudioActive()) return;
+        if (selectionToken !== audioSelectionToken || trackGuardEpoch !== playbackGuard.epoch || !playbackGuard.wantsPlay || !isExternalAudioActive()) return;
 
         externalAudio.currentTime = video.currentTime;
         externalAudio.playbackRate = video.playbackRate;
@@ -314,7 +587,7 @@ async function selectAudioTrack(trackObj, element) {
         // Start video first while muted. Only after video playback succeeds do we
         // start the single external audio element.
         try {
-            await video.play();
+            if (!(await playWithReserve())) return;
         } catch (playErr) {
             throw playErr;
         }
@@ -338,7 +611,8 @@ async function selectAudioTrack(trackObj, element) {
         if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
         showControls(3000);
     } catch (err) {
-        if (selectionToken !== audioSelectionToken) return;
+        if (selectionToken !== audioSelectionToken || !playbackGuard.wantsPlay) return;
+        playbackGuard.pending = false;
         console.error('Audio sync failed:', err);
         stopExternalAudio(true);
         video.muted = false;
@@ -346,7 +620,7 @@ async function selectAudioTrack(trackObj, element) {
         setPlayerSyncing(false);
         hideSkeleton();
         showToast("Audio track failed. Using default.", "danger");
-        await video.play().catch(() => {});
+        await playWithReserve().catch(() => false);
         if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
         showControls(3000);
     }
@@ -399,7 +673,8 @@ function manualSnapSync() {
         return;
     }
     setPlayerSyncing(true);
-    video.wasPlayingBeforeSeek = !video.paused;
+    video.wasPlayingBeforeSeek = !video.paused || playbackGuard.wantsPlay;
+    cancelPlaybackGuard();
     video.pause();
     externalAudio.pause();
     externalAudio.currentTime = video.currentTime;
@@ -412,6 +687,8 @@ function manualSnapSync() {
 function ensureMediaReady() {
     setPlayerSyncing(true);
     const operationToken = audioSelectionToken;
+    const guardEpoch = playbackGuard.epoch;
+    const started = performance.now();
 
     const checkReady = () => {
         const videoReady = video.readyState >= 3;
@@ -426,7 +703,8 @@ function ensureMediaReady() {
             }
 
             if (video.wasPlayingBeforeSeek) {
-                video.play().then(async () => {
+                playWithReserve(8, 4000).then(async started => {
+                    if (!started) return;
                     if (operationToken !== audioSelectionToken) return;
                     if (isExternalAudioActive()) {
                         await playExternalAudioOnce(operationToken);
@@ -450,16 +728,25 @@ function ensureMediaReady() {
     if (checkReady()) return;
 
     const interval = setInterval(() => {
-        if (operationToken !== audioSelectionToken || !document.getElementById('playerModal')?.classList.contains('show')) {
+        if (operationToken !== audioSelectionToken || guardEpoch !== playbackGuard.epoch || !document.getElementById('playerModal')?.classList.contains('show')) {
             clearInterval(interval);
             return;
         }
         if (checkReady()) clearInterval(interval);
+        else if (performance.now() - started > 15000) {
+            clearInterval(interval);
+            video.wasPlayingBeforeSeek = false;
+            setPlayerSyncing(false);
+            showControls();
+        }
     }, 50);
 }
 
 video.addEventListener('play', () => {
-    if (isExternalAudioActive()) {
+    playbackGuard.wantsPlay = true;
+    playbackGuard.lastTime = video.currentTime;
+    playbackGuard.lastMovement = performance.now();
+    if (isExternalAudioActive() && audioSyncComplete && !playbackGuard.pending) {
         snapSync();
         playExternalAudioOnce(audioSelectionToken);
     }
@@ -467,12 +754,14 @@ video.addEventListener('play', () => {
 });
 
 video.addEventListener('pause', () => {
+    if (!playbackGuard.pending) playbackGuard.wantsPlay = false;
     clearWaitingSyncTimer();
     if (isExternalAudioActive()) externalAudio.pause();
     showControls();
 });
 
 video.addEventListener('ended', () => {
+    cancelPlaybackGuard(true);
     clearWaitingSyncTimer();
     if (isExternalAudioActive()) externalAudio.pause();
     const driveId = video.getAttribute('data-drive-id');
@@ -503,11 +792,13 @@ video.addEventListener('volumechange', () => {
 });
 
 video.addEventListener('seeking', () => {
+    if (playbackGuard.reloading) return;
     if (isExternalAudioActive()) externalAudio.pause();
     setPlayerSyncing(true);
 });
 
 video.addEventListener('seeked', () => {
+    if (playbackGuard.reloading || playbackGuard.pending) return;
     if (isExternalAudioActive()) {
         snapSync();
         ensureMediaReady();
@@ -517,7 +808,7 @@ video.addEventListener('seeked', () => {
             if (video.readyState >= 3) {
                 setPlayerSyncing(false);
                 if (video.wasPlayingBeforeSeek || !video.paused) {
-                    video.play().catch(e => console.log("Native Play Error:", e));
+                    playWithReserve(8, 4000).catch(e => console.log("Native Play Error:", e));
                 }
                 video.wasPlayingBeforeSeek = false;
             } else {
@@ -529,6 +820,7 @@ video.addEventListener('seeked', () => {
 });
 
 video.addEventListener('waiting', () => {
+    if (playbackGuard.reloading || playbackGuard.pending) return;
     if (isExternalAudioActive()) externalAudio.pause();
     clearWaitingSyncTimer();
     if (video.paused || video.ended) return;
@@ -537,13 +829,26 @@ video.addEventListener('waiting', () => {
         waitingSyncTimer = null;
         const isModalOpen = document.getElementById('playerModal')?.classList.contains('show');
         if (isModalOpen && !video.paused && !video.ended && video.readyState < 3) {
-            setPlayerSyncing(true);
+            if (video.getAttribute('data-drive-id')) recoverPlayback('video waiting');
+            else setPlayerSyncing(true);
         }
     }, 500);
 });
 
+externalAudio.addEventListener('waiting', () => {
+    if (!video.paused && !video.seeking && !externalAudio.seeking && isExternalAudioActive() && !playbackGuard.pending && externalAudio.readyState < 3) {
+        recoverPlayback('external audio waiting');
+    }
+});
+externalAudio.addEventListener('error', () => {
+    if (!playbackGuard.pending && audioSyncComplete && isExternalAudioActive() && externalAudio.error?.code === 2 && playbackGuard.wantsPlay) {
+        recoverPlayback('external audio network error');
+    }
+});
+
 video.addEventListener('playing', () => {
     clearWaitingSyncTimer();
+    if (playbackGuard.pending) return;
     if (audioSyncComplete) {
         setPlayerSyncing(false);
     }
@@ -592,6 +897,8 @@ wrapper.addEventListener('focusin', (e) => {
 });
 
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {
+    cancelPlaybackGuard(true);
+    playbackGuard.open = true;
     // When moving inside the player playlist, keep the language/audio selection
     // from the video that just finished or from the currently playing video.
     // A fresh click from the Library still starts with its explicit language
@@ -677,18 +984,21 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
         if (savedTime) {
             const resumeTime = parseFloat(savedTime);
             const onMetaLoad = () => {
-                if (resumeTime > 0 && resumeTime < video.duration) {
+                if (video.getAttribute('src') === streamUrl && resumeTime > 0 && resumeTime < video.duration) {
                     video.currentTime = resumeTime;
                 }
                 video.removeEventListener('loadedmetadata', onMetaLoad);
             };
-            video.addEventListener('loadedmetadata', onMetaLoad);
+            video.addEventListener('loadedmetadata', onMetaLoad, { once: true });
         }
     }
     if (!driveId) {
         video.oncanplay = function() {
-            video.play()
-                .then(() => {
+            if (playbackGuard.pending) return;
+            video.oncanplay = null;
+            playWithReserve()
+                .then(started => {
+                    if (!started) return;
                     hideSkeleton();
                     if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
                 })
@@ -706,6 +1016,8 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
         video.oncanplay = function() {
         };
         video.onerror = function() {
+            if (playbackGuard.pending) return;
+            if (video.error?.code === 2 && playbackGuard.wantsPlay) { recoverPlayback("video network error"); return; }
             hideSkeleton();
             showToast("Failed to load video", "danger");
         };
@@ -715,6 +1027,8 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
 }
 
 function closePlayer() {
+    playbackGuard.open = false;
+    cancelPlaybackGuard(true);
     video.pause();
     try {
         video.currentTime = 0;
@@ -898,17 +1212,37 @@ function setupPlayerControls() {
 
 
 function togglePlayPause() {
+    if (playbackGuard.pending) {
+        cancelPlaybackGuard();
+        video.pause();
+        if (isExternalAudioActive()) externalAudio.pause();
+        setPlayerSyncing(false);
+        if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-play"></i>';
+        showControls();
+        return;
+    }
+    if (video.paused && video.error?.code === 2 && video.getAttribute('data-drive-id')) {
+        playbackGuard.retries = 0;
+        playbackGuard.wantsPlay = true;
+        recoverPlayback('manual network retry');
+        return;
+    }
     if (video.paused) { 
         if (video.readyState < 3) {
             setPlayerSyncing(true);
         }
         
-        video.play().then(() => {
+        video.play().then(async () => {
+            if (isExternalAudioActive()) {
+                const started = await playExternalAudioOnce(audioSelectionToken);
+                if (started) audioSyncComplete = true;
+            }
             setPlayerSyncing(false);
             if(centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>'; 
             showControls(2000); 
-        });
-    } else { 
+        }).catch(() => { setPlayerSyncing(false); showControls(); });
+    } else {
+        cancelPlaybackGuard(); 
         video.pause(); 
         if(centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-play"></i>'; 
         showControls();
@@ -1596,7 +1930,8 @@ progressBg.addEventListener('click', (e) => {
     const rect = progressBg.getBoundingClientRect();
     const pos = (e.clientX - rect.left) / rect.width;
     
-    video.wasPlayingBeforeSeek = !video.paused;
+    video.wasPlayingBeforeSeek = !video.paused || playbackGuard.wantsPlay;
+    cancelPlaybackGuard();
     
     if (isExternalAudioActive()) {
         setPlayerSyncing(true);
@@ -1610,6 +1945,7 @@ progressBg.addEventListener('click', (e) => {
 });
 
 video.addEventListener('timeupdate', () => {
+    if (playbackGuard.reloading) return;
     if (!isNaN(video.duration)) {
         const pct = (video.currentTime / video.duration) * 100;
         progressFill.style.width = pct + '%';
@@ -1723,14 +2059,10 @@ function updateProgressBufferBar() {
         typeof isExternalAudioActive === 'function' &&
         isExternalAudioActive() &&
         externalAudio &&
-        externalAudio.readyState >= 1 &&
-        externalAudio.buffered &&
-        externalAudio.buffered.length > 0
+        externalAudio.buffered
     ) {
         const audioIntervals = getMergedBufferedIntervals(externalAudio.buffered, duration);
-        if (audioIntervals.length > 0) {
-            intervals = intersectBufferedIntervals(intervals, audioIntervals);
-        }
+        intervals = intersectBufferedIntervals(intervals, audioIntervals);
     }
 
     // Reuse existing segment elements for smooth, jank-free CSS transitions
