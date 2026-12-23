@@ -1,7 +1,7 @@
 // Direct URL downloader form handling.
 
 if(document.getElementById('downloadForm')) {
-    document.getElementById('downloadForm').addEventListener('submit', (e) => {
+    document.getElementById('downloadForm').addEventListener('submit', (e) => {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_DIRECT_ADDEVENTLISTENER_SUBMIT_CALL_01");
         e.preventDefault();
         const url = document.getElementById('url').value.trim();
         

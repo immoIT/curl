@@ -1,13 +1,13 @@
 // Library item and audio-track deletion controls.
 
-function deleteFile(fileId, filename) {
+function deleteFile(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_DELETEFILE_CALL_01");
     showConfirm({
         title: 'Delete File?',
         message: `Permanently delete "${filename}"?`,
         btnText: 'Delete',
         btnClass: 'btn-danger',
         iconClass: 'bi-trash3 text-danger'
-    }, () => {
+    }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_DELETEFILE_SHOWCONFIRM_CALL_01");
         const innerEl = document.getElementById(`file-${fileId}`); 
         let outerEl = innerEl;
         
@@ -24,7 +24,7 @@ function deleteFile(fileId, filename) {
                 innerEl.style.transform = 'translateX(0)';
             }
             
-            setTimeout(() => {
+            setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_DELETEFILE_SHOWCONFIRM_SETTIMEOUT_CALL_01");
                 innerEl.classList.add('deleting-item');
             }, 300);
         }
@@ -34,10 +34,10 @@ function deleteFile(fileId, filename) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ file_id: fileId })
         })
-        .then(r => r.json())
-        .then(data => {
+        .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_DELETEFILE_SHOWCONFIRM_THEN_CALL_01"), r.json()))
+        .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_DELETEFILE_SHOWCONFIRM_THEN_CALL_02");
             if (data.success) {
-                setTimeout(() => {
+                setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_DELETEFILE_SHOWCONFIRM_THEN_SETTIMEOUT_CALL_01");
                     if (outerEl) outerEl.remove();
                     loadSavedFiles(1, true); 
                 }, 800);
@@ -49,14 +49,14 @@ function deleteFile(fileId, filename) {
     });
 }
 
-function confirmDeleteAudio(fileId, lang, parentName) {
+function confirmDeleteAudio(fileId, lang, parentName) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_CONFIRMDELETEAUDIO_CALL_01");
     showConfirm({
         title: 'Delete Audio Track?',
         message: `Permanently delete the "${lang}" audio track for "${parentName}"?`,
         btnText: 'Delete Track',
         btnClass: 'btn-danger',
         iconClass: 'bi-trash3 text-danger'
-    }, () => {
+    }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_CONFIRMDELETEAUDIO_SHOWCONFIRM_CALL_01");
         
         showToast(`Deleting ${lang} track...`, 'info');
 
@@ -65,8 +65,8 @@ function confirmDeleteAudio(fileId, lang, parentName) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ file_id: fileId })
         })
-        .then(r => r.json())
-        .then(data => {
+        .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_CONFIRMDELETEAUDIO_SHOWCONFIRM_THEN_CALL_01"), r.json()))
+        .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_CONFIRMDELETEAUDIO_SHOWCONFIRM_THEN_CALL_02");
             if (data.success) {
                 showToast(`Audio track "${lang}" deleted successfully.`, 'success');
                 loadSavedFiles(1, true); 
@@ -74,8 +74,8 @@ function confirmDeleteAudio(fileId, lang, parentName) {
                 showToast('Failed to delete audio track.', 'danger');
             }
         })
-        .catch(err => {
-            console.error(err);
+        .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_DELETE_CONFIRMDELETEAUDIO_SHOWCONFIRM_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_DELETE_CONFIRMDELETEAUDIO_SHOWCONFIRM_CATCH_REJECT_01", err);
+            (globalThis.BoltDiag?.event("BOLT_JS_LIBRARY_DELETE_CONFIRMDELETEAUDIO_SHOWCONFIRM_CATCH_ERR_01", "error"), console.error(err));
             showToast('Network error while deleting.', 'danger');
         });
     });

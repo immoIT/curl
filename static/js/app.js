@@ -6,7 +6,7 @@
  * classic-script/global function behavior.
  */
 
-(function () {
+(function () {;globalThis.BoltDiag?.trace("BOLT_JS_APP_CALLBACK_CALL_01");
     const modules = [
         '/static/js/core/state.js',
         '/static/js/core/dom.js',
@@ -26,18 +26,18 @@
         '/static/js/sockets/socket.js'
     ];
 
-    function loadScript(src) {
-        return new Promise((resolve, reject) => {
+    function loadScript(src) {;globalThis.BoltDiag?.trace("BOLT_JS_APP_CALLBACK_LOADSCRIPT_CALL_01");
+        return new Promise((resolve, reject) => {;globalThis.BoltDiag?.trace("BOLT_JS_APP_CALLBACK_LOADSCRIPT_CALLBACK_CALL_01");
             const script = document.createElement('script');
             script.src = src;
             script.async = false;
             script.onload = resolve;
-            script.onerror = () => reject(new Error('Failed to load ' + src));
+            script.onerror = () => (globalThis.BoltDiag?.trace("BOLT_JS_APP_CALLBACK_LOADSCRIPT_CALLBACK_ONERROR_CALL_01"), reject(new Error('Failed to load ' + src)));
             document.head.appendChild(script);
         });
     }
 
-    async function boot() {
+    async function boot() {;globalThis.BoltDiag?.trace("BOLT_JS_APP_CALLBACK_BOOT_CALL_01");
         try {
             for (const src of modules) {
                 await loadScript(src);
@@ -69,7 +69,7 @@
                 'adjustSubOffset', 'toggleSub', 'toggleSubInput', 'fetchSubFromUrl',
                 'deleteSubtitle', 'togglePlayPause', 'playNextVideo', 'playPrevVideo'
             ];
-            publicHandlers.forEach((name) => {
+            publicHandlers.forEach((name) => {;globalThis.BoltDiag?.trace("BOLT_JS_APP_CALLBACK_BOOT_FOREACH_CALL_01");
                 if (typeof globalThis[name] === 'function') {
                     window[name] = globalThis[name];
                 }
@@ -79,8 +79,8 @@
             if (typeof loadSavedFiles === 'function') {
                 loadSavedFiles();
             }
-        } catch (error) {
-            console.error('[Bolt] Module loading failed:', error);
+        } catch (error) {;globalThis.BoltDiag?.failure("BOLT_JS_APP_CALLBACK_BOOT_EXC_01", error);
+            (globalThis.BoltDiag?.event("BOLT_JS_APP_CALLBACK_BOOT_ERR_01", "error"), console.error('[Bolt] Module loading failed:', error));
         }
     }
 

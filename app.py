@@ -13,9 +13,15 @@ try:
     print(f"System: Eventlet detected and loaded. Async Mode set to: {ASYNC_MODE}")
     print("System: Note - Socket/DNS patching disabled to prevent resolution errors.")
 except Exception as e:
+    import diagnostics as _bolt_diag
+    _bolt_diag.exception("BOLT_PY_APP_MODULE_EXC_01", expected=isinstance(e, ModuleNotFoundError))
     ASYNC_MODE = 'threading'
     print(f"System: Eventlet not found or failed to load ({e}).")
     print(f"System: Falling back to standard: {ASYNC_MODE}")
+
+import diagnostics as _bolt_diag
+_bolt_diag.install_process_hooks()
+_bolt_diag.event("BOLT_PY_APP_STARTUP")
 
 from flask import Flask
 from flask_socketio import SocketIO
@@ -25,6 +31,7 @@ try:
     print("System: Initializing Flask application instance...")
     app = Flask(__name__)
     app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'bolt-downloader-secure-key')
+    _bolt_diag.install_http_diagnostics(app)
 
     # Initialize SocketIO
     print(f"System: Initializing SocketIO with async_mode='{ASYNC_MODE}'...")
@@ -38,9 +45,11 @@ try:
     print("System: Registering SocketIO event handlers...")
     register_socket_events(socketio)
     
+    _bolt_diag.event("BOLT_PY_APP_READY")
     print("System: Application setup complete.")
 
 except Exception as e:
+    _bolt_diag.exception("BOLT_PY_APP_MODULE_EXC_02", expected=False)
     print(f"CRITICAL ERROR during initialization: {e}")
     sys.exit(1)
 
@@ -56,8 +65,10 @@ if __name__ == "__main__":
         # We keep debug=True for logs, but disable the reloader which causes the crash
         socketio.run(app, host=HOST, port=PORT, debug=True, use_reloader=False)
     except KeyboardInterrupt:
+        _bolt_diag.exception("BOLT_PY_APP_MODULE_EXC_03", expected=True)
         print("\nSystem: Shutdown signal received (Ctrl+C).")
     except Exception as e:
+        _bolt_diag.exception("BOLT_PY_APP_MODULE_EXC_04", expected=False)
         print(f"\nCRITICAL SERVER ERROR: {e}")
     finally:
         print("--- Server Shutdown Complete ---")

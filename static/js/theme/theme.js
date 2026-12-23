@@ -9,7 +9,7 @@ const boltThemeLoader = document.getElementById('themeLoader');
 
 const boltConvertAudioToggle = document.getElementById('convertAudioToggle');
 
-function updateThemeIcon(isDark) {
+function updateThemeIcon(isDark) {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_UPDATETHEMEICON_CALL_01");
     if(boltThemeIcon) boltThemeIcon.className = isDark ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
 }
 
@@ -24,7 +24,7 @@ if (boltCurrentDarkMode === 'dark') {
 }
 
 if(boltThemeToggle) {
-    boltThemeToggle.addEventListener('change', () => {
+    boltThemeToggle.addEventListener('change', () => {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_ADDEVENTLISTENER_CHANGE_CALL_01");
         const isDark = boltThemeToggle.checked;
         const mode = isDark ? 'dark' : 'light';
         
@@ -41,13 +41,13 @@ if (boltConvertAudioToggle) {
     const savedConvertSetting = localStorage.getItem('convertHQAudio');
     boltConvertAudioToggle.checked = savedConvertSetting === 'true';
     
-    boltConvertAudioToggle.addEventListener('change', () => {
+    boltConvertAudioToggle.addEventListener('change', () => {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_ADDEVENTLISTENER_CHANGE_CALL_02");
         localStorage.setItem('convertHQAudio', boltConvertAudioToggle.checked);
     });
 }
 
 if(boltApplyThemeBtn && boltThemeSelect) {
-    boltApplyThemeBtn.addEventListener('click', () => {
+    boltApplyThemeBtn.addEventListener('click', () => {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_ADDEVENTLISTENER_CLICK_CALL_01");
         const themeName = boltThemeSelect.value;
         const modalEl = document.getElementById('settingsModal');
         if(modalEl) bootstrap.Modal.getOrCreateInstance(modalEl).hide();
@@ -59,14 +59,14 @@ if(boltApplyThemeBtn && boltThemeSelect) {
             newUrl = `https://cdn.jsdelivr.net/npm/bootswatch@5.3.2/dist/${themeName}/bootstrap.min.css`;
         }
 
-        const safetyTimer = setTimeout(() => { if(boltThemeLoader) boltThemeLoader.classList.add('d-none'); }, 3000);
+        const safetyTimer = setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_ADDEVENTLISTENER_CLICK_SETTIMEOUT_CALL_01"); if(boltThemeLoader) boltThemeLoader.classList.add('d-none'); }, 3000);
         boltThemeLink.href = newUrl;
         localStorage.setItem('themeName', themeName);
-        boltThemeLink.onload = () => {
+        boltThemeLink.onload = () => {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_ADDEVENTLISTENER_CLICK_ONLOAD_CALL_01");
             clearTimeout(safetyTimer);
-            setTimeout(() => { if(boltThemeLoader) boltThemeLoader.classList.add('d-none'); }, 600);
+            setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_ADDEVENTLISTENER_CLICK_ONLOAD_SETTIMEOUT_CALL_01"); if(boltThemeLoader) boltThemeLoader.classList.add('d-none'); }, 600);
         };
-        boltThemeLink.onerror = () => {
+        boltThemeLink.onerror = () => {;globalThis.BoltDiag?.trace("BOLT_JS_THEME_THEME_ADDEVENTLISTENER_CLICK_ONERROR_CALL_01");
             clearTimeout(safetyTimer);
             if(boltThemeLoader) boltThemeLoader.classList.add('d-none');
             alert("Failed to download theme.");

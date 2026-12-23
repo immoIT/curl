@@ -1,4 +1,5 @@
 # Run: python -m unittest discover -s tests -p test_stream_recovery.py
+import diagnostics as _bolt_diag
 import hashlib
 import logging
 import queue
@@ -39,7 +40,7 @@ def fixture(drop_at=None, fail_forever=False):
         scheduled = drop_at if isinstance(drop_at, list) else [drop_at]
         drop = scheduled[len(calls)-1] if len(calls)<=len(scheduled) else None
         return Upstream(start,end,drop)
-    ns=dict(re=re,time=time,queue=queue,threading=threading,logger=logging.getLogger('mock-drive'),Response=Response,
+    ns=dict(_bolt_diag=_bolt_diag,re=re,time=time,queue=queue,threading=threading,logger=logging.getLogger('mock-drive'),Response=Response,
             stream_with_context=lambda v:v,request=req,get_stream_config=lambda:cfg,_stream_auth_headers=lambda:{'Authorization':'mock'},
             _open_upstream=upstream,_get_stream_metadata=lambda _: {'size':str(N),'mimeType':'video/mp4','name':'sample.mp4'})
     text=SOURCE.read_text()
