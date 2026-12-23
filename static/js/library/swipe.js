@@ -1,7 +1,7 @@
 // Touch swipe behavior plus library sorting and last-played tracking.
 
-function attachSwipeListeners() {
-    document.querySelectorAll('.root-folder-swipe').forEach(container => {
+function attachSwipeListeners() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_ATTACHSWIPELISTENERS_CALL_01");
+    document.querySelectorAll('.root-folder-swipe').forEach(container => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_ATTACHSWIPELISTENERS_FOREACH_CALL_01");
         const content = container.querySelector('.swipe-content');
 
         let startX = 0;
@@ -11,7 +11,7 @@ function attachSwipeListeners() {
         const maxSwipe = 80;
         const swipeThreshold = 60;
 
-        content.addEventListener('touchstart', (e) => {
+        content.addEventListener('touchstart', (e) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_ATTACHSWIPELISTENERS_FOREACH_ADDEVENTLISTENER_TOUCHSTART_CALL_01");
             const folderId = container.dataset.id;
             const children = document.getElementById(`children-${folderId}`);
 
@@ -26,7 +26,7 @@ function attachSwipeListeners() {
             content.style.transition = 'none';
         }, { passive: true });
 
-        content.addEventListener('touchmove', (e) => {
+        content.addEventListener('touchmove', (e) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_ATTACHSWIPELISTENERS_FOREACH_ADDEVENTLISTENER_TOUCHMOVE_CALL_01");
             if (!isDragging) return;
 
             currentX = e.touches[0].clientX - startX;
@@ -45,7 +45,7 @@ function attachSwipeListeners() {
             }
         }, { passive: true });
 
-        content.addEventListener('touchend', () => {
+        content.addEventListener('touchend', () => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_ATTACHSWIPELISTENERS_FOREACH_ADDEVENTLISTENER_TOUCHEND_CALL_01");
             if (!isDragging) return;
 
             isDragging = false;
@@ -61,7 +61,7 @@ function attachSwipeListeners() {
                 container.classList.remove('is-swiping');
             } else {
                 content.style.transform = 'translateX(0)';
-                setTimeout(() => {
+                setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_ATTACHSWIPELISTENERS_FOREACH_ADDEVENTLISTENER_TOUCHEND_SETTIMEOUT_CALL_01");
                     container.classList.remove('is-swiping', 'is-swiping-right');
                 }, 250);
             }
@@ -69,7 +69,7 @@ function attachSwipeListeners() {
     });
 }
 
-function toggleLibrarySort() {
+function toggleLibrarySort() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_TOGGLELIBRARYSORT_CALL_01");
     const btn = document.getElementById('sortToggleBtn');
     if (!btn) return;
     
@@ -84,7 +84,7 @@ function toggleLibrarySort() {
     loadSavedFiles(1); 
 }
 
-function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = null) {
+function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = null) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_SYNCLASTPLAYEDTRACKING_CALL_01");
     if (!filename) return;
     
     const prevDriveId = localStorage.getItem('bolt_last_played_id');
@@ -110,7 +110,7 @@ function syncLastPlayedTracking(filename, driveId, audioId = null, audioLang = n
     renderLastPlayedSidebar();
 }
 
-function renderLastPlayedSidebar() {
+function renderLastPlayedSidebar() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_RENDERLASTPLAYEDSIDEBAR_CALL_01");
     const section = document.getElementById('lastPlayedSidebarSection');
     const titleEl = document.getElementById('lastPlayedVideoTitle');
     const wrapper = document.getElementById('lastPlayedActionWrapper');
@@ -125,12 +125,12 @@ function renderLastPlayedSidebar() {
     titleEl.innerText = savedTitle;
     section.classList.remove('d-none');
     
-    wrapper.onclick = (e) => {
+    wrapper.onclick = (e) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_RENDERLASTPLAYEDSIDEBAR_ONCLICK_CALL_01");
         e.preventDefault();
         openPlayer(savedTitle, savedId, savedAudioId, savedAudioLang);
     };
 }
 
-function setupLastPlayedSidebar() {
+function setupLastPlayedSidebar() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_SWIPE_SETUPLASTPLAYEDSIDEBAR_CALL_01");
     renderLastPlayedSidebar();
 }

@@ -2,7 +2,7 @@
 
 socket = io();
 
-socket.on('connect', () => {
+socket.on('connect', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CALL_01");
     const status = document.getElementById('connectionStatus');
     if(status) {
         status.className = 'badge bg-success';
@@ -21,21 +21,26 @@ socket.on('connect', () => {
     if(ac) ac.innerText = 0;
 
     fetch('/get_locks')
-        .then(r => r.json())
-        .then(serverLocks => {
+        .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_THEN_CALL_01"), r.json()))
+        .then(serverLocks => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_THEN_CALL_02");
             lockedFolders = serverLocks;
             localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
             updateGlobalLockUI();
         })
-        .catch(err => console.warn('Failed to fetch locks from server', err))
-        .finally(() => {
+        .catch(err => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CATCH_CALL_01"), globalThis.BoltDiag?.failure("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CATCH_REJECT_01", err), (globalThis.BoltDiag?.event("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CATCH_ERR_01", "warning"), console.warn('Failed to fetch locks from server', err))))
+        .finally(() => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_FINALLY_CALL_01");
             loadSavedFiles();
         });
 
     socket.emit('request_active_downloads');
 });
 
-socket.on('disconnect', () => {
+socket.on('connect_error', error => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_ERROR_CALL_01");
+    globalThis.BoltDiag?.failure("BOLT_JS_SOCKET_CONNECT_ERROR", error);
+});
+
+socket.on('disconnect', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_DISCONNECT_CALL_01");
+    globalThis.BoltDiag?.event("BOLT_JS_SOCKET_DISCONNECTED", "warning");
     const status = document.getElementById('connectionStatus');
     if(status) {
         status.className = 'badge bg-danger';
@@ -43,11 +48,14 @@ socket.on('disconnect', () => {
     }
 });
 
-socket.on('library_update', () => {
+socket.on('library_update', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_LIBRARY_UPDATE_CALL_01");
     loadSavedFiles(currentLibraryPage, true);
 });
 
-socket.on('download_progress', (data) => updateDownloadUI(data));
-socket.on('download_complete', (data) => handleComplete(data));
-socket.on('download_error', (data) => handleError(data));
-socket.on('download_paused', (data) => handlePaused(data));
+socket.on('download_progress', (data) => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_DOWNLOAD_PROGRESS_CALL_01"), updateDownloadUI(data)));
+socket.on('download_complete', (data) => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_DOWNLOAD_COMPLETE_CALL_01"), handleComplete(data)));
+socket.on('download_error', (data) => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_DOWNLOAD_ERROR_CALL_01");
+    globalThis.BoltDiag?.event('BOLT_JS_SOCKET_DOWNLOAD_ERROR', 'error');
+    return handleError(data);
+});
+socket.on('download_paused', (data) => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_DOWNLOAD_PAUSED_CALL_01"), handlePaused(data)));
