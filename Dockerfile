@@ -22,4 +22,4 @@ RUN mkdir -p /app/downloads /app/data
 
 EXPOSE 5000
 
-CMD ["sh", "-c", "gunicorn app:app --worker-class gthread --threads 4 --workers 1 --bind 0.0.0.0:${PORT} --timeout 0"]
+CMD ["sh", "-c", "gunicorn app:app --worker-class gthread --threads 64 --workers 1 --bind 0.0.0.0:${PORT} --timeout 0"]

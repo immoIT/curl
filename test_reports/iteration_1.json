@@ -1,0 +1,32 @@
+{
+  "summary": "Backend-only check of the /stream_drive fix (persistent _DriveReader), run with gunicorn gthread 64 threads and a mock Drive (1.5s TTFB, 40MB/s). Every requested check passed. client.py: 15/15. Sequential 120MB playback used 4 segments of 32MB, 1 upstream request, warm TTFB 0.002s and correct bytes. Seek: 1 cold request, then a warm one. Bounded ranges, 416 and abort-then-request all passed, and a request with no Range header gets 200. Drop test (DROP_FIRST_AFTER=40MB): resumed with correct bytes, 2 upstream requests. conc.py: 10 parallel players all OK, and worker threads dropped from 23 to 13 after the idle timeout. seq.py: new code 1 Drive request and 1.5s total wait; old code (port 5057, 4 threads) 15 requests and 22.6s, matching what the main agent reported. Extra edge tests (/root/stream_test/test_stream_edge.py): 14 of 15 passed. The one failure is a limitation of the mock (see minor issues). Covered: If-Range with the same ETag is warm; If-Range with a different ETag goes cold; two parallel requests at the same offset both get correct data (2 upstream requests); HEAD returns 200 with Content-Length; requests at exactly the file size and right after the last segment get 416; the last byte; a bounded end past EOF is clamped; /download_drive returns an attachment with the correct filename, correct bytes and ignores Range; a pause longer than 20s means the reader is reaped and the next request goes cold with correct data; a 15s pause mid-response still gives correct data with only 1 upstream request. Settings API: GET returns the defaults. POST clamps values (999999 to 2048, -5 to 0, 1 to 4) and keeps the old value when given a non-number. reset:true restores the defaults. max_range_mb=0 sends the whole file in one 206. max_range_mb=8 gives 8MB warm segments. stream_settings.json was put back to the exact defaults and checked.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/stream_drive/<id> (warm reader)", "issue": "If Drive goes away while a reader is idle with data buffered, the next warm request starts as a 206 with Content-Length 32MB but stops early. Seen as IncompleteRead with 22.5MB of 32MB after about 7s. A cold request in the same state returns 502. This is not a regression: the old prefetch path also cut responses short when the stream failed midway. Browsers usually retry from the received offset. One possible fix: in _take_drive_reader, skip readers whose background thread has already ended."},
+      {"endpoint": "HEAD /download_drive/<id>", "issue": "Flask adds HEAD to GET routes automatically. The HEAD check skips attachments (as_attachment), so a HEAD request opens a full upstream Drive request whose body is never read. The connection is held until garbage collection. This is wasteful but does no harm."},
+      {"endpoint": "/stream_drive/<id> with Range: bytes=-N", "issue": "Suffix ranges are passed to Drive unchanged, which is correct. The mock Drive does not support them and crashes, so the app returns 502 in the test. This is a limitation of the mock, not a bug in the app; real Drive supports suffix ranges."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/root/stream_test/client.py", "/root/stream_test/conc.py", "/root/stream_test/seq.py", "/root/stream_test/test_stream_edge.py"],
+  "action_items": [
+    "Optional: skip or close warm readers whose _resumable_reader thread has already ended (for example, track a reader_done flag set in the finally block), so the app does not serve a cut-short 206 when the upstream is dead.",
+    "Optional: handle HEAD for /download_drive from metadata, as /stream_drive already does."
+  ],
+  "critical_code_review_comments": [
+    "Warm readers live in the memory of one process. That is fine today because the Dockerfile uses --workers 1. If workers is ever raised above 1, warm hits will mostly miss, and POST /stream_settings will only update one worker.",
+    "Memory: each reader can buffer up to prefetch_queue_size x chunk_size (16MB by default, up to 64x2MB = 128MB at the maximum settings). READER_MAX_TOTAL=8 only limits idle readers, so many readers in use at once are not capped.",
+    "_drive_reader_generator releases the reader before the last yield. This is intended so the next segment can be warm, and it is safe because pos has already moved forward.",
+    "py/curl.py is about 4700 lines; consider splitting the streaming code into its own module.",
+    "nginx: the location regex ^/(stream_drive|download_drive|stream|stream_local)/ correctly leaves /stream_settings out. proxy_buffering off and Connection \"\" are right for streaming."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% of requested checks; 14/15 extra edge tests passed (1 fails because of the mock)", "frontend": "not tested (backend only)"},
+  "seed_data_creation": "None. No /app data was changed. stream_settings.json is back to the defaults. /app/__pycache__ and the py/__pycache__ cpython-311 files were removed. The gunicorn and mock processes were stopped.",
+  "test_credentials": "Not needed (mock Drive).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Harness: /root/stream_test (mock_drive.py on :5056, gunicorn harness:app on :5055, old baseline harness_old on :5057). Edge tests: cd /root/stream_test && python3 -m pytest -p no:cacheprovider test_stream_edge.py -v -k 'not suffix'. Afterwards, remove /app/__pycache__ and py/__pycache__/*311*.",
+  "rca of the issue": "The old code capped each browser Range request at 8MB and opened a new Drive request for every segment. That meant 15 Drive requests with 1.5s TTFB each for 120MB, or 22.6s of waiting in total, and a slow round-trip showed up as a random stall. The new _DriveReader keeps one open-ended Drive connection with read-ahead and serves the next bytes=<end>- request straight from it. Measured: 1 request and 1.5s total wait."
+}
