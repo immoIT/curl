@@ -2,7 +2,7 @@
 # IMPORTS & DEPENDENCIES
 # ============================================================================
 
-from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context
+from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context, send_file
 from flask_socketio import emit
 import requests
 from requests.adapters import HTTPAdapter
@@ -1891,7 +1891,7 @@ def _finish_reader(q, stop_event):
             continue
 
 
-def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial, cfg):
+def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial, cfg, on_complete=None):
     upstream = initial
     offset = start
     attempts = 0
@@ -1985,6 +1985,11 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial,
         try:
             if upstream is not None: upstream.close()
         except Exception: pass
+        # Publish the final read offset before potentially blocking on a full queue.
+        # Consumers must not reuse a failed reader merely because its sentinel
+        # has not reached the front of the queue yet.
+        if on_complete is not None:
+            on_complete(offset)
         _finish_reader(q, stop_event)
 
 
@@ -2033,13 +2038,21 @@ class _DriveReader:
         self.stop_event = threading.Event()
         self.leftover = b""
         self.finished = False
+        self.upstream_end = None
         self.in_use = True
         self.last_used = time.time()
         threading.Thread(
             target=_resumable_reader,
-            args=(file_id, dict(base_headers), start, total, self.q, self.stop_event, upstream, cfg),
+            args=(file_id, dict(base_headers), start, total, self.q, self.stop_event, upstream, cfg, self._on_complete),
             daemon=True
         ).start()
+
+    def _on_complete(self, offset):
+        self.upstream_end = offset
+
+    @property
+    def upstream_failed(self):
+        return self.upstream_end is not None and self.upstream_end < self.total
 
     @property
     def closed(self):
@@ -2083,7 +2096,7 @@ def _reap_drive_readers_locked():
         if r.in_use:
             if now - r.last_used > READER_STALE_TIMEOUT:
                 r.close()
-        elif r.finished or now - r.last_used > READER_IDLE_TIMEOUT:
+        elif r.finished or r.upstream_failed or now - r.last_used > READER_IDLE_TIMEOUT:
             r.close()
     _drive_readers[:] = [r for r in _drive_readers if not r.closed]
 
@@ -2110,7 +2123,7 @@ def _take_drive_reader(file_id, start):
     with _drive_readers_lock:
         _reap_drive_readers_locked()
         for r in _drive_readers:
-            if r.file_id == file_id and r.pos == start and not (r.in_use or r.closed or r.finished):
+            if r.file_id == file_id and r.pos == start and not (r.in_use or r.closed or r.finished or r.upstream_failed):
                 r.in_use = True
                 r.last_used = time.time()
                 return r
@@ -2132,8 +2145,9 @@ def _release_drive_reader(reader, reusable):
     with _drive_readers_lock:
         reader.in_use = False
         reader.last_used = time.time()
-        if not reusable or reader.finished or reader.pos >= reader.total:
+        if not reusable or reader.finished or reader.upstream_failed or reader.pos >= reader.total:
             reader.close()
+        _evict_drive_readers_locked(reader.file_id)
 
 
 def _drive_reader_generator(reader, length):
@@ -2175,11 +2189,15 @@ def _drive_reader_response(reader, start, req_end, cfg):
 
 def _stream_drive_response(file_id, as_attachment=False):
     cfg = get_stream_config()
-    if request.method == "HEAD" and not as_attachment:
+    if request.method == "HEAD":
         meta = _get_stream_metadata(file_id)
         size = str(meta.get("size") or "")
         headers = {"Accept-Ranges": "bytes", "Content-Type": meta.get("mimeType") or "application/octet-stream"}
         if size.isdigit(): headers["Content-Length"] = size
+        if as_attachment:
+            raw_name = meta.get("name") or "downloaded_file"
+            ascii_name = raw_name.encode("ascii", "ignore").decode("ascii").replace('"', "")
+            headers["Content-Disposition"] = f'attachment; filename="{ascii_name}"'
         return Response(status=200, headers=headers)
     range_header = None if as_attachment else request.headers.get("Range")
     if_range = None if as_attachment else request.headers.get("If-Range")
@@ -2275,7 +2293,7 @@ def stream_file(filename):
     if not os.path.exists(file_path):
         logger.warning(f"stream_file: {filename} not found")
         return "File not found", 404
-    return Response(open(file_path, "rb"), mimetype=mimetypes.guess_type(file_path)[0])
+    return send_file(os.path.abspath(file_path), mimetype=mimetypes.guess_type(file_path)[0] or "application/octet-stream", conditional=True)
 @curl_bp.route('/stream_local/<folder_id>/<filename>')
 def stream_local_audio(folder_id, filename):
     safe_folder = folder_id.replace('..', '')
@@ -2285,22 +2303,7 @@ def stream_local_audio(folder_id, filename):
     if not os.path.exists(file_path):
         logger.warning(f"stream_local_audio: not found {file_path}")
         return "Not found", 404
-    size = os.path.getsize(file_path)
-    range_header = request.headers.get('Range', None)
-    if range_header:
-        byte_match = re.search(r'bytes=(\d+)-(\d*)', range_header)
-        start = int(byte_match.group(1))
-        end = int(byte_match.group(2)) if byte_match.group(2) else size - 1
-        length = end - start + 1
-        with open(file_path, 'rb') as f:
-            f.seek(start)
-            data = f.read(length)
-        rv = Response(data, 206, mimetype="audio/mpeg", direct_passthrough=True)
-        rv.headers.add('Content-Range', f'bytes {start}-{end}/{size}')
-        rv.headers.add('Accept-Ranges', 'bytes')
-        rv.headers.add('Content-Length', str(length))
-        return rv
-    return Response(open(file_path, "rb"), mimetype="audio/mpeg")
+    return send_file(os.path.abspath(file_path), mimetype=mimetypes.guess_type(file_path)[0] or "audio/mpeg", conditional=True)
 
 # ============================================================================
 # AUTOMATIC AUDIO EXTRACTION QUEUE
