@@ -65,7 +65,7 @@ function setSocketConnectionStatus(connected) {
     const status = document.getElementById('connectionStatus');
     if (!status) return;
     status.className = connected ? 'badge bg-success' : 'badge bg-danger';
-    status.innerHTML = connected ? '<i class="bi bi-wifi"></i> Socket connected' : '<i class="bi bi-wifi-off"></i> Socket offline';
+    status.innerHTML = connected ? '<i class="bi bi-wifi"></i> Connected' : '<i class="bi bi-wifi-off"></i> Offline';
 }
 if (typeof io !== 'function') {
     setSocketConnectionStatus(false);
