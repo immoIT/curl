@@ -3,6 +3,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 from pathlib import Path
 from urllib.error import HTTPError
@@ -102,10 +103,23 @@ def register(path):
     # Use a negative synthetic update ID, outside the normal Telegram update sequence.
     # This checks the authenticated Worker-to-Durable-Object command path, not message delivery.
     admin=int(data["TELEGRAM_ADMIN_ID"])
-    probe=request_json(WEBHOOK,"POST",{"Content-Type":"application/json",
-        "X-Telegram-Bot-Api-Secret-Token":data["TELEGRAM_WEBHOOK_SECRET"]},
-        {"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"/status",
-         "chat":{"id":admin,"type":"private"},"from":{"id":admin}}})
+    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"/status",
+          "chat":{"id":admin,"type":"private"},"from":{"id":admin}}}
+    # Use the same curl client as the successful deploy health probe.
+    # Pass authorization via stdin, not shell arguments or log output. Curl does not follow redirects.
+    settings={"url":WEBHOOK,"request":"POST","data-binary":json.dumps(body),
+              "write-out":"\\n%{http_code}","max-time":"25"}
+    config="\n".join(k+" = "+json.dumps(v) for k,v in settings.items())
+    config+="\nheader = "+json.dumps("Content-Type: application/json")
+    config+="\nheader = "+json.dumps("X-Telegram-Bot-Api-Secret-Token: "+data["TELEGRAM_WEBHOOK_SECRET"])
+    result=subprocess.run(["curl","--silent","--config","-"],input=config,text=True,capture_output=True,timeout=30)
+    raw,_,status=result.stdout.rpartition("\n")
+    if result.returncode or status.strip()!="200":
+        raise SetupError("Authenticated controller status smoke test HTTP "+(status.strip() if re.fullmatch(r"\d{3}",status.strip()) else "unavailable"))
+    try:
+        probe=json.loads(raw)
+    except ValueError:
+        raise SetupError("Authenticated controller status smoke test returned invalid JSON") from None
     if probe.get("method")!="sendMessage" or str(probe.get("chat_id"))!=str(admin) or "Worker:" not in probe.get("text","") or "Actions:" not in probe.get("text",""):
         raise SetupError("Authenticated controller status smoke test failed")
     print("Authenticated controller status smoke test passed")
