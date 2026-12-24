@@ -2,7 +2,7 @@
 
 const openFolders = new Set();
 
-function toggleFolder(folderId) {
+function toggleFolder(folderId) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDER_CALL_01");
     const idStr = String(folderId);
     const childContainer = document.getElementById(`children-${idStr}`);
     const icon = document.getElementById(`icon-${idStr}`);
@@ -18,7 +18,7 @@ function toggleFolder(folderId) {
     }
 
     if (parentList) {
-        Array.from(parentList.children).forEach(siblingNode => {
+        Array.from(parentList.children).forEach(siblingNode => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDER_FOREACH_CALL_01");
             let sibFileEl = null;
             
             if (siblingNode.classList.contains('swipe-container')) {
@@ -42,7 +42,7 @@ function toggleFolder(folderId) {
                     if (sibArrow) sibArrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
 
                     const openNestedFolders = sibChildContainer.querySelectorAll('div[id^="children-"]:not(.d-none)');
-                    openNestedFolders.forEach(nestedContainer => {
+                    openNestedFolders.forEach(nestedContainer => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDER_FOREACH_FOREACH_CALL_01");
                         nestedContainer.classList.add('d-none');
                         
                         const nestedId = nestedContainer.id.replace('children-', '');
@@ -74,15 +74,15 @@ function toggleFolder(folderId) {
         if (arrow) arrow.className = 'bi bi-chevron-down ms-auto text-muted small flex-shrink-0';
 
         const openNested = childContainer.querySelectorAll('div[id^="children-"]:not(.d-none)');
-        openNested.forEach(nested => {
+        openNested.forEach(nested => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDER_FOREACH_CALL_02");
             nested.classList.add('d-none');
             openFolders.delete(nested.id.replace('children-', ''));
         });
     }
 }
 
-function restoreOpenFolders() {
-    openFolders.forEach(folderId => {
+function restoreOpenFolders() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_RESTOREOPENFOLDERS_CALL_01");
+    openFolders.forEach(folderId => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_RESTOREOPENFOLDERS_FOREACH_CALL_01");
         const childContainer = document.getElementById(`children-${folderId}`);
         const icon = document.getElementById(`icon-${folderId}`);
         const folderElement = document.getElementById(`file-${folderId}`);
@@ -97,7 +97,7 @@ function restoreOpenFolders() {
     });
 }
 
-function toggleFolderLock(folderId, folderName) {
+function toggleFolderLock(folderId, folderName) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDERLOCK_CALL_01");
     const item = document.getElementById(`file-${folderId}`);
     const container = document.querySelector(`.swipe-container[data-id="${folderId}"]`);
     
@@ -119,14 +119,14 @@ function toggleFolderLock(folderId, folderName) {
         btnText: actionText,
         btnClass: 'btn-warning',
         iconClass: iconClass
-    }, () => {
+    }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDERLOCK_SHOWCONFIRM_CALL_01");
         fetch('/toggle_lock', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ folder_id: folderId })
         })
-        .then(r => r.json())
-        .then(data => {
+        .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDERLOCK_SHOWCONFIRM_THEN_CALL_01"), r.json()))
+        .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDERLOCK_SHOWCONFIRM_THEN_CALL_02");
             if (data.success) {
                 lockedFolders = data.locked_folders;
                 localStorage.setItem('bolt_locked_folders', JSON.stringify(lockedFolders));
@@ -140,13 +140,13 @@ function toggleFolderLock(folderId, folderName) {
                 showToast('Failed to toggle lock', 'danger');
             }
         })
-        .catch(err => {
+        .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDERLOCK_SHOWCONFIRM_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_TOGGLEFOLDERLOCK_SHOWCONFIRM_CATCH_REJECT_01", err);
             showToast('Network error', 'danger');
         });
     });
 }
 
-function triggerUnlockCaptcha() {
+function triggerUnlockCaptcha() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TRIGGERUNLOCKCAPTCHA_CALL_01");
     if (!isLibraryLocked) {
         isLibraryLocked = true;
         updateGlobalLockUI();
@@ -173,7 +173,7 @@ function triggerUnlockCaptcha() {
     captchaModal.show();
 }
 
-function verifyCaptcha() {
+function verifyCaptcha() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_VERIFYCAPTCHA_CALL_01");
     const userAnswer = document.getElementById('captchaAnswer').value.trim();
     
     if (userAnswer === captchaExpectedAnswer) {
@@ -188,12 +188,12 @@ function verifyCaptcha() {
     } else {
         const inputEl = document.getElementById('captchaAnswer');
         inputEl.classList.add('shake-invalid');
-        setTimeout(() => inputEl.classList.remove('shake-invalid'), 400);
+        setTimeout(() => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_VERIFYCAPTCHA_SETTIMEOUT_CALL_01"), inputEl.classList.remove('shake-invalid')), 400);
         showToast('Incorrect CAPTCHA. Try again.', 'danger');
     }
 }
 
-function updateGlobalLockUI() {
+function updateGlobalLockUI() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_UPDATEGLOBALLOCKUI_CALL_01");
     const icon = document.getElementById('globalLockIcon');
     if (isLibraryLocked) {
         icon.className = 'bi bi-lock-fill fs-6 text-danger';
@@ -202,7 +202,7 @@ function updateGlobalLockUI() {
     }
 }
 
-function extractAudio(fileId, filename) {
+function extractAudio(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTAUDIO_CALL_01");
     const btn = document.getElementById(`extract-btn-${fileId}`);
     
     if(btn) {
@@ -214,6 +214,8 @@ function extractAudio(fileId, filename) {
 
     const convertHQ = localStorage.getItem('convertHQAudio') === 'true';
 
+    const extractionStartedAt = Date.now();
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_EXTRACTION_REQUESTED', 'info');
     fetch('/extract_audio_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -223,15 +225,17 @@ function extractAudio(fileId, filename) {
             convert_hq: convertHQ 
         })
     })
-    .then(r => r.json())
-    .then(data => {
+    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTAUDIO_THEN_CALL_01"), r.json()))
+    .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTAUDIO_THEN_CALL_02");
         if (data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_EXTRACTION_REQUEST_ACCEPTED', 'info', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Extraction task started!', 'success');
             
             switchView('dashboard');
             showActiveDownloads();
             
         } else {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_EXTRACTION_REQUEST_REJECTED', 'error', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Failed to start: ' + data.error, 'danger');
             if(btn) {
                 btn.innerHTML = '<i class="bi bi-music-note-list"></i>';
@@ -239,7 +243,7 @@ function extractAudio(fileId, filename) {
             }
         }
     })
-    .catch(err => {
+    .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTAUDIO_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_EXTRACTAUDIO_CATCH_REJECT_01", err);
         showToast('Network error', 'danger');
         if(btn) {
             btn.innerHTML = '<i class="bi bi-music-note-list"></i>';
@@ -248,7 +252,7 @@ function extractAudio(fileId, filename) {
     });
 }
 
-function extractSubtitles(fileId, filename) {
+function extractSubtitles(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_CALL_01");
     const btn = document.getElementById(`extract-sub-btn-${fileId}`);
 
     if (btn) {
@@ -258,6 +262,8 @@ function extractSubtitles(fileId, filename) {
 
     showToast(`Queued subtitle extraction for ${filename}...`, 'info');
 
+    const extractionStartedAt = Date.now();
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_EXTRACTION_REQUESTED', 'info');
     fetch('/extract_subs_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -266,13 +272,15 @@ function extractSubtitles(fileId, filename) {
             filename: filename
         })
     })
-    .then(r => r.json())
-    .then(data => {
+    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_THEN_CALL_01"), r.json()))
+    .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_THEN_CALL_02");
         if (data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_EXTRACTION_REQUEST_ACCEPTED', 'info', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Subtitle extraction started!', 'success');
             switchView('dashboard');
             showActiveDownloads();
         } else {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_EXTRACTION_REQUEST_REJECTED', 'error', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Failed to start: ' + (data.error || 'Unknown error'), 'danger');
             if (btn) {
                 btn.innerHTML = 'SUBS';
@@ -280,7 +288,7 @@ function extractSubtitles(fileId, filename) {
             }
         }
     })
-    .catch(() => {
+    .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_CATCH_REJECT_01", err);
         showToast('Network error', 'danger');
         if (btn) {
             btn.innerHTML = 'SUBS';
@@ -289,7 +297,7 @@ function extractSubtitles(fileId, filename) {
     });
 }
 
-function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
+function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_CALL_01");
     if (event) {
         event.preventDefault();
         event.stopPropagation();
@@ -301,6 +309,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
 
     updateAutoExtractionButton(rootFolderId, nextState);
 
+    globalThis.BoltDiag?.event(nextState ? 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_START_REQUESTED' : 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_STOP_REQUESTED', 'info');
     fetch(nextState ? '/auto_extract_folder/start' : '/auto_extract_folder/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -310,9 +319,10 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
             convert_hq: localStorage.getItem('convertHQAudio') === 'true'
         })
     })
-    .then(r => r.json())
-    .then(data => {
+    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_THEN_CALL_01"), r.json()))
+    .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_THEN_CALL_02");
         if (!data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUTO_EXTRACTION_REQUEST_REJECTED', 'error');
             autoExtractionFolders[rootFolderId] = false;
             localStorage.setItem('bolt_auto_extraction_folders', JSON.stringify(autoExtractionFolders));
             updateAutoExtractionButton(rootFolderId, false);
@@ -320,6 +330,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
             return;
         }
 
+        globalThis.BoltDiag?.event(nextState ? 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_START_ACCEPTED' : 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_STOP_ACCEPTED', 'info');
         if (nextState) {
             showToast(
                 `Auto extraction started for "${rootFolderName}". Already extracted files will be skipped.`,
@@ -332,7 +343,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
             );
         }
     })
-    .catch(() => {
+    .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_CATCH_REJECT_01", err);
         autoExtractionFolders[rootFolderId] = !nextState;
         localStorage.setItem('bolt_auto_extraction_folders', JSON.stringify(autoExtractionFolders));
         updateAutoExtractionButton(rootFolderId, !nextState);
@@ -340,7 +351,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {
     });
 }
 
-function updateAutoExtractionButton(rootFolderId, enabled) {
+function updateAutoExtractionButton(rootFolderId, enabled) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_UPDATEAUTOEXTRACTIONBUTTON_CALL_01");
     const btn = document.getElementById(`auto-extract-${rootFolderId}`);
     if (!btn) return;
 
@@ -355,7 +366,7 @@ function updateAutoExtractionButton(rootFolderId, enabled) {
     if (label) label.textContent = 'AUTO EXTRACTION';
 }
 
-function extractZip(fileId, filename) {
+function extractZip(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTZIP_CALL_01");
     const btn = document.getElementById(`extract-zip-btn-${fileId}`);
     
     if(btn) {
@@ -365,6 +376,8 @@ function extractZip(fileId, filename) {
 
     showToast(`Queued extraction for ${filename}...`, 'info');
 
+    const extractionStartedAt = Date.now();
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_ZIP_EXTRACTION_REQUESTED', 'info');
     fetch('/extract_zip_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -373,15 +386,17 @@ function extractZip(fileId, filename) {
             filename: filename
         })
     })
-    .then(r => r.json())
-    .then(data => {
+    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTZIP_THEN_CALL_01"), r.json()))
+    .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTZIP_THEN_CALL_02");
         if (data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_ZIP_EXTRACTION_REQUEST_ACCEPTED', 'info', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Zip extraction task started!', 'success');
             
             switchView('dashboard');
             showActiveDownloads();
             
         } else {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_ZIP_EXTRACTION_REQUEST_REJECTED', 'error', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Failed to start: ' + data.error, 'danger');
             if(btn) {
                 btn.innerHTML = '<i class="fas fa-file-archive"></i>';
@@ -389,7 +404,7 @@ function extractZip(fileId, filename) {
             }
         }
     })
-    .catch(err => {
+    .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTZIP_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_EXTRACTZIP_CATCH_REJECT_01", err);
         showToast('Network error', 'danger');
         if(btn) {
             btn.innerHTML = '<i class="fas fa-file-archive"></i>';

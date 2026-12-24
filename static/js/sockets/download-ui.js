@@ -1,6 +1,6 @@
 // Active-download dashboard rendering and progress updates.
 
-function escapeSubHtml(str) {
+function escapeSubHtml(str) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_ESCAPESUBHTML_CALL_01");
     return String(str || '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -9,7 +9,7 @@ function escapeSubHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
-function ensureSubLineLoaderStyle() {
+function ensureSubLineLoaderStyle() {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_ENSURESUBLINELOADERSTYLE_CALL_01");
     if (document.getElementById('subExtractLineLoaderStyle')) return;
     const style = document.createElement('style');
     style.id = 'subExtractLineLoaderStyle';
@@ -75,7 +75,7 @@ function ensureSubLineLoaderStyle() {
     document.head.appendChild(style);
 }
 
-function getStackedStatusIcon(topLabel, bottomLabel, colorClass = 'text-warning') {
+function getStackedStatusIcon(topLabel, bottomLabel, colorClass = 'text-warning') {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_GETSTACKEDSTATUSICON_CALL_01");
     ensureSubLineLoaderStyle();
     return (
         `<span class="${colorClass} d-inline-flex flex-column align-items-center lh-1" style="min-width: 56px;">` +
@@ -86,15 +86,15 @@ function getStackedStatusIcon(topLabel, bottomLabel, colorClass = 'text-warning'
     );
 }
 
-function getExtractStatusIcon(label = 'SUBS') {
+function getExtractStatusIcon(label = 'SUBS') {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_GETEXTRACTSTATUSICON_CALL_01");
     return getStackedStatusIcon('EXTRACTING', label, 'text-warning');
 }
 
-function getSubExtractStatusIcon() {
+function getSubExtractStatusIcon() {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_GETSUBEXTRACTSTATUSICON_CALL_01");
     return getExtractStatusIcon('SUBS');
 }
 
-function getUnzipStatusIcon() {
+function getUnzipStatusIcon() {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_GETUNZIPSTATUSICON_CALL_01");
     ensureSubLineLoaderStyle();
     return (
         '<span class="text-warning d-inline-flex flex-column align-items-center lh-1" style="min-width: 58px;">' +
@@ -104,7 +104,7 @@ function getUnzipStatusIcon() {
     );
 }
 
-function createDownloadItem(data) {
+function createDownloadItem(data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CREATEDOWNLOADITEM_CALL_01");
     const div = document.createElement('div');
     div.id = `download-${data.download_id}`;
     div.className = 'download-item';
@@ -146,7 +146,7 @@ function createDownloadItem(data) {
     return div;
 }
 
-function updateSubSelectionSummary(downloadId) {
+function updateSubSelectionSummary(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATESUBSELECTIONSUMMARY_CALL_01");
     const panel = document.getElementById(`sub-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -171,16 +171,16 @@ function updateSubSelectionSummary(downloadId) {
     }
 }
 
-function toggleAllSubCheckboxes(downloadId, checkedState) {
+function toggleAllSubCheckboxes(downloadId, checkedState) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEALLSUBCHECKBOXES_CALL_01");
     const panel = document.getElementById(`sub-select-panel-${downloadId}`);
     if (!panel) return;
-    panel.querySelectorAll('.sub-select-cb').forEach(cb => {
+    panel.querySelectorAll('.sub-select-cb').forEach(cb => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEALLSUBCHECKBOXES_FOREACH_CALL_01");
         cb.checked = !!checkedState;
     });
     updateSubSelectionSummary(downloadId);
 }
 
-function toggleSubDropdownBody(downloadId) {
+function toggleSubDropdownBody(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLESUBDROPDOWNBODY_CALL_01");
     const body = document.getElementById(`sub-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`sub-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -190,20 +190,20 @@ function toggleSubDropdownBody(downloadId) {
     }
 }
 
-function confirmSubExtraction(downloadId) {
+function confirmSubExtraction(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMSUBEXTRACTION_CALL_01");
     const panel = document.getElementById(`sub-select-panel-${downloadId}`);
     if (!panel) return;
 
     const selectedIndices = Array.from(panel.querySelectorAll('.sub-select-cb:checked'))
-        .map(cb => parseInt(cb.value, 10))
-        .filter(n => !Number.isNaN(n));
+        .map(cb => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMSUBEXTRACTION_MAP_CALL_01"), parseInt(cb.value, 10)))
+        .filter(n => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMSUBEXTRACTION_FILTER_CALL_01"), !Number.isNaN(n)));
 
     if (selectedIndices.length === 0) {
         if (typeof showToast === 'function') showToast('Please select at least 1 subtitle', 'warning');
         return;
     }
 
-    panel.querySelectorAll('input, button').forEach(el => { el.disabled = true; });
+    panel.querySelectorAll('input, button').forEach(el => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMSUBEXTRACTION_FOREACH_CALL_01"); el.disabled = true; });
     const confirmBtn = panel.querySelector('.btn-confirm-subs');
     if (confirmBtn) {
         confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Starting...';
@@ -218,19 +218,20 @@ function confirmSubExtraction(downloadId) {
         }
     }
 
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_SELECTION_CONFIRMED', 'info');
     socket.emit('confirm_sub_extraction', {
         download_id: downloadId,
         selected_indices: selectedIndices
     });
 }
 
-function renderSubSelectionPanel(cardEl, data) {
+function renderSubSelectionPanel(cardEl, data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_RENDERSUBSELECTIONPANEL_CALL_01");
     const did = data.download_id;
     let panel = document.getElementById(`sub-select-panel-${did}`);
     if (panel) return;
 
     const subs = Array.isArray(data.subtitles) ? data.subtitles : [];
-    const itemsHtml = subs.map((sub, i) => {
+    const itemsHtml = subs.map((sub, i) => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_RENDERSUBSELECTIONPANEL_MAP_CALL_01");
         const labelText = sub.title ? `${sub.filename} — ${sub.title}` : sub.filename;
         return `
             <label class="d-flex align-items-center gap-2 py-1 px-2 border-bottom small mb-0" style="cursor: pointer;">
@@ -273,7 +274,7 @@ function renderSubSelectionPanel(cardEl, data) {
 }
 
 
-function updateAudioSelectionSummary(downloadId) {
+function updateAudioSelectionSummary(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATEAUDIOSELECTIONSUMMARY_CALL_01");
     const panel = document.getElementById(`audio-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -298,16 +299,16 @@ function updateAudioSelectionSummary(downloadId) {
     }
 }
 
-function toggleAllAudioCheckboxes(downloadId, checkedState) {
+function toggleAllAudioCheckboxes(downloadId, checkedState) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEALLAUDIOCHECKBOXES_CALL_01");
     const panel = document.getElementById(`audio-select-panel-${downloadId}`);
     if (!panel) return;
-    panel.querySelectorAll('.audio-select-cb').forEach(cb => {
+    panel.querySelectorAll('.audio-select-cb').forEach(cb => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEALLAUDIOCHECKBOXES_FOREACH_CALL_01");
         cb.checked = !!checkedState;
     });
     updateAudioSelectionSummary(downloadId);
 }
 
-function toggleAudioDropdownBody(downloadId) {
+function toggleAudioDropdownBody(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEAUDIODROPDOWNBODY_CALL_01");
     const body = document.getElementById(`audio-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`audio-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -317,20 +318,20 @@ function toggleAudioDropdownBody(downloadId) {
     }
 }
 
-function confirmAudioExtraction(downloadId) {
+function confirmAudioExtraction(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMAUDIOEXTRACTION_CALL_01");
     const panel = document.getElementById(`audio-select-panel-${downloadId}`);
     if (!panel) return;
 
     const selectedIndices = Array.from(panel.querySelectorAll('.audio-select-cb:checked'))
-        .map(cb => parseInt(cb.value, 10))
-        .filter(n => !Number.isNaN(n));
+        .map(cb => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMAUDIOEXTRACTION_MAP_CALL_01"), parseInt(cb.value, 10)))
+        .filter(n => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMAUDIOEXTRACTION_FILTER_CALL_01"), !Number.isNaN(n)));
 
     if (selectedIndices.length === 0) {
         if (typeof showToast === 'function') showToast('Please select at least 1 audio track', 'warning');
         return;
     }
 
-    panel.querySelectorAll('input, button').forEach(el => { el.disabled = true; });
+    panel.querySelectorAll('input, button').forEach(el => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMAUDIOEXTRACTION_FOREACH_CALL_01"); el.disabled = true; });
     const confirmBtn = panel.querySelector('.btn-confirm-audio');
     if (confirmBtn) {
         confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Starting...';
@@ -345,19 +346,20 @@ function confirmAudioExtraction(downloadId) {
         }
     }
 
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_SELECTION_CONFIRMED', 'info');
     socket.emit('confirm_audio_extraction', {
         download_id: downloadId,
         selected_indices: selectedIndices
     });
 }
 
-function renderAudioSelectionPanel(cardEl, data) {
+function renderAudioSelectionPanel(cardEl, data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_RENDERAUDIOSELECTIONPANEL_CALL_01");
     const did = data.download_id;
     let panel = document.getElementById(`audio-select-panel-${did}`);
     if (panel) return;
 
     const tracks = Array.isArray(data.audio_tracks) ? data.audio_tracks : [];
-    const itemsHtml = tracks.map((trk) => {
+    const itemsHtml = tracks.map((trk) => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_RENDERAUDIOSELECTIONPANEL_MAP_CALL_01");
         const labelText = trk.title ? trk.title : trk.filename;
         const metaInfo = trk.channels ? `${trk.codec} • ${trk.channels}` : trk.codec;
         return `
@@ -401,7 +403,7 @@ function renderAudioSelectionPanel(cardEl, data) {
 }
 
 
-function updateTorrentSelectionSummary(downloadId) {
+function updateTorrentSelectionSummary(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATETORRENTSELECTIONSUMMARY_CALL_01");
     const panel = document.getElementById(`torrent-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -411,7 +413,7 @@ function updateTorrentSelectionSummary(downloadId) {
     const count = checked.length;
 
     let selectedBytes = 0;
-    checked.forEach(cb => {
+    checked.forEach(cb => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATETORRENTSELECTIONSUMMARY_FOREACH_CALL_01");
         const b = parseInt(cb.dataset.sizeBytes || '0', 10);
         if (!Number.isNaN(b) && b > 0) selectedBytes += b;
     });
@@ -437,16 +439,16 @@ function updateTorrentSelectionSummary(downloadId) {
     }
 }
 
-function toggleAllTorrentCheckboxes(downloadId, checkedState) {
+function toggleAllTorrentCheckboxes(downloadId, checkedState) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEALLTORRENTCHECKBOXES_CALL_01");
     const panel = document.getElementById(`torrent-select-panel-${downloadId}`);
     if (!panel) return;
-    panel.querySelectorAll('.torrent-select-cb').forEach(cb => {
+    panel.querySelectorAll('.torrent-select-cb').forEach(cb => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEALLTORRENTCHECKBOXES_FOREACH_CALL_01");
         cb.checked = !!checkedState;
     });
     updateTorrentSelectionSummary(downloadId);
 }
 
-function toggleTorrentDropdownBody(downloadId) {
+function toggleTorrentDropdownBody(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLETORRENTDROPDOWNBODY_CALL_01");
     const body = document.getElementById(`torrent-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`torrent-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -456,20 +458,20 @@ function toggleTorrentDropdownBody(downloadId) {
     }
 }
 
-function confirmTorrentDownload(downloadId) {
+function confirmTorrentDownload(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMTORRENTDOWNLOAD_CALL_01");
     const panel = document.getElementById(`torrent-select-panel-${downloadId}`);
     if (!panel) return;
 
     const selectedIndices = Array.from(panel.querySelectorAll('.torrent-select-cb:checked'))
-        .map(cb => parseInt(cb.value, 10))
-        .filter(n => !Number.isNaN(n));
+        .map(cb => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMTORRENTDOWNLOAD_MAP_CALL_01"), parseInt(cb.value, 10)))
+        .filter(n => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMTORRENTDOWNLOAD_FILTER_CALL_01"), !Number.isNaN(n)));
 
     if (selectedIndices.length === 0) {
         if (typeof showToast === 'function') showToast('Please select at least 1 file', 'warning');
         return;
     }
 
-    panel.querySelectorAll('input, button').forEach(el => { el.disabled = true; });
+    panel.querySelectorAll('input, button').forEach(el => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMTORRENTDOWNLOAD_FOREACH_CALL_01"); el.disabled = true; });
     const confirmBtn = panel.querySelector('.btn-confirm-torrent');
     if (confirmBtn) {
         confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Starting...';
@@ -484,13 +486,14 @@ function confirmTorrentDownload(downloadId) {
         }
     }
 
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_TORRENT_SELECTION_CONFIRMED', 'info');
     socket.emit('confirm_torrent_download', {
         download_id: downloadId,
         selected_indices: selectedIndices
     });
 }
 
-function getTorrentExtBadgeClass(ext) {
+function getTorrentExtBadgeClass(ext) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_GETTORRENTEXTBADGECLASS_CALL_01");
     const e = String(ext || '').toUpperCase();
     if (['MP4', 'MKV', 'WEBM', 'MOV', 'AVI', 'M4V', 'TS', 'FLV'].includes(e)) {
         return 'bg-danger-subtle text-danger-emphasis border';
@@ -504,13 +507,13 @@ function getTorrentExtBadgeClass(ext) {
     return 'bg-secondary-subtle text-body border';
 }
 
-function renderTorrentSelectionPanel(cardEl, data) {
+function renderTorrentSelectionPanel(cardEl, data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_RENDERTORRENTSELECTIONPANEL_CALL_01");
     const did = data.download_id;
     let panel = document.getElementById(`torrent-select-panel-${did}`);
     if (panel) return;
 
     const files = Array.isArray(data.torrent_files) ? data.torrent_files : [];
-    const itemsHtml = files.map((f) => {
+    const itemsHtml = files.map((f) => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_RENDERTORRENTSELECTIONPANEL_MAP_CALL_01");
         const displayPath = f.rel_path || f.name || f.path;
         const badgeCls = getTorrentExtBadgeClass(f.ext);
         return `
@@ -554,7 +557,7 @@ function renderTorrentSelectionPanel(cardEl, data) {
 }
 
 
-function updateDirectSelectionSummary(downloadId) {
+function updateDirectSelectionSummary(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATEDIRECTSELECTIONSUMMARY_CALL_01");
     const panel = document.getElementById(`direct-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -579,7 +582,7 @@ function updateDirectSelectionSummary(downloadId) {
     }
 }
 
-function toggleDirectDropdownBody(downloadId) {
+function toggleDirectDropdownBody(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_TOGGLEDIRECTDROPDOWNBODY_CALL_01");
     const body = document.getElementById(`direct-dropdown-body-${downloadId}`);
     const caret = document.getElementById(`direct-dropdown-caret-${downloadId}`);
     if (!body) return;
@@ -589,7 +592,7 @@ function toggleDirectDropdownBody(downloadId) {
     }
 }
 
-function confirmDirectDownload(downloadId) {
+function confirmDirectDownload(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMDIRECTDOWNLOAD_CALL_01");
     const panel = document.getElementById(`direct-select-panel-${downloadId}`);
     if (!panel) return;
 
@@ -598,7 +601,7 @@ function confirmDirectDownload(downloadId) {
     const extractZip = !!(zipCb && zipCb.checked);
     const customFilename = nameInput ? nameInput.value.trim() : '';
 
-    panel.querySelectorAll('input, button').forEach(el => { el.disabled = true; });
+    panel.querySelectorAll('input, button').forEach(el => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_CONFIRMDIRECTDOWNLOAD_FOREACH_CALL_01"); el.disabled = true; });
     const confirmBtn = panel.querySelector('.btn-confirm-direct');
     if (confirmBtn) {
         confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span>Starting...';
@@ -613,6 +616,7 @@ function confirmDirectDownload(downloadId) {
         }
     }
 
+    globalThis.BoltDiag?.event(extractZip ? 'BOLT_TRANSFER_UI_DIRECT_ZIP_CONFIRMED' : 'BOLT_TRANSFER_UI_DIRECT_CONFIRMED', 'info');
     socket.emit('confirm_direct_download', {
         download_id: downloadId,
         extract_zip: extractZip,
@@ -620,7 +624,7 @@ function confirmDirectDownload(downloadId) {
     });
 }
 
-function renderDirectSelectionPanel(cardEl, data) {
+function renderDirectSelectionPanel(cardEl, data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_RENDERDIRECTSELECTIONPANEL_CALL_01");
     const did = data.download_id;
     let panel = document.getElementById(`direct-select-panel-${did}`);
     if (panel) return;
@@ -667,7 +671,7 @@ function renderDirectSelectionPanel(cardEl, data) {
     updateDirectSelectionSummary(did);
 }
 
-function updateExtractionButton(fileId, isExtracting) {
+function updateExtractionButton(fileId, isExtracting) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATEEXTRACTIONBUTTON_CALL_01");
     if (!fileId) return;
 
     const btn = document.getElementById(`extract-btn-${fileId}`);
@@ -684,7 +688,7 @@ function updateExtractionButton(fileId, isExtracting) {
     }
 }
 
-function updateSubExtractionButton(fileId, isExtracting) {
+function updateSubExtractionButton(fileId, isExtracting) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATESUBEXTRACTIONBUTTON_CALL_01");
     if (!fileId) return;
 
     const btn = document.getElementById(`extract-sub-btn-${fileId}`);
@@ -701,7 +705,7 @@ function updateSubExtractionButton(fileId, isExtracting) {
     }
 }
 
-function updateDownloadUI(data) {
+function updateDownloadUI(data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_UI_UPDATEDOWNLOADUI_CALL_01");
     if (cancelledIds.has(data.download_id)) return;
 
     const isSubExtract = data.mode === 'extract_sub' || data.download_id.startsWith('sub_');

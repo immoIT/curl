@@ -11,8 +11,10 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="{{ url_for('static', filename='curl.css') }}">
     
+    <script>window.BOLT_CLIENT_LOGS = {{ config.get('BOLT_CLIENT_LOGS', false)|tojson }};</script>
+    <script src="{{ url_for('static', filename='js/core/diagnostics.js') }}"></script>
     <script>
-        (function() {
+        (function() {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_1_CALLBACK_CALL_01");
             const savedDarkMode = localStorage.getItem('themeMode');
             const savedThemeName = localStorage.getItem('themeName') || 'default';
             const themeLink = document.getElementById('themeStylesheet');
@@ -412,7 +414,7 @@
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>
     <script src="{{ url_for('static', filename='ply.js') }}"></script>
     <script>
-        (function() {
+        (function() {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_CALL_01");
             const STREAM_KEYS = [
                 'chunk_size_kb',
                 'max_range_mb',
@@ -472,25 +474,25 @@
                 }
             };
 
-            function notify(msg, type) {
+            function notify(msg, type) {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_NOTIFY_CALL_01");
                 if (typeof showToast === 'function') showToast(msg, type);
             }
 
-            function highlightMatchingPreset() {
+            function highlightMatchingPreset() {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_HIGHLIGHTMATCHINGPRESET_CALL_01");
                 const current = {};
-                STREAM_KEYS.forEach(key => {
+                STREAM_KEYS.forEach(key => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_HIGHLIGHTMATCHINGPRESET_FOREACH_CALL_01");
                     const el = document.getElementById(`ss_${key}`);
                     current[key] = el ? parseInt(el.value, 10) : NaN;
                 });
 
-                document.querySelectorAll('.stream-preset-btn').forEach(btn => {
+                document.querySelectorAll('.stream-preset-btn').forEach(btn => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_HIGHLIGHTMATCHINGPRESET_FOREACH_CALL_02");
                     const preset = STREAM_PRESETS[btn.dataset.preset];
-                    const isMatch = preset && STREAM_KEYS.every(k => current[k] === preset[k]);
+                    const isMatch = preset && STREAM_KEYS.every(k => (globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_HIGHLIGHTMATCHINGPRESET_FOREACH_EVERY_CALL_01"), current[k] === preset[k]));
                     btn.classList.toggle('active', !!isMatch);
                 });
             }
 
-            function updateRamEstimate() {
+            function updateRamEstimate() {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_UPDATERAMESTIMATE_CALL_01");
                 const chunkKb = parseInt(document.getElementById('ss_chunk_size_kb')?.value || '512', 10) || 0;
                 const queueSize = parseInt(document.getElementById('ss_prefetch_queue_size')?.value || '32', 10) || 0;
                 const ramMb = (chunkKb * queueSize) / 1024;
@@ -513,25 +515,25 @@
                 highlightMatchingPreset();
             }
 
-            function populateStreamInputs(settings) {
+            function populateStreamInputs(settings) {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_POPULATESTREAMINPUTS_CALL_01");
                 if (!settings) return;
-                STREAM_KEYS.forEach(key => {
+                STREAM_KEYS.forEach(key => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_POPULATESTREAMINPUTS_FOREACH_CALL_01");
                     const el = document.getElementById(`ss_${key}`);
                     if (el && settings[key] !== undefined) el.value = settings[key];
                 });
                 updateRamEstimate();
             }
 
-            function loadStreamSettings() {
+            function loadStreamSettings() {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_LOADSTREAMSETTINGS_CALL_01");
                 fetch('/stream_settings')
-                    .then(r => r.json())
-                    .then(data => {
+                    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_LOADSTREAMSETTINGS_THEN_CALL_01"), r.json()))
+                    .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_LOADSTREAMSETTINGS_THEN_CALL_02");
                         if (data && data.success) populateStreamInputs(data.settings);
                     })
-                    .catch(err => console.warn('Failed to load stream settings', err));
+                    .catch(err => (globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_LOADSTREAMSETTINGS_CATCH_CALL_01"), globalThis.BoltDiag?.failure("BOLT_JS_BASE_INLINE_2_CALLBACK_LOADSTREAMSETTINGS_CATCH_REJECT_01", err), (globalThis.BoltDiag?.event("BOLT_JS_BASE_INLINE_2_CALLBACK_LOADSTREAMSETTINGS_CATCH_ERR_01", "warning"), console.warn('Failed to load stream settings', err))));
             }
 
-            window.applyStreamPreset = function(name) {
+            window.applyStreamPreset = function(name) {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_APPLYSTREAMPRESET_CALL_01");
                 const preset = STREAM_PRESETS[name];
                 if (!preset) return;
                 populateStreamInputs(preset);
@@ -539,9 +541,9 @@
                 notify(`Preset "${label}" loaded. Click Save to apply.`, 'info');
             };
 
-            window.saveStreamSettings = function() {
+            window.saveStreamSettings = function() {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_SAVESTREAMSETTINGS_CALL_01");
                 const payload = {};
-                STREAM_KEYS.forEach(key => {
+                STREAM_KEYS.forEach(key => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_SAVESTREAMSETTINGS_FOREACH_CALL_01");
                     const el = document.getElementById(`ss_${key}`);
                     if (el) payload[key] = parseInt(el.value, 10);
                 });
@@ -553,8 +555,8 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 })
-                .then(r => r.json())
-                .then(data => {
+                .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_SAVESTREAMSETTINGS_THEN_CALL_01"), r.json()))
+                .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_SAVESTREAMSETTINGS_THEN_CALL_02");
                     if (data && data.success) {
                         populateStreamInputs(data.settings);
                         notify('Streaming settings saved & applied!', 'success');
@@ -562,29 +564,29 @@
                         notify('Save failed: ' + (data?.error || 'Unknown error'), 'danger');
                     }
                 })
-                .catch(() => notify('Network error while saving settings', 'danger'))
-                .finally(() => {
+                .catch(() => (globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_SAVESTREAMSETTINGS_CATCH_CALL_01"), globalThis.BoltDiag?.failure("BOLT_JS_BASE_INLINE_2_CALLBACK_SAVESTREAMSETTINGS_CATCH_REJECT_01"), notify('Network error while saving settings', 'danger')))
+                .finally(() => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_SAVESTREAMSETTINGS_FINALLY_CALL_01");
                     if (btn) btn.disabled = false;
                 });
             };
 
-            window.resetStreamSettings = function() {
+            window.resetStreamSettings = function() {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_RESETSTREAMSETTINGS_CALL_01");
                 fetch('/stream_settings', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ reset: true })
                 })
-                .then(r => r.json())
-                .then(data => {
+                .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_RESETSTREAMSETTINGS_THEN_CALL_01"), r.json()))
+                .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_RESETSTREAMSETTINGS_THEN_CALL_02");
                     if (data && data.success) {
                         populateStreamInputs(data.settings);
                         notify('Streaming settings reset to defaults.', 'info');
                     }
                 })
-                .catch(() => notify('Network error while resetting settings', 'danger'));
+                .catch(() => (globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_RESETSTREAMSETTINGS_CATCH_CALL_01"), globalThis.BoltDiag?.failure("BOLT_JS_BASE_INLINE_2_CALLBACK_RESETSTREAMSETTINGS_CATCH_REJECT_01"), notify('Network error while resetting settings', 'danger')));
             };
 
-            document.querySelectorAll('.stream-setting-input').forEach(el => {
+            document.querySelectorAll('.stream-setting-input').forEach(el => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_FOREACH_CALL_01");
                 el.addEventListener('input', updateRamEstimate);
             });
 
@@ -595,12 +597,12 @@
 
             const startFromBeginningToggle = document.getElementById('startFromBeginningToggle');
             if (startFromBeginningToggle) {
-                const syncStartFromBeginningToggle = () => {
+                const syncStartFromBeginningToggle = () => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_SYNCSTARTFROMBEGINNINGTOGGLE_CALL_01");
                     startFromBeginningToggle.checked = localStorage.getItem('startVideosFromBeginning') === 'true';
                 };
                 syncStartFromBeginningToggle();
 
-                startFromBeginningToggle.addEventListener('change', () => {
+                startFromBeginningToggle.addEventListener('change', () => {;globalThis.BoltDiag?.trace("BOLT_JS_BASE_INLINE_2_CALLBACK_ADDEVENTLISTENER_CHANGE_CALL_01");
                     const enabled = startFromBeginningToggle.checked;
                     localStorage.setItem('startVideosFromBeginning', enabled ? 'true' : 'false');
                     notify(

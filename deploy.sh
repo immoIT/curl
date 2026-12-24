@@ -1,6 +1,14 @@
 #!/bin/bash
 
-set -e
+set -eE
+
+# Log line/exit code only, never BASH_COMMAND (it can contain credentials).
+bolt_deploy_error() {
+    local rc="$1" line="$2"
+    printf '[BOLT_SH_DEPLOY_ERROR] line=%s exit_code=%s\n' "$line" "$rc" >&2
+}
+trap 'bolt_deploy_error "$?" "$LINENO"' ERR
+
 
 # ============================================================
 # CURL DEPLOYMENT SCRIPT
@@ -34,6 +42,7 @@ echo ""
 # ============================================================
 
 cleanup() {
+    if [[ "${BOLT_LOG_LEVEL:-INFO}" == "DEBUG" ]]; then printf "[BOLT_SH_CLEANUP_CALL]\n" >&2; fi
     rm -f "$DEPLOY_ENV"
     rm -rf "$SECRETS_DIR"
 }

@@ -11,3 +11,6 @@ client_secret*.json
 .env.*
 curl_bp.log
 py/__pycache__/
+bolt_diagnostics.log*
+curl_bp.log.*
+__pycache__/

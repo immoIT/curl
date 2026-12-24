@@ -1,7 +1,7 @@
 // Direct URL downloader form handling.
 
 if(document.getElementById('downloadForm')) {
-    document.getElementById('downloadForm').addEventListener('submit', (e) => {
+    document.getElementById('downloadForm').addEventListener('submit', (e) => {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_DIRECT_ADDEVENTLISTENER_SUBMIT_CALL_01");
         e.preventDefault();
         const url = document.getElementById('url').value.trim();
         
@@ -17,6 +17,7 @@ if(document.getElementById('downloadForm')) {
         if(!url) return showToast('Please enter a URL', 'danger');
         
         showActiveDownloads();
+        globalThis.BoltDiag?.event(extractZip ? 'BOLT_TRANSFER_UI_DIRECT_ZIP_REQUESTED' : 'BOLT_TRANSFER_UI_DIRECT_REQUESTED', 'info');
         
         socket.emit('start_download', {
             url: url,

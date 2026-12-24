@@ -1,4 +1,4 @@
-function switchView(viewName, navElement) {
+function switchView(viewName, navElement) {;globalThis.BoltDiag?.trace("BOLT_JS_NAVIGATION_NAVIGATION_SWITCHVIEW_CALL_01");
     const sections = {
         direct: document.getElementById('section-direct'),
         drive: document.getElementById('section-drive'),
@@ -8,10 +8,10 @@ function switchView(viewName, navElement) {
     
     const breadcrumb = document.getElementById('breadcrumbCurrent');
     
-    document.querySelectorAll('.sidebar-nav .nav-link').forEach(el => el.classList.remove('active'));
+    document.querySelectorAll('.sidebar-nav .nav-link').forEach(el => (globalThis.BoltDiag?.trace("BOLT_JS_NAVIGATION_NAVIGATION_SWITCHVIEW_FOREACH_CALL_01"), el.classList.remove('active')));
     if (navElement) navElement.classList.add('active');
 
-    Object.values(sections).forEach(el => {
+    Object.values(sections).forEach(el => {;globalThis.BoltDiag?.trace("BOLT_JS_NAVIGATION_NAVIGATION_SWITCHVIEW_FOREACH_CALL_02");
         if (el) {
             el.classList.add('d-none'); 
             el.classList.remove('col-12', 'col-lg-6', 'mt-3', 'mt-lg-0'); 
@@ -57,7 +57,7 @@ function switchView(viewName, navElement) {
     }
 }
 
-window.addEventListener('popstate', (event) => {
+window.addEventListener('popstate', (event) => {;globalThis.BoltDiag?.trace("BOLT_JS_NAVIGATION_NAVIGATION_ADDEVENTLISTENER_POPSTATE_CALL_01");
     if (event.state && event.state.view) {
         switchView(event.state.view, null); 
     } else {
@@ -70,15 +70,15 @@ window.addEventListener('popstate', (event) => {
     }
 });
 
-function hideActiveDownloads() {
+function hideActiveDownloads() {;globalThis.BoltDiag?.trace("BOLT_JS_NAVIGATION_NAVIGATION_HIDEACTIVEDOWNLOADS_CALL_01");
     document.getElementById('activeDownloadsSection')?.classList.add('d-none');
 }
 
-function showActiveDownloads() {
+function showActiveDownloads() {;globalThis.BoltDiag?.trace("BOLT_JS_NAVIGATION_NAVIGATION_SHOWACTIVEDOWNLOADS_CALL_01");
     document.getElementById('activeDownloadsSection')?.classList.remove('d-none');
 }
 
-function enableEditMode() {
+function enableEditMode() {;globalThis.BoltDiag?.trace("BOLT_JS_NAVIGATION_NAVIGATION_ENABLEEDITMODE_CALL_01");
     const previewMode = document.getElementById('previewModeDisplay');
     const customInput = document.getElementById('customFilename');
     const previewText = document.getElementById('filenamePreview');
