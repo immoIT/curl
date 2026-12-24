@@ -22,16 +22,14 @@ const MENU_BUTTONS=Object.freeze({
     "bolt:home":"home"
 });
 const WELCOME="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below.";
-// Telegram requires nonempty message text; this blank braille cell preserves the buttons.
-const PANEL_TEXT="\u2800";
+// Telegram rejects visually empty message text. Keep only the short panel title.
+const PANEL_TEXT="Bolt Server";
 const button=(text,callback_data,style)=>({text,callback_data,...(style?{style}:{})});
 const CONTROLS=[
-    [button("Start Server","bolt:start","success")],
-    [button("Stop Server","bolt:stop","danger")],
-    [button("Server Status","bolt:status","primary")],
-    [button("Server Link","bolt:link")]
+    [button("Start Server","bolt:start","success"),button("Stop Server","bolt:stop","danger")],
+    [button("Server Status","bolt:status","primary"),button("Server Link","bolt:link")]
 ];
-const BACK=[button("Back to Main Menu","bolt:home","primary")];
+const BACK=button("Back","bolt:home","primary");
 const MENU={inline_keyboard:CONTROLS};
 function panelMarkup(result="",view="status") {
     if (view==="home") return MENU;
@@ -50,11 +48,11 @@ function panelMarkup(result="",view="status") {
         const style=/^Worker: online|^Start requested|^Server stopped/i.test(text)?"success":/^Worker: offline|^error|^GitHub.*rejected|^Session expired/i.test(text)?"danger":/^Actions:/i.test(text)?"primary":null;
         return [{text,disabled:{},...(style?{style}:{})}];
     });
-    const options=view==="start"?[[button("Confirm Start Server","bolt:confirm-start","success")]]:
-        view==="stop"?[[button("Confirm Stop Server","bolt:confirm-stop","danger")]]:
-        view==="link"?[[{text:"Open Server Website",url:WORKER,style:"primary"}]]:
-        [[button("Refresh Server Status","bolt:status","primary")]];
-    return {inline_keyboard:[...resultRows,...options,BACK]};
+    const option=view==="start"?button("Confirm Start","bolt:confirm-start","success"):
+        view==="stop"?button("Confirm Stop","bolt:confirm-stop","danger"):
+        view==="link"?{text:"Open Website",url:WORKER,style:"primary"}:
+        button("Refresh Status","bolt:status","primary");
+    return {inline_keyboard:[...resultRows,[option,BACK]]};
 }
 
 class GitHubError extends Error {
@@ -149,7 +147,7 @@ async function telegramApi(env,method,body) {
         if (r.ok && data?.ok===true) return {ok:true,result:data.result};
         const description=String(data?.description||"").toLowerCase();
         if (r.status===400 && description.includes("message is not modified")) return {ok:true};
-        if (r.status===400 && description.includes("message to edit not found")) return {ok:false,missing:true};
+        if (r.status===400 && (description.includes("message to edit not found")||description.includes("message to delete not found"))) return {ok:false,missing:true};
         console.warn("BOLT_TG_PANEL_HTTP_ERROR",r.status);
         return {ok:false};
     } catch (_) { console.warn("BOLT_TG_PANEL_TRANSPORT_ERROR"); return {ok:false}; }
@@ -211,11 +209,34 @@ export class BoltController {
         return result.ok;
     }
     async reschedule() {
-        const times=[await this.storage.get("welcome_due"),await this.storage.get("monitor_due")].filter(Number.isFinite);
+        const cleanup=await this.storage.get("cleanup_messages")||[];
+        const times=[await this.storage.get("welcome_due"),await this.storage.get("monitor_due"),...cleanup.map(x=>x.due)].filter(Number.isFinite);
         if (times.length) await this.storage.setAlarm(Math.max(Date.now()+1,Math.min(...times)));
         else await this.storage.deleteAlarm();
     }
-    async welcome() {
+    async queueCleanup(ids,due) {
+        const list=await this.storage.get("cleanup_messages")||[];
+        const panel=await this.storage.get("panel_id");
+        for (const id of ids) if(safeId(id)&&id!==panel&&!list.some(x=>x.id===id)) list.push({id,due,retries:0});
+        await this.storage.put("cleanup_messages",list);
+        await this.reschedule();
+    }
+    async cleanupMessages() {
+        const list=await this.storage.get("cleanup_messages")||[];
+        const panel=await this.storage.get("panel_id");
+        const now=Date.now(),pending=[];
+        let handled=false;
+        for(const x of list) {
+            if(!safeId(x.id)||x.id===panel) continue;
+            if(x.due>now){pending.push(x);continue;}
+            handled=true;
+            const result=await telegramApi(this.env,"deleteMessage",{chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:x.id});
+            if(!result.ok&&!result.missing&&x.retries<2) pending.push({...x,due:Date.now()+5000,retries:x.retries+1});
+        }
+        await this.storage.put("cleanup_messages",pending);
+        return handled;
+    }
+    async welcome(commandId) {
         const previous=await this.storage.get("panel_id");
         const now=Date.now();
         // Preserve the pre-existing session alarm during migration.
@@ -224,10 +245,13 @@ export class BoltController {
             const existing=await this.storage.getAlarm();
             await this.storage.put("monitor_due",Math.min(existing||now+INTERVAL,s.deadline));
         }
+        const greeting=await telegramApi(this.env,"sendMessage",{chat_id:this.env.TELEGRAM_ADMIN_ID,
+            text:WELCOME,parse_mode:"HTML",link_preview_options:{is_disabled:true}});
+        // Only the verified admin's /start command and this bot's greeting are temporary.
+        await this.queueCleanup([commandId,greeting.ok?greeting.result?.message_id:null],Date.now()+5000);
         await this.storage.put("panel_view","home");
         await this.storage.put("panel_markup",MENU);
-        const body={chat_id:this.env.TELEGRAM_ADMIN_ID,text:WELCOME,
-            parse_mode:"HTML",link_preview_options:{is_disabled:true},reply_markup:MENU};
+        const body={chat_id:this.env.TELEGRAM_ADMIN_ID,text:PANEL_TEXT,reply_markup:MENU};
         let id=previous;
         if (safeId(id)) {
             const result=await telegramApi(this.env,"editMessageText",{...body,message_id:id});
@@ -240,8 +264,9 @@ export class BoltController {
             id=result.result.message_id;
             await this.storage.put("panel_id",id);
         }
-        // Hide just the greeting after five seconds while preserving current buttons.
-        await this.storage.put("welcome_due",Date.now()+5000);
+        // A prior release might have scheduled an edit of the old welcome text.
+        await this.storage.delete("welcome_due");
+        await this.storage.delete("welcome_retries");
         await this.reschedule();
         return new Response("OK");
     }
@@ -263,11 +288,11 @@ export class BoltController {
                 return Response.json({message_id:(await this.storage.get("panel_id"))||null});
             }
             const command=adminMessage(update,this.env);
-            if (!command || command==="ignore") return new Response("OK");
+            if (!command || command==="ignore" || (update.update_id<0&&command!=="status")) return new Response("OK");
             const recent=await this.storage.get("updates")||[];
             if (recent.includes(update.update_id)) return new Response("OK");
             await this.storage.put("updates",[...recent.slice(-63),update.update_id]);
-            if (command==="welcome") return this.welcome();
+            if (command==="welcome") return this.welcome(update.message.message_id);
             const cb=update.callback_query;
             if (update.update_id>=0) await acknowledgeCallback(this.env,cb.id);
             const id=cb.message.message_id;
@@ -426,6 +451,7 @@ export class BoltController {
     }
     async alarm() {
         return this.serial(async()=>{
+            const cleanupHandled=await this.cleanupMessages();
             const due=await this.storage.get("welcome_due");
             const monitor=await this.storage.get("monitor_due");
             if (Number.isFinite(due)&&due<=Date.now()) {
@@ -436,12 +462,18 @@ export class BoltController {
                         chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,text:PANEL_TEXT,reply_markup:markup
                     });
                     if(result.missing) await this.storage.delete("panel_id");
-                    if(!result.ok&&!result.missing) {
+                    const retries=await this.storage.get("welcome_retries")||0;
+                    if(!result.ok&&!result.missing&&retries<2) {
+                        await this.storage.put("welcome_retries",retries+1);
                         await this.storage.put("welcome_due",Date.now()+5000);
-                    } else await this.storage.delete("welcome_due");
+                    } else {
+                        await this.storage.delete("welcome_due");
+                        await this.storage.delete("welcome_retries");
+                    }
                 } else await this.storage.delete("welcome_due");
                 if(!Number.isFinite(monitor)||monitor>Date.now()) {await this.reschedule();return;}
             }
+            if(cleanupHandled&&(!Number.isFinite(monitor)||monitor>Date.now())) {await this.reschedule();return;}
             const s=await this.storage.get("session");
             if (!s || s.ended) {await this.storage.delete("monitor_due");await this.reschedule();return;}
             if (Date.now()>=s.deadline) {
