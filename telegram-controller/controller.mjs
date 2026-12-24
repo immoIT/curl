@@ -22,13 +22,15 @@ const MENU_BUTTONS=Object.freeze({
     "bolt:home":"home"
 });
 const WELCOME="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below.";
-// Inline keyboards inherit the message bubble width. A descriptive heading fills
-// the available mobile bubble without relying on client-specific width attributes.
-const PANEL_TEXT="Bolt Server Control Panel\nChoose an option to manage your server session.";
+// Inline buttons require a nonempty anchor message. A thin visual divider
+// replaces the heading and expands the client-controlled message bubble.
+const PANEL_TEXT="─".repeat(48);
 const button=(text,callback_data,style)=>({text,callback_data,...(style?{style}:{})});
 const CONTROLS=[
-    [button("Start Server","bolt:start","success"),button("Stop Server","bolt:stop","danger")],
-    [button("Server Status","bolt:status","primary"),button("Server Link","bolt:link")]
+    [button("Start Server","bolt:start","success")],
+    [button("Stop Server","bolt:stop","danger")],
+    [button("Server Status","bolt:status","primary")],
+    [button("Server Link","bolt:link")]
 ];
 const BACK=button("Back","bolt:home","primary");
 const MENU={inline_keyboard:CONTROLS};
@@ -53,7 +55,7 @@ function panelMarkup(result="",view="status") {
         view==="stop"?button("Confirm Stop","bolt:confirm-stop","danger"):
         view==="link"?{text:"Open Website",url:WORKER,style:"primary"}:
         button("Refresh Status","bolt:status","primary");
-    return {inline_keyboard:[...resultRows,[option,BACK]]};
+    return {inline_keyboard:[...resultRows,[option],[BACK]]};
 }
 
 class GitHubError extends Error {
