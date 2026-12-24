@@ -10,7 +10,7 @@ Deployment sends the persistent, two-row control keyboard to the authorized priv
 - **Start Server**: start a new five-hour manual QA session with the existing tg Worker, public-no-login, production-full-access.
 - **Stop Server**: disable recovery and request cancellation of active Bolt Server workflow runs.
 - **Server Status**: Worker health, GitHub run status, and remaining time for bot-managed sessions.
-- **Server Link**: stable Worker URL and GitHub Actions run link.
+- **Server Link**: stable server URL only.
 
 There is at most **one** automatic recovery in an explicitly started session. A completed failed run, or three consecutive confirmed offline responses after a healthy run, can trigger it if at least 15 minutes remain. A manual stop or expiry does not restart the server. No new run after the original five-hour deadline; the runner and proxy also enforce that absolute deadline. Uncertain dispatch responses are reconciled via run name, never blindly duplicated. This is for development/testing, not continuous hosted runner usage.
 
