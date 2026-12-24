@@ -3,17 +3,17 @@ import assert from 'node:assert/strict';
 import worker,{BoltController,adminMessage,canRecover} from '../telegram-controller/controller.mjs';
 
 const env={TELEGRAM_ADMIN_ID:"123456789",TELEGRAM_WEBHOOK_SECRET:"fixture-secret",TELEGRAM_BOT_TOKEN:"fixture",BOLT_GITHUB_TOKEN:"fixture"};
-const msg=(id,text,from=123456789,type="private")=>({update_id:id,message:{text,chat:{id:from,type},from:{id:from}}});
+const msg=(id,text,from=123456789,type="private")=>({update_id:id,message:{message_id:id+10000,text,chat:{id:from,type},from:{id:from}}});
 const BUTTON={"Start Server":"bolt:confirm-start","Stop Server":"bolt:confirm-stop","Server Status":"bolt:status","Server Link":"bolt:link","Start Menu":"bolt:start","Stop Menu":"bolt:stop","Back":"bolt:home"};
 const callback=(id,label,from=123456789,type="private",chatId=123456789)=>({update_id:id,callback_query:{id:String(id)+"-callback",data:BUTTON[label]||label,from:{id:from},message:{message_id:55,chat:{id:chatId,type}}}});
 const labels=p=>p.reply_markup.inline_keyboard.flat().filter(b=>b.disabled).map(b=>b.text).join("\n");
-const linkButton=p=>p.reply_markup.inline_keyboard.flat().find(b=>b.text==="Open Server Website");
+const linkButton=p=>p.reply_markup.inline_keyboard.flat().find(b=>b.text==="Open Website");
 const request=(m)=>new Request('https://controller.internal/update',{method:'POST',body:JSON.stringify(m)});
 function storage(){
  const m=new Map();return {alarm:null,async get(k){return structuredClone(m.get(k))},async put(k,v){m.set(k,structuredClone(v))},async delete(k){m.delete(k)},async getAlarm(){return this.alarm},async setAlarm(t){this.alarm=t},async deleteAlarm(){this.alarm=null}};
 }
 function mock(){
- let runs=[],dispatches=[],cancels=[],notices=[],acks=[],welcomes=[],welcomeEdits=[],healthCode=200,unknown=false,failDispatch=false;
+ let runs=[],dispatches=[],cancels=[],notices=[],acks=[],welcomes=[],menus=[],deletes=[],welcomeEdits=[],healthCode=200,unknown=false,failDispatch=false;
  const id=()=>1000+dispatches.length;
  globalThis.fetch=async(url,init={})=>{
    const u=new URL(url);
@@ -21,7 +21,11 @@ function mock(){
    if(u.hostname==='api.telegram.org'){
       const body=JSON.parse(init.body);
       if(u.pathname.endsWith('/answerCallbackQuery')){acks.push(body.callback_query_id);return Response.json({ok:true});}
-      if(u.pathname.endsWith('/sendMessage')){welcomes.push(body);return Response.json({ok:true,result:{message_id:55}});}
+      if(u.pathname.endsWith('/sendMessage')){
+          if(body.text==="Bolt Server"){menus.push(body);return Response.json({ok:true,result:{message_id:55}});}
+          welcomes.push(body);return Response.json({ok:true,result:{message_id:80+welcomes.length}});
+      }
+      if(u.pathname.endsWith('/deleteMessage')){deletes.push(body.message_id);return Response.json({ok:true,result:true});}
       if(u.pathname.endsWith('/editMessageText')){welcomeEdits.push(body);return Response.json({ok:true});}
       if(u.pathname.endsWith('/editMessageReplyMarkup')){notices.push(labels(body));return Response.json({ok:true});}
       assert.fail("Unexpected Telegram API call");
@@ -49,7 +53,7 @@ function mock(){
    throw Error("Unexpected path "+u.pathname);
  };
  const state=storage(),controller=new BoltController({storage:state},env);
- return {state,controller,runs,dispatches,cancels,notices,acks,welcomes,welcomeEdits,health(c){healthCode=c},unknown(v){unknown=v},loseDispatch(){failDispatch=true},
+ return {state,controller,runs,dispatches,cancels,notices,acks,welcomes,menus,deletes,welcomeEdits,health(c){healthCode=c},unknown(v){unknown=v},loseDispatch(){failDispatch=true},
     async command(n,t){if(t==="Start Server"||t==="Stop Server") await controller.fetch(request(callback(n+100000,t==="Start Server"?"Start Menu":"Stop Menu")));return controller.fetch(request(BUTTON[t]?callback(n,t):msg(n,t)))},session(){return state.get("session")}};
 }
 test('webhook secret and private admin binding',async()=>{
@@ -148,7 +152,7 @@ test('API redirects fail closed and do not leak credentials',async()=>{
  assert.equal(m.dispatches.length,0);
 });
 
-test('colored full-width menu; plain text cannot execute',async()=>{
+test('colored two-column menu; plain text cannot execute',async()=>{
  const m=mock();
  assert.equal(await (await m.command(101,"/start")).text(),"OK");
  assert.equal(m.welcomes.length,1);
@@ -156,13 +160,12 @@ test('colored full-width menu; plain text cannot execute',async()=>{
  assert.match(open.text,/<b>Welcome to Bolt Server<\/b>/);
  assert.equal(open.parse_mode,"HTML");
  assert.equal(m.dispatches.length,0);
- assert.deepEqual(open.reply_markup.inline_keyboard,[
-  [{text:"Start Server",callback_data:"bolt:start",style:"success"}],
-  [{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
-  [{text:"Server Status",callback_data:"bolt:status",style:"primary"}],
-  [{text:"Server Link",callback_data:"bolt:link"}]
+ assert.equal("reply_markup" in open,false);
+ assert.deepEqual(m.menus[0].reply_markup.inline_keyboard,[
+  [{text:"Start Server",callback_data:"bolt:start",style:"success"},{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
+  [{text:"Server Status",callback_data:"bolt:status",style:"primary"},{text:"Server Link",callback_data:"bolt:link"}]
  ]);
- assert.equal("keyboard" in open.reply_markup,false);
+ assert.equal("keyboard" in m.menus[0].reply_markup,false);
  assert.equal(adminMessage(msg(111,"Start Server"),env),"ignore");
  assert.equal(adminMessage(msg(112,"Stop Server"),env),"ignore");
  assert.equal(adminMessage(callback(113,"bolt:invalid"),env),null);
@@ -214,20 +217,22 @@ test('forged callback and typed action never dispatch',async()=>{
  assert.equal(m.acks.length,0);
 });
 
-test('only one styled welcome and subsequent actions update result buttons in place',async()=>{
+test('welcome is temporary, and callbacks update the single persistent menu',async()=>{
  const m=mock();
  assert.equal(await (await m.command(400,"hello")).text(),"OK");
  assert.equal(m.welcomes.length,0);
  await m.command(401,"/start");
  await m.command(402,"/start");
- assert.equal(m.welcomes.length,1);
+ assert.equal(m.welcomes.length,2);
+ assert.equal(m.menus.length,1);
  assert.equal(m.welcomeEdits.length,1);
  const action=await (await m.command(403,"Server Status")).json();
  assert.equal(action.method,"editMessageReplyMarkup");
  assert.equal(action.message_id,55);
  assert.equal("text" in action,false);
  assert(action.reply_markup.inline_keyboard[0][0].disabled);
- assert.equal(m.welcomes.length,1);
+ assert.equal(m.welcomes.length,2);
+ assert.equal(m.menus.length,1);
 });
 test('an old panel cannot change server state and its buttons are removed',async()=>{
  const m=mock();await m.state.put("panel_id",77);
@@ -272,18 +277,32 @@ test('menu navigation does not mutate workflow; confirmation is required',async(
  await m.command(604,"Stop Menu");assert.equal(m.cancels.length,0);
  await m.command(605,"Stop Server");assert.equal(m.cancels.length,1);
 });
-test('welcome disappears after five seconds without disturbing menu or server monitor',async()=>{
+test('welcome and start command are deleted after five seconds without disturbing panel or monitor',async()=>{
  const m=mock();await m.command(700,"/start");
  assert(m.state.alarm-Date.now()<=5000);
+ const queue=await m.state.get("cleanup_messages");
+ assert.deepEqual(queue.map(x=>x.id),[10700,81]);
+ assert(queue.every(x=>x.due>Date.now()));
  await m.command(701,"Start Server");
  const monitor=await m.state.get("monitor_due");
- await m.state.put("welcome_due",Date.now()-1);
+ await m.state.put("cleanup_messages",queue.map(x=>({...x,due:Date.now()-1})));
  await m.controller.alarm();
- assert.equal(m.welcomeEdits.at(-1).text,"Bolt Server");
- assert(m.welcomeEdits.at(-1).reply_markup.inline_keyboard.flat().some(b=>b.text==="Back to Main Menu"));
- assert.equal(await m.state.get("welcome_due"),undefined);
+ assert.deepEqual(m.deletes,[10700,81]);
+ assert.equal(await m.state.get("panel_id"),55);
+ assert.equal((await m.state.get("cleanup_messages")).length,0);
  assert.equal(m.state.alarm,monitor);
  assert.equal(m.dispatches.length,1);
+});
+test('cleanup retains other start messages until their own deadlines and never deletes the panel',async()=>{
+ const m=mock();await m.command(710,"/start");await m.command(711,"/start");
+ const q=await m.state.get("cleanup_messages");
+ q[0].due=Date.now()-1;q[1].due=Date.now()-1;
+ q.push({id:55,due:Date.now()-1,retries:0});
+ await m.state.put("cleanup_messages",q);
+ await m.controller.alarm();
+ assert.deepEqual(m.deletes,[10710,81]);
+ assert.deepEqual((await m.state.get("cleanup_messages")).map(x=>x.id),[10711,82]);
+ assert.equal(await m.state.get("panel_id"),55);
 });
 test('main menu remains uncluttered during monitor refresh',async()=>{
  const m=mock();await m.command(800,"Start Server");await m.command(801,"Back");
