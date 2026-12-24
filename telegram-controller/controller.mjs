@@ -12,21 +12,19 @@ const MIN_RECOVERY_MS = 15 * 60 * 1000;
 const WAIT_DISPATCH_MS = 10 * 60 * 1000;
 const ACTIVE = new Set(["queued", "in_progress", "requested", "waiting", "pending"]);
 const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
-const MENU_BUTTONS = Object.freeze({
-    "Start Server":"startserver",
-    "Stop Server":"stopserver",
-    "Server Status":"status",
-    "Server Link":"link"
+const MENU_BUTTONS=Object.freeze({
+    "bolt:start":"startserver",
+    "bolt:stop":"stopserver",
+    "bolt:status":"status",
+    "bolt:link":"link"
 });
-const MENU = Object.freeze({
-    keyboard:[
-        [{text:"Start Server"},{text:"Stop Server"}],
-        [{text:"Server Status"},{text:"Server Link"}]
-    ],
-    resize_keyboard:true,
-    is_persistent:true,
-    one_time_keyboard:false,
-    input_field_placeholder:"Choose a server action"
+const MENU=Object.freeze({
+    inline_keyboard:[
+        [{text:"Start Server",callback_data:"bolt:start",style:"success"},
+         {text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
+        [{text:"Server Status",callback_data:"bolt:status",style:"primary"},
+         {text:"Server Link",callback_data:"bolt:link"}]
+    ]
 });
 const HELP = "BOLT SERVER CONTROL\n\nStart Server: start a new 5-hour QA session.\nStop Server: stop the current run and disable recovery.\nServer Status: check health, run status and remaining time.\nServer Link: get the server URL.\n\nOne automatic recovery per session; no restart after expiry.";
 
@@ -41,28 +39,38 @@ function eqSecret(a, b) {
     return different === 0;
 }
 function adminRejectReason(update, env) {
-    const m=update?.message;
+    const cb=update?.callback_query;
+    const m=cb?cb.message:update?.message;
     if (!m) return "no_message";
     if (m.chat?.type!=="private") return "not_private";
     if (!env.TELEGRAM_ADMIN_ID) return "admin_not_configured";
-    if (String(m.from?.id)!==String(env.TELEGRAM_ADMIN_ID)) return "sender_mismatch";
+    if (String((cb?cb.from:m.from)?.id)!==String(env.TELEGRAM_ADMIN_ID)) return "sender_mismatch";
     if (String(m.chat?.id)!==String(env.TELEGRAM_ADMIN_ID)) return "chat_mismatch";
     if (!Number.isSafeInteger(update.update_id)) return "invalid_update_id";
-    if (typeof m.text!=="string") return "no_text";
+    if (cb) {
+        if (typeof cb.id!=="string" || !cb.id || cb.id.length>256) return "invalid_callback";
+        if (typeof cb.data!=="string" || !Object.prototype.hasOwnProperty.call(MENU_BUTTONS,cb.data)) return "unknown_button";
+    } else if (typeof m.text!=="string") return "no_text";
     return null;
 }
 function adminMessage(update, env) {
     if (adminRejectReason(update,env)) return null;
-    const m=update.message;
-    const text=m.text.trim();
-    if (Object.prototype.hasOwnProperty.call(MENU_BUTTONS,text)) return MENU_BUTTONS[text];
-    // Only the exact button labels execute actions. Typed slash commands show the menu.
-    return "help";
+    // Only native inline button callbacks can execute server actions. Typed text opens the panel.
+    return update.callback_query?MENU_BUTTONS[update.callback_query.data]:"help";
 }
-async function timedFetch(url, init={}) {
+async function acknowledgeCallback(env, id) {
+    try {
+        const r=await timedFetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/answerCallbackQuery",{
+            method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({callback_query_id:id})
+        },3000);
+        if (!r.ok) console.warn("BOLT_TG_CALLBACK_ACK_HTTP_ERROR",r.status);
+    } catch (_) { console.warn("BOLT_TG_CALLBACK_ACK_TRANSPORT_ERROR"); }
+}
+async function timedFetch(url, init={}, timeoutMs=12000) {
     // Older Workers compatibility dates reject the "error" mode before making a request.
     // Manual mode plus explicit failure preserves the no-redirect credential boundary.
-    const response=await fetch(url,{...init,signal:AbortSignal.timeout(12000),redirect:"manual"});
+    const response=await fetch(url,{...init,signal:AbortSignal.timeout(timeoutMs),redirect:"manual"});
     if ([301,302,303,307,308].includes(response.status)) throw new Error("Upstream redirect rejected");
     return response;
 }
@@ -166,6 +174,7 @@ export class BoltController {
             const recent=await this.storage.get("updates") || [];
             if (recent.includes(update.update_id)) return new Response("OK");
             await this.storage.put("updates",[...recent.slice(-63),update.update_id]);
+            if (update.callback_query) await acknowledgeCallback(this.env,update.callback_query.id);
             this.webhookReply=[];
             let reply;
             try {
