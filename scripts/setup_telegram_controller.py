@@ -23,20 +23,30 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
-def request_json(url, method="GET", headers=None, body=None):
+def request_json(url, method="GET", headers=None, body=None, allow_not_modified=False):
     try:
         req = Request(url, method=method, headers=headers or {},
                       data=None if body is None else json.dumps(body).encode())
         with build_opener(NoRedirect).open(req, timeout=25) as r:
             return json.load(r)
     except HTTPError as exc:
+        if allow_not_modified and exc.code==400:
+            try:
+                description=str(json.load(exc).get("description","")).lower()
+                if "message is not modified" in description:
+                    return {"ok":True,"result":True}
+                if "message to edit not found" in description:
+                    return {"ok":True,"result":None}
+            except (ValueError, OSError):
+                pass
         raise SetupError(f"Remote API returned HTTP {exc.code}") from None
     except (ValueError, OSError) as exc:
         raise SetupError(f"Remote API request failed ({type(exc).__name__})") from None
 
 def telegram(token, action, data=None):
     result = request_json("https://api.telegram.org/bot"+token+"/"+action,
-                          "POST", {"Content-Type":"application/json"}, data or {})
+                          "POST", {"Content-Type":"application/json"}, data or {},
+                          allow_not_modified=action=="editMessageText")
     if result.get("ok") is not True:
         raise SetupError(f"Telegram {action} failed; verify bot token and settings")
     return result.get("result")
@@ -116,27 +126,29 @@ def register(path):
     chat=telegram(token,"getChat",{"chat_id":admin_id})
     if chat.get("type")!="private" or chat.get("id")!=admin_id:
         raise SetupError("Configured Telegram admin chat could not be verified")
-    buttons=[[{"text":"Start Server","callback_data":"bolt:start","style":"success"},
-              {"text":"Stop Server","callback_data":"bolt:stop","style":"danger"}],
-             [{"text":"Server Status","callback_data":"bolt:status","style":"primary"},
-              {"text":"Server Link","url":"https://tg.bsr-builds.workers.dev"}]]
+    buttons=[[{"text":"Start Server","callback_data":"bolt:start","style":"success"}],
+             [{"text":"Stop Server","callback_data":"bolt:stop","style":"danger"}],
+             [{"text":"Server Status","callback_data":"bolt:status","style":"primary"}],
+             [{"text":"Server Link","callback_data":"bolt:link"}]]
     keyboard={"inline_keyboard":buttons}
-    welcome="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below."
     panel_url=WEBHOOK.rsplit("/",1)[0]+"/panel"
     current=controller_request(data,panel_url,{"action":"get","admin_id":admin_id})
     panel_id=current.get("message_id")
+    if isinstance(panel_id,int) and panel_id>0:
+        edited=telegram(token,"editMessageText",{"chat_id":admin_id,"message_id":panel_id,
+            "text":"\u2800","reply_markup":keyboard})
+        if edited is None:
+            panel_id=None
     if not isinstance(panel_id,int) or panel_id<=0:
         message=telegram(token,"sendMessage",{"chat_id":admin_id,
-             "text":welcome,"parse_mode":"HTML","reply_markup":keyboard})
+             "text":"\u2800","reply_markup":keyboard})
         if message.get("chat",{}).get("id")!=admin_id or not isinstance(message.get("message_id"),int):
-            raise SetupError("Welcome panel delivery could not be confirmed")
+            raise SetupError("Control panel delivery could not be confirmed")
         panel_id=message["message_id"]
-        result=controller_request(data,panel_url,{"action":"set","admin_id":admin_id,"message_id":panel_id})
-        if result.get("message_id")!=panel_id:
-            raise SetupError("Welcome panel registration failed")
-        print("Telegram welcome panel delivered and registered")
-    else:
-        print("Existing Telegram welcome panel reused")
+    result=controller_request(data,panel_url,{"action":"set","admin_id":admin_id,"message_id":panel_id})
+    if result.get("message_id")!=panel_id:
+        raise SetupError("Control panel registration failed")
+    print("Telegram menu panel registered")
     print("Telegram controller webhook and commands configured")
     # Synthetic status callback is authenticated and read-only, never sent to Telegram.
     body={"update_id":-(secrets.randbelow(2**48-1)+1),"callback_query":{
@@ -147,7 +159,8 @@ def register(path):
     reply_chat_ok=str(probe.get("chat_id"))==str(admin_id)
     reply_message_ok=probe.get("message_id")==panel_id
     rows=probe.get("reply_markup",{}).get("inline_keyboard",[])
-    reply_menu_ok=rows[-2:]==buttons
+    reply_menu_ok=rows[-2:]==[[{"text":"Refresh Server Status","callback_data":"bolt:status","style":"primary"}],
+                              [{"text":"Back to Main Menu","callback_data":"bolt:home","style":"primary"}]]
     labels=[button.get("text","") for row in rows[:-2] for button in row]
     reply_status_ok=any(label.startswith("Worker:") for label in labels) and any(label.startswith("Actions:") for label in labels)
     if not all((reply_method_ok,reply_chat_ok,reply_message_ok,reply_menu_ok,reply_status_ok)) or "text" in probe:
