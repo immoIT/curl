@@ -90,7 +90,7 @@ def register(path):
     data=json.loads(Path(path).read_text())
     token=data["TELEGRAM_BOT_TOKEN"]
     check_webhook(token)
-    result=telegram(token,"setWebhook",{"url":WEBHOOK,"secret_token":data["TELEGRAM_WEBHOOK_SECRET"],"allowed_updates":["message"],
+    result=telegram(token,"setWebhook",{"url":WEBHOOK,"secret_token":data["TELEGRAM_WEBHOOK_SECRET"],"allowed_updates":["message","callback_query"],
                                       "max_connections":1,"drop_pending_updates":False})
     if result is not True or telegram(token,"getWebhookInfo").get("url")!=WEBHOOK:
         raise SetupError("Telegram webhook could not be confirmed")
@@ -99,10 +99,15 @@ def register(path):
     chat=telegram(token,"getChat",{"chat_id":admin_id})
     if chat.get("type")!="private" or chat.get("id")!=admin_id:
         raise SetupError("Configured Telegram admin chat could not be verified")
-    keyboard={"keyboard":[[{"text":"Start Server"},{"text":"Stop Server"}],
-                         [{"text":"Server Status"},{"text":"Server Link"}]],
-              "resize_keyboard":True,"is_persistent":True,"one_time_keyboard":False,
-              "input_field_placeholder":"Choose a server action"}
+    # Remove the previous keyboard under the composer before delivering inline controls.
+    telegram(token,"sendMessage",{"chat_id":admin_id,
+         "text":"Control panel moved into the chat.",
+         "reply_markup":{"remove_keyboard":True}})
+    buttons=[[{"text":"Start Server","callback_data":"bolt:start","style":"success"},
+              {"text":"Stop Server","callback_data":"bolt:stop","style":"danger"}],
+             [{"text":"Server Status","callback_data":"bolt:status","style":"primary"},
+              {"text":"Server Link","callback_data":"bolt:link"}]]
+    keyboard={"inline_keyboard":buttons}
     message=telegram(token,"sendMessage",{"chat_id":admin_id,
          "text":"BOLT SERVER CONTROL\n\nChoose an action below.\nMaximum session: 5 hours. One bounded recovery.",
          "reply_markup":keyboard})
@@ -113,7 +118,7 @@ def register(path):
     # Use a negative synthetic update ID, outside the normal Telegram update sequence.
     # This checks the authenticated Worker-to-Durable-Object command path, not message delivery.
     admin=int(data["TELEGRAM_ADMIN_ID"])
-    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"Server Status",
+    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"Open control panel",
           "chat":{"id":admin,"type":"private"},"from":{"id":admin}}}
     # Use the same curl client as the successful deploy health probe.
     # Pass authorization via stdin, not shell arguments or log output. Curl does not follow redirects.
@@ -125,23 +130,22 @@ def register(path):
     result=subprocess.run(["curl","--silent","--config","-"],input=config,text=True,capture_output=True,timeout=30)
     raw,_,status=result.stdout.rpartition("\n")
     if result.returncode or status.strip()!="200":
-        raise SetupError("Authenticated controller status smoke test HTTP "+(status.strip() if re.fullmatch(r"\d{3}",status.strip()) else "unavailable"))
+        raise SetupError("Authenticated controller inline panel smoke test HTTP "+(status.strip() if re.fullmatch(r"\d{3}",status.strip()) else "unavailable"))
     try:
         probe=json.loads(raw)
     except ValueError:
-        raise SetupError("Authenticated controller status smoke test returned invalid JSON") from None
+        raise SetupError("Authenticated controller inline panel smoke test returned invalid JSON") from None
     reply_method_ok=probe.get("method")=="sendMessage"
     reply_chat_ok=str(probe.get("chat_id"))==str(admin)
-    reply_status_ok="Worker:" in probe.get("text","") and "Actions:" in probe.get("text","")
-    keyboard=probe.get("reply_markup",{}).get("keyboard",[])
-    reply_menu_ok=keyboard==[[{"text":"Start Server"},{"text":"Stop Server"}],
-                              [{"text":"Server Status"},{"text":"Server Link"}]]
+    reply_status_ok="BOLT SERVER CONTROL" in probe.get("text","")
+    keyboard=probe.get("reply_markup",{}).get("inline_keyboard",[])
+    reply_menu_ok=keyboard==buttons
     if not all((reply_method_ok,reply_chat_ok,reply_status_ok,reply_menu_ok)):
         print("Authenticated smoke test checks:",
               "method",reply_method_ok,"chat",reply_chat_ok,
               "status",reply_status_ok,"menu",reply_menu_ok)
-        raise SetupError("Authenticated controller status smoke test failed")
-    print("Authenticated controller status smoke test passed")
+        raise SetupError("Authenticated controller inline panel smoke test failed")
+    print("Authenticated controller inline panel smoke test passed")
 
 if __name__=="__main__":
     try:
