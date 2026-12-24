@@ -279,7 +279,7 @@ test('welcome disappears after five seconds without disturbing menu or server mo
  const monitor=await m.state.get("monitor_due");
  await m.state.put("welcome_due",Date.now()-1);
  await m.controller.alarm();
- assert.equal(m.welcomeEdits.at(-1).text,"\u2800");
+ assert.equal(m.welcomeEdits.at(-1).text,"Bolt Server");
  assert(m.welcomeEdits.at(-1).reply_markup.inline_keyboard.flat().some(b=>b.text==="Back to Main Menu"));
  assert.equal(await m.state.get("welcome_due"),undefined);
  assert.equal(m.state.alarm,monitor);
