@@ -4,13 +4,13 @@ import worker,{BoltController,adminMessage,canRecover} from '../telegram-control
 
 const env={TELEGRAM_ADMIN_ID:"123456789",TELEGRAM_WEBHOOK_SECRET:"fixture-secret",TELEGRAM_BOT_TOKEN:"fixture",BOLT_GITHUB_TOKEN:"fixture"};
 const msg=(id,text,from=123456789,type="private")=>({update_id:id,message:{text,chat:{id:from,type},from:{id:from}}});
-const BUTTON={"Start Server":"bolt:start","Stop Server":"bolt:stop","Server Status":"bolt:status","Server Link":"bolt:link"};
+const BUTTON={"Start Server":"bolt:confirm-start","Stop Server":"bolt:confirm-stop","Server Status":"bolt:status","Server Link":"bolt:link","Start Menu":"bolt:start","Stop Menu":"bolt:stop","Back":"bolt:home"};
 const callback=(id,label,from=123456789,type="private",chatId=123456789)=>({update_id:id,callback_query:{id:String(id)+"-callback",data:BUTTON[label]||label,from:{id:from},message:{message_id:55,chat:{id:chatId,type}}}});
 const labels=p=>p.reply_markup.inline_keyboard.flat().filter(b=>b.disabled).map(b=>b.text).join("\n");
-const linkButton=p=>p.reply_markup.inline_keyboard.flat().find(b=>b.text==="Server Link");
+const linkButton=p=>p.reply_markup.inline_keyboard.flat().find(b=>b.text==="Open Server Website");
 const request=(m)=>new Request('https://controller.internal/update',{method:'POST',body:JSON.stringify(m)});
 function storage(){
- const m=new Map();return {alarm:null,async get(k){return structuredClone(m.get(k))},async put(k,v){m.set(k,structuredClone(v))},async delete(k){m.delete(k)},async setAlarm(t){this.alarm=t},async deleteAlarm(){this.alarm=null}};
+ const m=new Map();return {alarm:null,async get(k){return structuredClone(m.get(k))},async put(k,v){m.set(k,structuredClone(v))},async delete(k){m.delete(k)},async getAlarm(){return this.alarm},async setAlarm(t){this.alarm=t},async deleteAlarm(){this.alarm=null}};
 }
 function mock(){
  let runs=[],dispatches=[],cancels=[],notices=[],acks=[],welcomes=[],welcomeEdits=[],healthCode=200,unknown=false,failDispatch=false;
@@ -50,7 +50,7 @@ function mock(){
  };
  const state=storage(),controller=new BoltController({storage:state},env);
  return {state,controller,runs,dispatches,cancels,notices,acks,welcomes,welcomeEdits,health(c){healthCode=c},unknown(v){unknown=v},loseDispatch(){failDispatch=true},
-    command(n,t){return controller.fetch(request(BUTTON[t]?callback(n,t):msg(n,t)))},session(){return state.get("session")}};
+    async command(n,t){if(t==="Start Server"||t==="Stop Server") await controller.fetch(request(callback(n+100000,t==="Start Server"?"Start Menu":"Stop Menu")));return controller.fetch(request(BUTTON[t]?callback(n,t):msg(n,t)))},session(){return state.get("session")}};
 }
 test('webhook secret and private admin binding',async()=>{
  assert.equal(adminMessage(callback(1,"Start Server"),env),"startserver");
@@ -148,7 +148,7 @@ test('API redirects fail closed and do not leak credentials',async()=>{
  assert.equal(m.dispatches.length,0);
 });
 
-test('colored inline 2x2 buttons; plain text cannot execute',async()=>{
+test('colored full-width menu; plain text cannot execute',async()=>{
  const m=mock();
  assert.equal(await (await m.command(101,"/start")).text(),"OK");
  assert.equal(m.welcomes.length,1);
@@ -157,8 +157,10 @@ test('colored inline 2x2 buttons; plain text cannot execute',async()=>{
  assert.equal(open.parse_mode,"HTML");
  assert.equal(m.dispatches.length,0);
  assert.deepEqual(open.reply_markup.inline_keyboard,[
-  [{text:"Start Server",callback_data:"bolt:start",style:"success"},{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
-  [{text:"Server Status",callback_data:"bolt:status",style:"primary"},{text:"Server Link",url:"https://tg.bsr-builds.workers.dev"}]
+  [{text:"Start Server",callback_data:"bolt:start",style:"success"}],
+  [{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
+  [{text:"Server Status",callback_data:"bolt:status",style:"primary"}],
+  [{text:"Server Link",callback_data:"bolt:link"}]
  ]);
  assert.equal("keyboard" in open.reply_markup,false);
  assert.equal(adminMessage(msg(111,"Start Server"),env),"ignore");
@@ -245,4 +247,52 @@ test('panel registration needs the exact secret and valid administrator',async()
  assert.equal(set.message_id,55);
  const get=await (await call("fixture-secret",env.TELEGRAM_ADMIN_ID,"get")).json();
  assert.equal(get.message_id,55);
+});
+
+test('stale cancelled session permits a fresh explicitly confirmed start',async()=>{
+ const m=mock();await m.command(500,"Start Server");
+ const first=await m.session();
+ m.runs[0].status="completed";m.runs[0].conclusion="cancelled";
+ m.health(503);
+ const res=await (await m.command(501,"Start Server")).json();
+ assert.match(labels(res),/Start requested/);
+ assert.equal(m.dispatches.length,2);
+ assert.notEqual((await m.session()).id,first.id);
+});
+test('menu navigation does not mutate workflow; confirmation is required',async()=>{
+ const m=mock();
+ let data=await (await m.command(600,"Start Menu")).json();
+ assert.equal(m.dispatches.length,0);
+ assert(data.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==="bolt:confirm-start"));
+ await m.command(601,"Back");
+ await m.controller.fetch(request(callback(602,"Start Server")));
+ assert.equal(m.dispatches.length,0);
+ await m.command(603,"Start Server");
+ assert.equal(m.dispatches.length,1);
+ await m.command(604,"Stop Menu");assert.equal(m.cancels.length,0);
+ await m.command(605,"Stop Server");assert.equal(m.cancels.length,1);
+});
+test('welcome disappears after five seconds without disturbing menu or server monitor',async()=>{
+ const m=mock();await m.command(700,"/start");
+ assert(m.state.alarm-Date.now()<=5000);
+ await m.command(701,"Start Server");
+ const monitor=await m.state.get("monitor_due");
+ await m.state.put("welcome_due",Date.now()-1);
+ await m.controller.alarm();
+ assert.equal(m.welcomeEdits.at(-1).text,"\u2800");
+ assert(m.welcomeEdits.at(-1).reply_markup.inline_keyboard.flat().some(b=>b.text==="Back to Main Menu"));
+ assert.equal(await m.state.get("welcome_due"),undefined);
+ assert.equal(m.state.alarm,monitor);
+ assert.equal(m.dispatches.length,1);
+});
+test('main menu remains uncluttered during monitor refresh',async()=>{
+ const m=mock();await m.command(800,"Start Server");await m.command(801,"Back");
+ m.runs[0].status="in_progress";await m.controller.alarm();
+ assert.equal(m.notices.length,0);
+});
+
+test('synthetic deployment callbacks cannot change state',async()=>{
+ const m=mock();await m.command(900,"Start Menu");
+ await m.controller.fetch(request(callback(-901,"Start Server")));
+ assert.equal(m.dispatches.length,0);
 });
