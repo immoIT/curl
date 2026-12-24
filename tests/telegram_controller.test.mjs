@@ -12,7 +12,8 @@ function mock(){
  let runs=[],dispatches=[],cancels=[],notices=[],healthCode=200,unknown=false,failDispatch=false;
  const id=()=>1000+dispatches.length;
  globalThis.fetch=async(url,init={})=>{
-   const u=new URL(url); 
+   const u=new URL(url);
+   assert.equal(init.redirect,"manual","Worker must never follow redirects");
    if(u.hostname==='api.telegram.org'){notices.push(JSON.parse(init.body).text);return Response.json({ok:true});}
    if(u.hostname==='tg.bsr-builds.workers.dev'){
        if(unknown) throw Error("fixture network failure");
@@ -113,4 +114,20 @@ test('alarm notifications still use outbound Telegram API',async()=>{
  assert.equal(m.notices.length,0);
  m.runs[0].status="in_progress"; await m.controller.alarm();
  assert.match(m.notices[0],/Bolt Worker online/);
+});
+
+test('API redirects fail closed and do not leak credentials',async()=>{
+ const m=mock();
+ let calls=0;
+ globalThis.fetch=async(url,init={})=>{
+    const u=new URL(url);
+    assert.equal(init.redirect,"manual");
+    if(u.hostname==="api.github.com"){calls++;return new Response(null,{status:302,headers:{Location:"https://untrusted.invalid/"}});}
+    if(u.hostname==="tg.bsr-builds.workers.dev")return Response.json({status:"ok"});
+    assert.fail("Unexpected redirect or external request");
+ };
+ let r=await m.command(20,"/status");let answer=await r.json();
+ assert.match(answer.text,/Command could not be confirmed/);
+ assert.equal(calls,1);
+ assert.equal(m.dispatches.length,0);
 });
