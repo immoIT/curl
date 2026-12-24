@@ -8,6 +8,7 @@ if(document.getElementById('torrentForm')) {
         if(!url) return showToast('Enter Magnet Link', 'danger');
         
         showActiveDownloads();
+        globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_TORRENT_REQUESTED', 'info');
         socket.emit('start_download', { url: url, mode: 'torrent' });
         
         showToast('Initializing torrent metadata...', 'info');
