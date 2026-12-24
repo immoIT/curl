@@ -1,0 +1,331 @@
+/*
+ * Private Telegram controller for a single, explicitly started Bolt QA session.
+ * No endless restarts, no production deployment, no arbitrary GitHub commands.
+ */
+const REPO = "immoIT/curl";
+const WORKFLOW = "server.yml";
+const API = "https://api.github.com/repos/" + REPO + "/actions";
+const WORKER = "https://tg.bsr-builds.workers.dev";
+const MAX_MS = 5 * 60 * 60 * 1000;
+const INTERVAL = 2 * 60 * 1000;
+const MIN_RECOVERY_MS = 15 * 60 * 1000;
+const WAIT_DISPATCH_MS = 10 * 60 * 1000;
+const ACTIVE = new Set(["queued", "in_progress", "requested", "waiting", "pending"]);
+const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
+const HELP = "Bolt Server controls\n/startserver — start a 5-hour QA session\n/stopserver — stop Bolt Server\n/status — health and time remaining\n/link — Worker and Actions links\nAt most one recovery during the same session. No restart after expiry.";
+
+class GitHubError extends Error {
+    constructor(status) { super("GitHub API HTTP " + status); this.status = status; }
+}
+const runLink = id => "https://github.com/" + REPO + "/actions/runs/" + id;
+const safeId = x => Number.isSafeInteger(x) && x > 0;
+function eqSecret(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    let different = 0;
+    for (let i = 0; i < a.length; i++) different |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return different === 0;
+}
+function adminMessage(update, env) {
+    const m = update?.message;
+    if (!m || m.chat?.type !== "private" || !env.TELEGRAM_ADMIN_ID ||
+        String(m.from?.id) !== String(env.TELEGRAM_ADMIN_ID) ||
+        String(m.chat?.id) !== String(env.TELEGRAM_ADMIN_ID) ||
+        !Number.isSafeInteger(update.update_id) || typeof m.text !== "string") return null;
+    const match = m.text.trim().match(/^\/([a-z]+)(?:@[A-Za-z0-9_]+)?$/i);
+    return match ? match[1].toLowerCase() : "help";
+}
+async function timedFetch(url, init={}) {
+    return fetch(url, {...init, signal: AbortSignal.timeout(12000), redirect:"error"});
+}
+async function github(env, path, method="GET", body) {
+    const res = await timedFetch(API + path, {
+        method, headers: {Authorization:"Bearer "+env.BOLT_GITHUB_TOKEN, Accept:"application/vnd.github+json",
+            "Content-Type":"application/json", "User-Agent":"Bolt-Telegram-Controller", "X-GitHub-Api-Version":"2026-03-10"},
+        ...(body === undefined ? {} : {body:JSON.stringify(body)})
+    });
+    if (!res.ok) throw new GitHubError(res.status);
+    if (res.status === 204 || res.status === 202) return null;
+    return res.json();
+}
+async function listRuns(env) {
+    const result = await github(env, "/workflows/"+WORKFLOW+"/runs?event=workflow_dispatch&per_page=50");
+    if (!Array.isArray(result?.workflow_runs)) throw Error("Invalid workflow listing");
+    return result.workflow_runs;
+}
+async function activeRuns(env) {
+    // Inspect all relevant active statuses instead of relying on recent history.
+    const found = new Map();
+    const results = await Promise.all(["in_progress","queued","waiting","pending","requested"].map(status =>
+        github(env, "/workflows/"+WORKFLOW+"/runs?status="+status+"&per_page=100")));
+    for (const result of results) {
+        if (!Array.isArray(result?.workflow_runs) || result.total_count > 100) throw Error("Cannot determine active runs safely");
+        for (const r of result.workflow_runs) if (safeId(r.id) && ACTIVE.has(r.status)) found.set(r.id,r);
+    }
+    return [...found.values()];
+}
+async function health() {
+    try {
+        const r = await timedFetch(WORKER+"/healthz", {headers:{"Cache-Control":"no-cache"}});
+        if (r.ok) {
+            const b = await r.json().catch(()=>null);
+            return b?.status === "ok" ? "online" : "unknown";
+        }
+        // An explicit gateway/Worker outage is different from an inaccessible probe.
+        return [502,503,522,523,530].includes(r.status) ? "offline" : "unknown";
+    } catch (_) { return "unknown"; }
+}
+async function notify(env, text) {
+    // Telegram API paths contain the bot token: never log request URLs or errors.
+    try {
+        const r = await timedFetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/sendMessage", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({chat_id:env.TELEGRAM_ADMIN_ID,text,link_preview_options:{is_disabled:true}})
+        });
+        if (!r.ok) return false;
+        return (await r.json()).ok === true;
+    } catch (_) { return false; }
+}
+function remaining(s, now=Date.now()) {
+    const m = Math.max(0, Math.ceil((s.deadline-now)/60000));
+    return Math.floor(m/60)+"h "+m%60+"m";
+}
+function canRecover(s, now=Date.now()) {
+    return s.attempts < 2 && !s.stopping && !s.recoveryBlocked && s.deadline-now >= MIN_RECOVERY_MS;
+}
+function exactExpiry(s) {
+    return new Date(s.deadline).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"short"})+" IST";
+}
+export default {
+    async fetch(request, env) {
+        const path = new URL(request.url).pathname;
+        if (request.method === "GET" && path === "/healthz") return Response.json({status:"ok",service:"bolt-telegram-controller"});
+        if (request.method !== "POST" || path !== "/telegram") return new Response("Not found",{status:404});
+        if (!eqSecret(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET)) return new Response("Forbidden",{status:403});
+        let update;
+        try { update=await request.json(); } catch (_) { return new Response("Bad request",{status:400}); }
+        if (!adminMessage(update,env)) return new Response("OK"); // no response to other Telegram users
+        const object = env.CONTROLLER.get(env.CONTROLLER.idFromName("bolt-controller"));
+        return object.fetch("https://controller.internal/update",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(update)});
+    }
+};
+
+export class BoltController {
+    constructor(state, env) {
+        this.storage=state.storage;
+        this.env=env;
+        this.queue=Promise.resolve();
+    }
+    serial(fn) {
+        const work=this.queue.then(fn);
+        this.queue=work.catch(()=>{});
+        return work;
+    }
+    fetch(request) {
+        return this.serial(async()=>{
+            const update=await request.json();
+            const command=adminMessage(update,this.env);
+            if (!command) return new Response("OK");
+            const recent=await this.storage.get("updates") || [];
+            if (recent.includes(update.update_id)) return new Response("OK");
+            await this.storage.put("updates",[...recent.slice(-63),update.update_id]);
+            try {
+                if (command==="startserver") await this.start();
+                else if (command==="stopserver") await this.stop();
+                else if (command==="status" || command==="link") await this.status(command==="link");
+                else await notify(this.env,HELP);
+            } catch (e) {
+                await notify(this.env,e instanceof GitHubError ? "GitHub API error: HTTP "+e.status+". Check controller token permissions." : "Command could not be confirmed. Use /status before retrying.");
+            }
+            // Do not let Telegram retransmission trigger a second dispatch.
+            return new Response("OK");
+        });
+    }
+    async save(s) { await this.storage.put("session",s); }
+    async schedule(s) {
+        await this.storage.setAlarm(Math.min(Date.now()+INTERVAL,s.deadline));
+    }
+    async finish(s, text) {
+        s.ended=true;
+        await this.save(s);
+        await this.storage.deleteAlarm();
+        if (text) await notify(this.env,text);
+    }
+    async start() {
+        const old=await this.storage.get("session");
+        if (old && !old.ended && Date.now()<old.deadline) {
+            await notify(this.env,"A QA session already exists. Use /status or /stopserver.");
+            return;
+        }
+        const active=await activeRuns(this.env);
+        if (active.length) {
+            await notify(this.env,"A Bolt Server run is already active. Use /stopserver first if you want to replace it.\n"+runLink(active[0].id));
+            return;
+        }
+        const now=Date.now();
+        const s={id:crypto.randomUUID().replace(/-/g,""),deadline:now+MAX_MS,
+            attempts:0,ended:false,stopping:false,runId:null,requestKey:null,
+            dispatchAt:0,onlineSeen:false,badCount:0,recoveryPending:false,monitorErrors:0};
+        await this.dispatch(s,false);
+    }
+    async dispatch(s, recovery) {
+        if (s.ended || s.stopping || s.attempts>=2 || s.deadline-Date.now()<60000) {
+            await this.finish(s,"Session has ended; no automatic restart.");
+            return;
+        }
+        s.attempts++;
+        s.runId=null;
+        s.requestKey=s.id+"-"+s.attempts;
+        s.dispatchAt=Date.now();
+        s.onlineSeen=false;
+        s.badCount=0;
+        s.recoveryPending=false;
+        await this.save(s);
+        await this.schedule(s);
+        try {
+            const result=await github(this.env,"/workflows/"+WORKFLOW+"/dispatches","POST",{ref:"main",inputs:{
+                url_mode:"worker-tg",access_mode:"public-no-login",library_mode:"production-full-access",preview_minutes:"300",
+                controller_session_id:s.requestKey,session_deadline_epoch:String(Math.floor(s.deadline/1000))
+            }});
+            if (safeId(result?.workflow_run_id)) s.runId=result.workflow_run_id;
+            await this.save(s);
+            await notify(this.env,(recovery?"Recovery requested (one retry).":"Bolt Server run requested.")+
+                "\nExpires: "+exactExpiry(s)+"\n"+WORKER+(s.runId?"\n"+runLink(s.runId):""));
+        } catch (e) {
+            if (e instanceof GitHubError && e.status>=400 && e.status<500 && ![408,429].includes(e.status)) {
+                await this.finish(s,"GitHub rejected the run (HTTP "+e.status+"). Check /status or the Actions token.");
+            } else {
+                // The server may have accepted a request whose response was lost.
+                // Reconcile by run-name; never dispatch blindly again.
+                await notify(this.env,"Run request uncertain; checking GitHub before any further action.");
+            }
+        }
+    }
+    async resolveRun(s) {
+        if (s.runId) return github(this.env,"/runs/"+s.runId);
+        const rows=await listRuns(this.env);
+        const result=rows.find(r=>r.display_title==="Bolt Server QA "+s.requestKey && r.head_branch==="main" && safeId(r.id));
+        if (result) {
+            s.runId=result.id;
+            await this.save(s);
+        }
+        return result || null;
+    }
+    async stop() {
+        let s=await this.storage.get("session");
+        if (s && !s.ended) {
+            s.stopping=true;
+            await this.save(s);
+        }
+        const active=await activeRuns(this.env);
+        let accepted=0, errors=0;
+        for (const r of active) {
+            try { await github(this.env,"/runs/"+r.id+"/cancel","POST"); accepted++; }
+            catch (_) { errors++; }
+        }
+        if (s && !s.ended) {
+            // Stop recovery before the cancellation request, never restart a stopped session.
+            if (s.runId || s.requestKey) await this.schedule(s);
+            else await this.finish(s);
+        } else {
+            await this.storage.deleteAlarm();
+        }
+        await notify(this.env,accepted ? "Stop requested for "+accepted+" Bolt run(s)."+(errors?" Some cancellations failed; use /status.":" Use /status to confirm stopped.") :
+            (errors?"Could not cancel the active Bolt run. Use /status.":"No active Bolt Server run. Auto-recovery disabled."));
+    }
+    async status(linksOnly) {
+        const runs=await listRuns(this.env);
+        const latest=runs.find(r=>ACTIVE.has(r.status)) || runs[0];
+        let out=WORKER+(latest&&safeId(latest.id)?"\n"+runLink(latest.id):"");
+        if (!linksOnly) {
+            const h=await health();
+            const s=await this.storage.get("session");
+            out="Worker: "+h+"\nActions: "+(latest?latest.status+(latest.conclusion?"/"+latest.conclusion:""):"no run")+
+                (s&&!s.ended?"\nRemaining: "+remaining(s)+"\nExpires: "+exactExpiry(s)+"\nRecovery: "+(s.attempts>1?"used":"available"):"")+"\n"+out;
+        }
+        await notify(this.env,out);
+    }
+    async alarm() {
+        return this.serial(async()=>{
+            const s=await this.storage.get("session");
+            if (!s || s.ended) return;
+            if (Date.now()>=s.deadline) {
+                s.stopping=true;
+                await this.save(s);
+                // Hard deadline also enforced in the runner and Worker proxy.
+                try {
+                    const r=await this.resolveRun(s);
+                    if (r && ACTIVE.has(r.status)) await github(this.env,"/runs/"+r.id+"/cancel","POST");
+                } catch (_) { /* never restart or extend deadline */ }
+                await this.finish(s,"QA session expired (5 hours max). No restart. /startserver starts a new manual session.");
+                return;
+            }
+            try {
+                const r=await this.resolveRun(s);
+                s.monitorErrors=0;
+                if (!r) {
+                    if (Date.now()-s.dispatchAt>WAIT_DISPATCH_MS) {
+                        await this.finish(s,"Could not confirm the requested run. No duplicate was started. Check /status.");
+                        return;
+                    }
+                    await this.save(s); await this.schedule(s); return;
+                }
+                if (s.stopping) {
+                    if (r.status==="completed") { await this.finish(s,"Bolt session stopped."); return; }
+                    if (ACTIVE.has(r.status)) await github(this.env,"/runs/"+r.id+"/cancel","POST").catch(()=>{});
+                    await this.save(s); await this.schedule(s); return;
+                }
+                if (r.status==="completed") {
+                    if ((FAILED.has(r.conclusion)||s.recoveryPending) && canRecover(s)) {
+                        const active=await activeRuns(this.env);
+                        if (active.length) {
+                            await this.finish(s,"Another Bolt run is active; automatic recovery not started.");
+                            return;
+                        }
+                        await this.dispatch(s,true);
+                        return;
+                    }
+                    await this.finish(s,"Bolt run ended: "+(r.conclusion||"completed")+". No more automatic recovery.\n"+runLink(r.id));
+                    return;
+                }
+                if (s.recoveryPending) {
+                    // A previous offline recovery requested cancellation; wait for completion.
+                    await this.save(s); await this.schedule(s); return;
+                }
+                if (r.status==="in_progress") {
+                    const h=await health();
+                    if (h==="online") {
+                        if (!s.onlineSeen) await notify(this.env,"Bolt Worker online.\n"+WORKER+"\n"+runLink(r.id));
+                        s.onlineSeen=true;
+                        s.badCount=0;
+                    } else if (h==="offline" && s.onlineSeen) {
+                        s.badCount++;
+                        // Require three confirmed unhealthy responses, not a single network error.
+                        if (s.badCount>=3 && canRecover(s)) {
+                            s.recoveryPending=true;
+                            await this.save(s);
+                            try {
+                                await github(this.env,"/runs/"+r.id+"/cancel","POST");
+                                await notify(this.env,"Confirmed Worker outage. Stopping failed run for one bounded recovery.");
+                            } catch (_) {
+                                s.recoveryPending=false;
+                                s.recoveryBlocked=true;
+                                s.badCount=0;
+                                await notify(this.env,"Could not cancel offline run; automatic recovery disabled.");
+                            }
+                        }
+                    } else {
+                        s.badCount=0; // uncertain health cannot trigger restart
+                    }
+                }
+                await this.save(s);
+                await this.schedule(s);
+            } catch (_) {
+                s.monitorErrors=(s.monitorErrors||0)+1;
+                if (s.monitorErrors===3) await notify(this.env,"Unable to verify Actions status; no automatic restart on uncertain status.");
+                await this.save(s);
+                await this.schedule(s);
+            }
+        });
+    }
+}
+export {adminMessage,canRecover,eqSecret,health};

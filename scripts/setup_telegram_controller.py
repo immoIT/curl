@@ -1,0 +1,112 @@
+"""Preflight and register the dedicated Telegram controller, without logging secrets."""
+import json
+import os
+import re
+import secrets
+import sys
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+from bolt_deploy_worker import find_account, call, APIError
+
+CONTROLLER = "tg-control"
+OWNER = "immoIT/curl:telegram-controller"
+WEBHOOK = "https://tg-control.bsr-builds.workers.dev/telegram"
+GITHUB = "https://api.github.com/repos/immoIT/curl/actions/workflows/server.yml"
+
+class SetupError(RuntimeError):
+    pass
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def request_json(url, method="GET", headers=None, body=None):
+    try:
+        req = Request(url, method=method, headers=headers or {},
+                      data=None if body is None else json.dumps(body).encode())
+        with build_opener(NoRedirect).open(req, timeout=25) as r:
+            return json.load(r)
+    except HTTPError as exc:
+        raise SetupError(f"Remote API returned HTTP {exc.code}") from None
+    except (ValueError, OSError) as exc:
+        raise SetupError(f"Remote API request failed ({type(exc).__name__})") from None
+
+def telegram(token, action, data=None):
+    result = request_json("https://api.telegram.org/bot"+token+"/"+action,
+                          "POST", {"Content-Type":"application/json"}, data or {})
+    if result.get("ok") is not True:
+        raise SetupError(f"Telegram {action} failed; verify bot token and settings")
+    return result.get("result")
+
+def check_webhook(token):
+    info = telegram(token,"getWebhookInfo")
+    if not isinstance(info,dict) or info.get("url") not in ("",WEBHOOK):
+        raise SetupError("Bot already has a different webhook. Use a new dedicated bot or remove that webhook yourself.")
+
+def check_worker(account, token):
+    scripts=call("GET",f"/accounts/{account}/workers/scripts",token).get("result",[])
+    if not isinstance(scripts,list):
+        raise SetupError("Unexpected Worker listing")
+    if any(s.get("id")==CONTROLLER for s in scripts):
+        settings=call("GET",f"/accounts/{account}/workers/scripts/{CONTROLLER}/settings",token).get("result",{})
+        if not any(b.get("name")=="BOLT_CONTROLLER_OWNER" and b.get("type")=="plain_text" and b.get("text")==OWNER
+                   for b in settings.get("bindings",[])):
+            raise SetupError("tg-control already exists and is unrelated; refusing overwrite.")
+
+def prepare(path):
+    bot=os.environ.get("TELEGRAM_BOT_TOKEN","")
+    admin=os.environ.get("TELEGRAM_ADMIN_ID","")
+    github=os.environ.get("BOLT_GITHUB_TOKEN","")
+    cf=os.environ.get("CLOUDFLARE_API_TOKEN","")
+    if not re.fullmatch(r"\d+:[A-Za-z0-9_-]{20,}",bot):
+        raise SetupError("TELEGRAM_BOT_TOKEN is missing or invalid")
+    if not re.fullmatch(r"[1-9][0-9]{4,19}",admin) or int(admin) > 2**53-1:
+        raise SetupError("TELEGRAM_ADMIN_ID must be the owner's numeric private Telegram user ID")
+    if not github or not cf:
+        raise SetupError("BOLT_GITHUB_TOKEN and CLOUDFLARE_API_TOKEN are required")
+    # Read only the requested workflow before any deployment.
+    gh=request_json(GITHUB, headers={"Authorization":"Bearer "+github,"Accept":"application/vnd.github+json",
+                                    "X-GitHub-Api-Version":"2026-03-10","User-Agent":"Bolt-Telegram-Controller"})
+    if gh.get("name")!="Bolt Server" or gh.get("state")!="active":
+        raise SetupError("GitHub token could not verify the active Bolt Server workflow")
+    bot_user=telegram(bot,"getMe")
+    if not bot_user.get("is_bot"):
+        raise SetupError("Telegram token did not identify a bot")
+    check_webhook(bot)
+    account=find_account(cf,os.environ.get("CLOUDFLARE_ACCOUNT_ID",""))
+    check_worker(account,cf)
+    secret=secrets.token_urlsafe(32)
+    print("::add-mask::"+secret,file=sys.stderr)
+    data={"TELEGRAM_BOT_TOKEN":bot,"TELEGRAM_ADMIN_ID":admin,"BOLT_GITHUB_TOKEN":github,"TELEGRAM_WEBHOOK_SECRET":secret}
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    with os.fdopen(fd,"w") as f:
+        json.dump(data,f)
+    print(account) # captured by the workflow; never prints token values.
+
+def register(path):
+    data=json.loads(Path(path).read_text())
+    token=data["TELEGRAM_BOT_TOKEN"]
+    check_webhook(token)
+    result=telegram(token,"setWebhook",{"url":WEBHOOK,"secret_token":data["TELEGRAM_WEBHOOK_SECRET"],"allowed_updates":["message"],
+                                      "max_connections":1,"drop_pending_updates":False})
+    if result is not True or telegram(token,"getWebhookInfo").get("url")!=WEBHOOK:
+        raise SetupError("Telegram webhook could not be confirmed")
+    telegram(token,"setMyCommands",{"commands":[
+        {"command":"startserver","description":"Start a five-hour Bolt QA session"},
+        {"command":"stopserver","description":"Stop Bolt Server and recovery"},
+        {"command":"status","description":"Show Worker health and remaining session"},
+        {"command":"link","description":"Show Bolt Worker and GitHub run links"}]})
+    print("Telegram controller webhook and commands configured")
+
+if __name__=="__main__":
+    try:
+        action,path=sys.argv[1:]
+        if action=="prepare": prepare(path)
+        elif action=="register": register(path)
+        else: raise SetupError("Unknown deployment action")
+    except (SetupError,APIError) as exc:
+        print("::error::"+str(exc),file=sys.stderr); sys.exit(1)
+    except Exception as exc:
+        print("::error::Controller setup failed ("+type(exc).__name__+")",file=sys.stderr); sys.exit(1)
