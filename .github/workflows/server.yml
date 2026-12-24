@@ -9,12 +9,13 @@ on:
         required: false
         type: string
       library_mode:
-        description: "Use the production Drive library in read-only QA mode or an empty test library"
+        description: "Select read-only, full-access (real Drive writes/deletes), or empty QA library"
         required: true
         default: "production-read-only"
         type: choice
         options:
           - "production-read-only"
+          - "production-full-access"
           - "test-empty"
       preview_minutes:
         description: "Preview duration in minutes; total job is capped at 300"
@@ -54,7 +55,7 @@ jobs:
             exit 1
           fi
           case "$LIBRARY_MODE" in
-            production-read-only)
+            production-read-only|production-full-access)
               if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
                 echo "::error::Production library QA requires the trusted main branch."
                 exit 1
@@ -93,8 +94,8 @@ jobs:
           rm -f token.json client_secrets.json clint_secrets.json cookies.txt
           docker build -t bolt-preview .
 
-      - name: Prepare production Drive credentials for read-only QA
-        if: inputs.library_mode == 'production-read-only'
+      - name: Prepare production Drive credentials for QA
+        if: inputs.library_mode == 'production-read-only' || inputs.library_mode == 'production-full-access'
         shell: bash
         env:
           GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
@@ -128,9 +129,14 @@ jobs:
           trap cleanup EXIT
 
           drive_args=()
-          if [[ "$LIBRARY_MODE" == "production-read-only" ]]; then
+          if [[ "$LIBRARY_MODE" == "production-read-only" || "$LIBRARY_MODE" == "production-full-access" ]]; then
+            read_only=1
+            if [[ "$LIBRARY_MODE" == "production-full-access" ]]; then
+              read_only=0
+              echo "::warning::Full-access QA can modify and delete files in the real production Drive library. Use only files you intend to change."
+            fi
             drive_args=(
-              -e BOLT_PREVIEW_READ_ONLY=1
+              -e BOLT_PREVIEW_READ_ONLY="$read_only"
               -e BOLT_TOKEN_PATH=/run/bolt-drive/token.json
               --mount "type=bind,source=$RUNNER_TEMP/bolt-drive,target=/run/bolt-drive"
             )
@@ -154,7 +160,7 @@ jobs:
             exit 1
           fi
 
-          if [[ "$LIBRARY_MODE" == "production-read-only" ]]; then
+          if [[ "$LIBRARY_MODE" == "production-read-only" || "$LIBRARY_MODE" == "production-full-access" ]]; then
             # Validate real library access before exposing the preview.
             # Do not print the response body or file names/IDs.
             curl -fsS --max-time 120 "http://127.0.0.1:5000/list_files?page=1" |
