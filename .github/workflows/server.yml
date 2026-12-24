@@ -4,8 +4,16 @@ name: Bolt Server
 on:
   workflow_dispatch:
     inputs:
+      access_mode:
+        description: "Public no-login exposes the server to anyone with the URL; email OTP is optional"
+        type: choice
+        required: true
+        default: "public-no-login"
+        options:
+          - "public-no-login"
+          - "email-otp"
       allowed_email:
-        description: "Email allowed to open the preview (or set PREVIEW_EMAIL in repository variables)"
+        description: "Only used with email-otp (or set PREVIEW_EMAIL in repository variables)"
         required: false
         type: string
       library_mode:
@@ -41,6 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
+      ACCESS_MODE: ${{ inputs.access_mode }}
       PREVIEW_EMAIL: ${{ inputs.allowed_email || vars.PREVIEW_EMAIL }}
       PREVIEW_MINUTES: ${{ inputs.preview_minutes }}
       LIBRARY_MODE: ${{ inputs.library_mode }}
@@ -50,10 +59,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$PREVIEW_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
-            echo "::error::Enter a valid individual email address in allowed_email or set PREVIEW_EMAIL."
-            exit 1
-          fi
+          case "$ACCESS_MODE" in
+            public-no-login)
+              echo "::warning::Anyone with the Cloudflare URL can use the server. Production full-access allows real Drive file changes and deletion." ;;
+            email-otp)
+              if [[ ! "$PREVIEW_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+                echo "::error::Enter a valid individual email address in allowed_email or set PREVIEW_EMAIL."
+                exit 1
+              fi ;;
+            *) echo "::error::Unsupported access mode"; exit 1 ;;
+          esac
           case "$LIBRARY_MODE" in
             production-read-only|production-full-access)
               if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
@@ -82,8 +97,10 @@ jobs:
             -o "$RUNNER_TEMP/cloudflared.deb"
           sudo dpkg -i "$RUNNER_TEMP/cloudflared.deb"
           cloudflared --version
-          help_output="$(cloudflared tunnel --help)"
-          grep -q -- '--allowed-mail' <<< "$help_output"
+          if [[ "$ACCESS_MODE" == "email-otp" ]]; then
+            help_output="$(cloudflared tunnel --help)"
+            grep -q -- '--allowed-mail' <<< "$help_output"
+          fi
 
       - name: Build QA Docker image
         shell: bash
@@ -167,16 +184,24 @@ jobs:
               python3 -c 'import json,sys; d=json.load(sys.stdin); n=len(d.get("files",[])); p=d.get("total_pages",0); print("Drive library verified: {} items returned, {} pages".format(n,p)); sys.exit(0 if n>0 else 1)'
           fi
 
-          echo "Open the HTTPS URL printed below in the live Actions log."
-          echo "Only the configured email can authenticate. Cancel the workflow when QA is done."
+          # Check Socket.IO separately from Drive; never print its session ID.
+          curl -fsS --max-time 15 "http://127.0.0.1:5000/socket.io/?EIO=4&transport=polling" |
+            python3 -c 'import sys,json; s=sys.stdin.read(); assert s.startswith("0") and json.loads(s[1:]).get("sid"); print("Socket.IO handshake verified")'
+
+          tunnel_args=(--url http://127.0.0.1:5000)
+          if [[ "$ACCESS_MODE" == "email-otp" ]]; then
+            tunnel_args+=(--allowed-mail "$PREVIEW_EMAIL")
+            echo "Only the configured email can authenticate."
+          else
+            echo "::warning::No login is required. Do not share the URL unless you intend to give access."
+          fi
+          echo "Open the HTTPS URL printed below in the live Actions log. Cancel the workflow when QA is done."
           echo "The total job, including image build, is capped at 5 hours."
 
           # Run only during the manual QA window. The timeout bounds the
           # server process even when the workflow is not manually cancelled.
           set +e
-          timeout "${PREVIEW_MINUTES}m" cloudflared tunnel \
-            --url http://127.0.0.1:5000 \
-            --allowed-mail "$PREVIEW_EMAIL"
+          timeout "${PREVIEW_MINUTES}m" cloudflared tunnel "${tunnel_args[@]}"
           result=$?
           set -e
           if [[ "$result" -ne 0 && "$result" -ne 124 ]]; then
