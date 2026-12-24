@@ -184,6 +184,8 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
         }
 
         const generateHtml = (file, level = 0) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_GENERATEHTML_CALL_01");
+            const renameBtn = file.gdrive_id && document.body.dataset.boltReadOnly !== '1'
+                ? `<button type="button" class="btn btn-sm btn-outline-secondary border-0 p-0 px-1" title="Rename" aria-label="Rename" data-file-id="${encodeURIComponent(file.gdrive_id)}" data-file-name="${encodeURIComponent(file.name)}" onclick="renameLibraryItem(this)"><i class="bi bi-pencil-square"></i></button>` : '';
             if (file.is_folder) {
                 const childrenHtml = (file.children || []).map(child => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_GENERATEHTML_MAP_CALL_01"), generateHtml(child, level + 1))).join('');
                 
@@ -210,7 +212,8 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
                                     <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
                                 </button>
                                 <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
-                                    <div class="d-flex justify-content-end align-items-center py-1">
+                                    <div class="d-flex justify-content-end align-items-center py-1 gap-2">
+                                        ${renameBtn}
                                         <span role="button" tabindex="0"
                                             id="auto-extract-${file.gdrive_id}"
                                             class="btn btn-sm ${autoExtractionFolders[file.gdrive_id] ? 'btn-success' : 'btn-outline-secondary'} py-0 px-2 auto-extract-toggle"
@@ -239,6 +242,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
                                 <i class="bi bi-chevron-down ms-auto text-muted small flex-shrink-0"></i>
                             </button>
                             <div id="children-${file.gdrive_id}" class="d-none px-2 pb-1 border-start ms-3">
+                                <div class="d-flex justify-content-end py-1">${renameBtn}</div>
                                 ${childrenHtml}
                             </div>
                         </div>
@@ -326,6 +330,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
                                 ${subUploadBtn}
                                 ${downloadBtn}
                                 ${playBtn}
+                                ${renameBtn}
                                 <button class="btn btn-sm btn-outline-danger border-0 p-0 px-1" style="font-size: 0.75rem;" onclick="deleteFile('${file.gdrive_id}', '${file.name.replace(/'/g, "\\'")}')"><i class="bi bi-trash"></i></button>
                             </div>
                         </div>
@@ -394,5 +399,35 @@ function setupSubtitleUpload() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIB
                 subtitleUploadTargetId = null;
             });
         });
+    }
+}
+
+
+async function renameLibraryItem(button) {
+    const fileId = decodeURIComponent(button.dataset.fileId);
+    const oldName = decodeURIComponent(button.dataset.fileName);
+    const proposed = window.prompt('Rename file or folder (keep the file extension):', oldName);
+    if (proposed === null || proposed.trim() === oldName) return;
+    const name = proposed.trim();
+    if (!name) { showToast('Enter a filename.', 'warning'); return; }
+    button.disabled = true;
+    try {
+        const response = await fetch('/rename_file', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({file_id: fileId, name})
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            showToast(result.error || 'Rename failed.', 'danger');
+            return;
+        }
+        showToast('Renamed successfully.', 'success');
+        loadSavedFiles(currentLibraryPage, true);
+    } catch (error) {
+        globalThis.BoltDiag?.failure('BOLT_JS_LIBRARY_RENAME_FAILED', error);
+        showToast('Network error while renaming.', 'danger');
+    } finally {
+        button.disabled = false;
     }
 }
