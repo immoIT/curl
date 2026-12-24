@@ -214,6 +214,8 @@ function extractAudio(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LI
 
     const convertHQ = localStorage.getItem('convertHQAudio') === 'true';
 
+    const extractionStartedAt = Date.now();
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_EXTRACTION_REQUESTED', 'info');
     fetch('/extract_audio_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -226,12 +228,14 @@ function extractAudio(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LI
     .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTAUDIO_THEN_CALL_01"), r.json()))
     .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTAUDIO_THEN_CALL_02");
         if (data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_EXTRACTION_REQUEST_ACCEPTED', 'info', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Extraction task started!', 'success');
             
             switchView('dashboard');
             showActiveDownloads();
             
         } else {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_EXTRACTION_REQUEST_REJECTED', 'error', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Failed to start: ' + data.error, 'danger');
             if(btn) {
                 btn.innerHTML = '<i class="bi bi-music-note-list"></i>';
@@ -258,6 +262,8 @@ function extractSubtitles(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_J
 
     showToast(`Queued subtitle extraction for ${filename}...`, 'info');
 
+    const extractionStartedAt = Date.now();
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_EXTRACTION_REQUESTED', 'info');
     fetch('/extract_subs_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -269,10 +275,12 @@ function extractSubtitles(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_J
     .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_THEN_CALL_01"), r.json()))
     .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_THEN_CALL_02");
         if (data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_EXTRACTION_REQUEST_ACCEPTED', 'info', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Subtitle extraction started!', 'success');
             switchView('dashboard');
             showActiveDownloads();
         } else {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_EXTRACTION_REQUEST_REJECTED', 'error', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Failed to start: ' + (data.error || 'Unknown error'), 'danger');
             if (btn) {
                 btn.innerHTML = 'SUBS';
@@ -280,7 +288,7 @@ function extractSubtitles(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_J
             }
         }
     })
-    .catch(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_CATCH_REJECT_01");
+    .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_EXTRACTSUBTITLES_CATCH_REJECT_01", err);
         showToast('Network error', 'danger');
         if (btn) {
             btn.innerHTML = 'SUBS';
@@ -301,6 +309,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {;gl
 
     updateAutoExtractionButton(rootFolderId, nextState);
 
+    globalThis.BoltDiag?.event(nextState ? 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_START_REQUESTED' : 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_STOP_REQUESTED', 'info');
     fetch(nextState ? '/auto_extract_folder/start' : '/auto_extract_folder/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -313,6 +322,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {;gl
     .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_THEN_CALL_01"), r.json()))
     .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_THEN_CALL_02");
         if (!data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUTO_EXTRACTION_REQUEST_REJECTED', 'error');
             autoExtractionFolders[rootFolderId] = false;
             localStorage.setItem('bolt_auto_extraction_folders', JSON.stringify(autoExtractionFolders));
             updateAutoExtractionButton(rootFolderId, false);
@@ -320,6 +330,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {;gl
             return;
         }
 
+        globalThis.BoltDiag?.event(nextState ? 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_START_ACCEPTED' : 'BOLT_TRANSFER_UI_AUTO_EXTRACTION_STOP_ACCEPTED', 'info');
         if (nextState) {
             showToast(
                 `Auto extraction started for "${rootFolderName}". Already extracted files will be skipped.`,
@@ -332,7 +343,7 @@ function toggleAutoExtraction(rootFolderId, rootFolderName, enabled, event) {;gl
             );
         }
     })
-    .catch(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_CATCH_REJECT_01");
+    .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_FOLDER_TOGGLEAUTOEXTRACTION_CATCH_REJECT_01", err);
         autoExtractionFolders[rootFolderId] = !nextState;
         localStorage.setItem('bolt_auto_extraction_folders', JSON.stringify(autoExtractionFolders));
         updateAutoExtractionButton(rootFolderId, !nextState);
@@ -365,6 +376,8 @@ function extractZip(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBR
 
     showToast(`Queued extraction for ${filename}...`, 'info');
 
+    const extractionStartedAt = Date.now();
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_ZIP_EXTRACTION_REQUESTED', 'info');
     fetch('/extract_zip_manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -376,12 +389,14 @@ function extractZip(fileId, filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBR
     .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTZIP_THEN_CALL_01"), r.json()))
     .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_FOLDER_EXTRACTZIP_THEN_CALL_02");
         if (data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_ZIP_EXTRACTION_REQUEST_ACCEPTED', 'info', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Zip extraction task started!', 'success');
             
             switchView('dashboard');
             showActiveDownloads();
             
         } else {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_ZIP_EXTRACTION_REQUEST_REJECTED', 'error', {duration_ms: Date.now() - extractionStartedAt});
             showToast('Failed to start: ' + data.error, 'danger');
             if(btn) {
                 btn.innerHTML = '<i class="fas fa-file-archive"></i>';

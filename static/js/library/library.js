@@ -367,6 +367,8 @@ function setupSubtitleUpload() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIB
             const formData = new FormData();
             formData.append('file', file);
 
+            const uploadStartedAt = Date.now();
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_UPLOAD_REQUESTED', 'info');
             showToast('Uploading subtitle...', 'info');
 
             fetch(`/upload_sub/${subtitleUploadTargetId}`, {
@@ -376,9 +378,11 @@ function setupSubtitleUpload() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIB
             .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_THEN_CALL_01"), r.json()))
             .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_THEN_CALL_02");
                 if (data.success) {
+                    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_UPLOAD_COMPLETE', 'info', {duration_ms: Date.now() - uploadStartedAt});
                     showToast('Subtitle uploaded successfully!', 'success');
                     loadSavedFiles(currentLibraryPage, true);
                 } else {
+                    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_UPLOAD_REJECTED', 'error', {duration_ms: Date.now() - uploadStartedAt});
                     showToast('Upload failed: ' + (data.error || 'Unknown error'), 'danger');
                 }
             })

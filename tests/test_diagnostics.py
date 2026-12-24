@@ -16,6 +16,8 @@ class DiagnosticTests(unittest.TestCase):
         d._LOGGER.setLevel(logging.INFO)
         d._RECENT.clear()
         d._RATE_WINDOW.clear()
+        d._INFO_RATE_WINDOW.clear()
+        d._INGRESS_RATE_WINDOW.clear()
     def tearDown(self):
         d._LOGGER.handlers[:]=self.old_handlers
         d._LOGGER.setLevel(self.old_level)
@@ -74,6 +76,21 @@ class DiagnosticTests(unittest.TestCase):
                 flask.request.stream=io.BytesIO(json.dumps({"code":"BOLT_PLAYBACK_STALL_DETECTED","level":"warning","position_seconds":12,"token":"secret"}).encode())
                 self.assertEqual(app.receiver().status_code,204)
                 self.assertNotIn("secret",self.out.getvalue())
+                flask.request.stream=io.BytesIO(json.dumps({"code":"BOLT_TRANSFER_UI_DIRECT_STARTED","level":"info","bytes_transferred":1024,"drift_ms":12.25,"dropped_frames":4,"total_frames":600,"media_error_code":2,"track_count":1,"private_url":"https://secret.invalid"}).encode())
+                self.assertEqual(app.receiver().status_code,204)
+                row=self.records()[-1]
+                self.assertEqual(row["bytes_transferred"],1024)
+                self.assertEqual(row["drift_ms"],12.25)
+                self.assertEqual(row["dropped_frames"],4)
+                self.assertNotIn("private_url",row)
+                # High-frequency informational events leave room for actual errors.
+                for n in range(100):
+                    flask.request.stream=io.BytesIO(json.dumps({"code":"BOLT_TRANSFER_UI_TEST","level":"info","attempt":n}).encode())
+                    self.assertEqual(app.receiver().status_code,204)
+                flask.request.stream=io.BytesIO(json.dumps({"code":"BOLT_PLAYBACK_TEST_ERROR","level":"error","error_type":"AbortError"}).encode())
+                self.assertEqual(app.receiver().status_code,204)
+                self.assertEqual(self.records()[-1]["code"],"BOLT_PLAYBACK_TEST_ERROR")
+                self.assertEqual(len(d._INFO_RATE_WINDOW),80)
                 flask.request.headers={"Sec-Fetch-Site":"cross-site"}
                 self.assertEqual(app.receiver().status_code,403)
                 flask.request.headers={};flask.request.content_length=2049

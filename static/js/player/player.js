@@ -94,12 +94,124 @@ const playbackGuard = {
     wantsPlay: false
 };
 
+// Observational diagnostics only: never seek, pause, reload or modify a
+// media element from these helpers. A frame-counter anomaly is a rendering
+// symptom, not proof of a visually black frame or a network stall.
+let playbackTelemetry;
+function resetPlaybackTelemetry() {
+    playbackTelemetry = {
+        startedAt: performance.now(), hasPlayed: false, frames: null,
+        videoWaitAt: null, overlay: null, driftAdjusting: false,
+        lastByCode: new Map()
+    };
+}
+resetPlaybackTelemetry();
+
+function playerDiag(code, level = 'info', fields = {}, cooldownMs = 0, error = undefined) {
+    try {
+        if (!playbackGuard.open) return;
+        const now = performance.now(), previous = playbackTelemetry.lastByCode.get(code);
+        if (cooldownMs && previous !== undefined && now - previous < cooldownMs) return;
+        playbackTelemetry.lastByCode.set(code, now);
+        const details = { position_seconds: video.currentTime, ready_state: video.readyState, ...fields };
+        if (error !== undefined && level === 'warning') globalThis.BoltDiag?.warning(code, error, details);
+        else if (error !== undefined && level === 'error') globalThis.BoltDiag?.failure(code, error, details);
+        else globalThis.BoltDiag?.event(code, level, details);
+    } catch (_) { /* diagnostics must not interrupt playback */ }
+}
+
+function observePlaybackFrameQuality() {
+    try {
+        if (!playbackGuard.open || playbackGuard.pending || playbackGuard.reloading ||
+            !playbackTelemetry.hasPlayed || video.paused || video.seeking || video.ended ||
+            document.hidden || video.readyState < 3) {
+            playbackTelemetry.frames = null;
+            return;
+        }
+        const quality = typeof video.getVideoPlaybackQuality === 'function'
+            ? video.getVideoPlaybackQuality() : null;
+        const total = quality?.totalVideoFrames ?? video.webkitDecodedFrameCount;
+        const dropped = quality?.droppedVideoFrames ?? video.webkitDroppedFrameCount;
+        if (!Number.isFinite(total) || !Number.isFinite(dropped) || total <= 0 || dropped < 0) {
+            playbackTelemetry.frames = null;
+            return;
+        }
+        const now = performance.now(), at = video.currentTime;
+        const previous = playbackTelemetry.frames;
+        playbackTelemetry.frames = { now, at, total, dropped };
+        if (!previous) return;
+        const elapsed = now - previous.now, advance = at - previous.at;
+        const newTotal = total - previous.total, newDropped = dropped - previous.dropped;
+        // Ignore counter resets, seeks, paused clocks and throttled/background samples.
+        if (elapsed < 250 || elapsed > 2000 || advance <= 0.05 ||
+            advance > elapsed / 1000 * Math.max(1, video.playbackRate) + 0.5 ||
+            newTotal < 0 || newDropped < 0) return;
+        if (newDropped > 0) {
+            playerDiag('BOLT_PLAYBACK_RENDER_FRAME_DROPS', 'warning', {
+                duration_ms: elapsed, total_frames: newTotal, dropped_frames: newDropped
+            }, 15000);
+        } else if (newTotal === 0 && elapsed >= 400 && advance >= 0.4) {
+            // Some low-frame-rate media can naturally produce this symptom.
+            playerDiag('BOLT_PLAYBACK_RENDER_FRAME_GAP', 'warning', {
+                duration_ms: elapsed, total_frames: 0, dropped_frames: 0
+            }, 15000);
+        }
+    } catch (_) { playbackTelemetry.frames = null; }
+}
+
+function observeVideoWaitStart() {
+    if (playbackGuard.open && playbackTelemetry.hasPlayed && !document.hidden &&
+        !playbackGuard.pending && !playbackGuard.reloading && !video.paused &&
+        !video.seeking && !video.ended && playbackTelemetry.videoWaitAt === null) {
+        playbackTelemetry.videoWaitAt = performance.now();
+    }
+}
+
+function observeVideoWaitEnd() {
+    const started = playbackTelemetry.videoWaitAt;
+    playbackTelemetry.videoWaitAt = null;
+    if (started === null || document.hidden || video.seeking || playbackGuard.pending || playbackGuard.reloading) return;
+    const elapsed = performance.now() - started;
+    if (elapsed >= 50) {
+        playerDiag(elapsed < 500 ? 'BOLT_PLAYBACK_SHORT_VIDEO_WAIT' : 'BOLT_PLAYBACK_VIDEO_WAIT_RECOVERED',
+            'warning', { duration_ms: elapsed, buffer_seconds: playableReserve() }, 5000);
+    }
+}
+
+function observeSyncOverlay(isSyncing) {
+    // The existing UI actually dims video.opacity and shows the skeleton.
+    // Record brief in-playback transitions separately from media frame drops.
+    if (!playbackGuard.open) return;
+    if (isSyncing) {
+        if (!playbackTelemetry.overlay) {
+            playbackTelemetry.overlay = {
+                startedAt: performance.now(),
+                duringPlayback: playbackTelemetry.hasPlayed && !document.hidden &&
+                    !video.seeking && !video.ended && (!video.paused || playbackGuard.wantsPlay)
+            };
+        }
+    } else {
+        const overlay = playbackTelemetry.overlay;
+        playbackTelemetry.overlay = null;
+        if (!overlay?.duringPlayback || document.hidden) return;
+        const elapsed = performance.now() - overlay.startedAt;
+        if (elapsed < 500) {
+            playerDiag('BOLT_PLAYBACK_SHORT_SYNC_OVERLAY', 'warning', { duration_ms: elapsed }, 5000);
+        } else {
+            playerDiag('BOLT_PLAYBACK_SYNC_OVERLAY_COMPLETED', 'info', { duration_ms: elapsed }, 5000);
+        }
+    }
+}
+
 function cancelPlaybackGuard(reset = false) {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_CANCELPLAYBACKGUARD_CALL_01");
     playbackGuard.epoch++;
     playbackGuard.pending = false;
     playbackGuard.reloading = false;
     playbackGuard.wantsPlay = false;
     clearWaitingSyncTimer();
+    playbackTelemetry.frames = null;
+    playbackTelemetry.videoWaitAt = null;
+    playbackTelemetry.driftAdjusting = false;
     if (reset) {
         playbackGuard.stalls = 0;
         playbackGuard.retries = 0;
@@ -336,6 +448,7 @@ async function recoverPlayback(reason) {;globalThis.BoltDiag?.trace("BOLT_JS_PLA
 // Only monitor actual playback. Never pause a healthy video simply because the
 // reserve is small; that would manufacture a new stall.
 setInterval(() => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_SETINTERVAL_CALL_01");
+    observePlaybackFrameQuality();
     if (!playerGuardActive(playbackGuard.epoch) || playbackGuard.pending ||
         video.paused || video.seeking || video.ended || document.hidden) return;
     const now = performance.now(), at = video.currentTime;
@@ -353,23 +466,35 @@ setInterval(() => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_SETINTERVA
     }
     if (isExternalAudioActive() && !externalAudio.seeking && audioSyncComplete) {
         if (externalAudio.readyState < 3 && contiguousBufferedAhead(externalAudio, at) < 0.25) {
+            playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_UNDERRUN', 'warning', {
+                ready_state: externalAudio.readyState, buffer_seconds: contiguousBufferedAhead(externalAudio, at)
+            }, 5000);
             playbackGuard.lastStable = 0;
             recoverPlayback('audio underrun');
         } else {
             if (externalAudio.paused) playExternalAudioOnce(audioSelectionToken);
             const drift = externalAudio.currentTime - at;
             if (Math.abs(drift) > 0.45) {
+                playerDiag("BOLT_PLAYBACK_AV_HARD_RESYNC", "warning", { drift_ms: drift * 1000 }, 5000);
                 globalThis.BoltDiag?.event("BOLT_PLAYBACK_AUDIO_RESYNC", "debug", { position_seconds: at });
+                playbackTelemetry.driftAdjusting = false;
                 snapSync();
+            } else {
+                const adjusting = Math.abs(drift) > 0.08;
+                if (adjusting !== playbackTelemetry.driftAdjusting) {
+                    playerDiag(adjusting ? "BOLT_PLAYBACK_AV_RATE_CORRECTION" : "BOLT_PLAYBACK_AV_DRIFT_ALIGNED",
+                        "info", { drift_ms: drift * 1000 }, 10000);
+                    playbackTelemetry.driftAdjusting = adjusting;
+                }
+                externalAudio.playbackRate = video.playbackRate * (adjusting ? 1 - Math.sign(drift) * 0.025 : 1);
             }
-            else externalAudio.playbackRate = video.playbackRate *
-                (Math.abs(drift) > 0.08 ? 1 - Math.sign(drift) * 0.025 : 1);
         }
     }
 }, 500);
 
 function loadExternalAudioTracks(driveId) {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_CALL_01");
     const requestToken = audioSelectionToken;
+    const lookupStarted = performance.now();
     const stillCurrent = () => (globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_STILLCURRENT_CALL_01"), requestToken === audioSelectionToken && video.getAttribute('data-drive-id') === String(driveId));
     const menu = document.getElementById('audioMenu');
     const audioBtn = menu ? menu.previousElementSibling : null;
@@ -406,6 +531,9 @@ function loadExternalAudioTracks(driveId) {;globalThis.BoltDiag?.trace("BOLT_JS_
                         }
                     });
                 }
+                playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_TRACKS_LOADED', 'info', {
+                    track_count: availableAudioTracks.length - 1, duration_ms: performance.now() - lookupStarted
+                });
                 let trackToSelect = availableAudioTracks[0];
                 let elementToSelect = null;
                 if (window.preferredAudioLabel) {
@@ -437,7 +565,9 @@ function loadExternalAudioTracks(driveId) {;globalThis.BoltDiag?.trace("BOLT_JS_
             })
             .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_CATCH_REJECT_01", err);
                 if (!stillCurrent()) return;
-                (globalThis.BoltDiag?.event("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_CATCH_ERR_01", "error"), console.error("Audio Load Error:", err));
+                playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_TRACK_LOOKUP_FAILED', 'warning',
+                    { duration_ms: performance.now() - lookupStarted }, 5000, err);
+                console.error("Audio Load Error:", err);
                 if (audioBtn) {
                     audioBtn.innerHTML = '<span class="btn-text">D</span>';
                     audioBtn.onclick = (e) => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_CATCH_ONCLICK_CALL_01"); e.preventDefault(); e.stopPropagation(); cycleAudio(); };
@@ -454,7 +584,9 @@ function loadExternalAudioTracks(driveId) {;globalThis.BoltDiag?.trace("BOLT_JS_
                 selectAudioTrack(availableAudioTracks[0], null);
             });
     } catch (err) {;globalThis.BoltDiag?.failure("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_EXC_01", err);
-        (globalThis.BoltDiag?.event("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_ERR_01", "error"), console.error("Audio Load Error:", err));
+        playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_TRACK_LOOKUP_FAILED', 'warning',
+            { duration_ms: performance.now() - lookupStarted }, 5000, err);
+        console.error("Audio Load Error:", err);
         if (audioBtn) {
             audioBtn.innerHTML = '<span class="btn-text">D</span>';
             audioBtn.onclick = (e) => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_LOADEXTERNALAUDIOTRACKS_ONCLICK_CALL_01"); e.preventDefault(); e.stopPropagation(); cycleAudio(); };
@@ -480,6 +612,7 @@ function isExternalAudioActive() {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PL
 }
 
 function stopExternalAudio(resetSource = true) {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_STOPEXTERNALAUDIO_CALL_01");
+    playbackTelemetry.driftAdjusting = false;
     externalAudioActive = false;
     externalAudioTrackKey = null;
     try { externalAudio.pause(); } catch (e) {;globalThis.BoltDiag?.event("BOLT_JS_PLAYER_PLAYER_STOPEXTERNALAUDIO_EXC_01", "debug");}
@@ -498,6 +631,7 @@ async function playExternalAudioOnce(selectionToken) {;globalThis.BoltDiag?.trac
         return false;
     }
 
+    const attemptStarted = performance.now();
     try {
         if (Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
             externalAudio.currentTime = video.currentTime;
@@ -513,10 +647,25 @@ async function playExternalAudioOnce(selectionToken) {;globalThis.BoltDiag?.trac
             externalAudio.pause();
             return false;
         }
+        playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_PLAY_STARTED', 'info', {
+            duration_ms: performance.now() - attemptStarted,
+            drift_ms: (externalAudio.currentTime - video.currentTime) * 1000,
+            ready_state: externalAudio.readyState
+        }, 10000);
         return true;
-    } catch (e) {;globalThis.BoltDiag?.failure("BOLT_JS_PLAYER_PLAYER_PLAYEXTERNALAUDIOONCE_EXC_01", e);
+    } catch (e) {
         if (selectionToken === audioSelectionToken && isExternalAudioActive()) {
-            (globalThis.BoltDiag?.event("BOLT_JS_PLAYER_PLAYER_PLAYEXTERNALAUDIOONCE_ERR_01", "warning"), console.warn('External audio play failed:', e));
+            // A current AbortError is an interrupted play attempt, not a network
+            // or decoder failure. Send the sanitized exception type in either case.
+            playerDiag(e?.name === 'AbortError' ? 'BOLT_PLAYBACK_EXTERNAL_AUDIO_PLAY_INTERRUPTED' :
+                'BOLT_PLAYBACK_EXTERNAL_AUDIO_PLAY_FAILED', 'warning', {
+                duration_ms: performance.now() - attemptStarted,
+                drift_ms: (externalAudio.currentTime - video.currentTime) * 1000,
+                ready_state: externalAudio.readyState, media_error_code: externalAudio.error?.code
+            }, 5000, e);
+            console.warn('External audio play failed:', e);
+        } else {
+            globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_PLAYEXTERNALAUDIOONCE_STALE");
         }
         return false;
     }
@@ -528,6 +677,7 @@ async function selectAudioTrack(trackObj, element) {;globalThis.BoltDiag?.trace(
     const selectionToken = ++audioSelectionToken;
     const selectedLabel = String(trackObj?.label || 'D').trim().toUpperCase();
     const selectedTrackKey = trackObj?.driveId ? String(trackObj.driveId) : null;
+    const selectionStarted = performance.now();
 
     window.preferredAudioLabel = trackObj?.label || 'D';
     externalAudioActive = false;
@@ -549,6 +699,7 @@ async function selectAudioTrack(trackObj, element) {;globalThis.BoltDiag?.trace(
     // D/native audio is a hard exclusive mode: no external source, no external
     // playback flag, and native video audio is unmuted.
     if (selectedLabel === 'D' || !trackObj?.driveId) {
+        playerDiag('BOLT_PLAYBACK_NATIVE_AUDIO_SELECTED', 'info');
         video.muted = false;
         audioSyncComplete = true;
         setPlayerSyncing(false);
@@ -569,6 +720,7 @@ async function selectAudioTrack(trackObj, element) {;globalThis.BoltDiag?.trace(
     externalAudioActive = true;
     externalAudio.preload = 'auto';
     externalAudio.src = audioSrc;
+    playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_LOADING', 'info', { ready_state: externalAudio.readyState });
     externalAudio.load();
     video.muted = true;
 
@@ -589,7 +741,15 @@ async function selectAudioTrack(trackObj, element) {;globalThis.BoltDiag?.trace(
         };
         externalAudio.addEventListener('canplay', onReady);
         externalAudio.addEventListener('error', onError);
-        timeout = setTimeout(() => (globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_SELECTAUDIOTRACK_CALLBACK_SETTIMEOUT_CALL_01"), onError(new Error('Audio startup timeout'))), 15000);
+        timeout = setTimeout(() => {
+            globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_SELECTAUDIOTRACK_CALLBACK_SETTIMEOUT_CALL_01");
+            if (selectionToken === audioSelectionToken && isExternalAudioActive()) {
+                playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_STARTUP_TIMEOUT', 'warning', {
+                    duration_ms: performance.now() - selectionStarted, ready_state: externalAudio.readyState
+                });
+            }
+            onError(new Error('Audio startup timeout'));
+        }, 15000);
     });
 
     const videoReady = new Promise((resolve) => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_SELECTAUDIOTRACK_CALLBACK_CALL_02");
@@ -605,6 +765,9 @@ async function selectAudioTrack(trackObj, element) {;globalThis.BoltDiag?.trace(
     try {
         await Promise.all([audioReady, videoReady]);
         if (selectionToken !== audioSelectionToken || trackGuardEpoch !== playbackGuard.epoch || !playbackGuard.wantsPlay || !isExternalAudioActive()) return;
+        playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_READY', 'info', {
+            duration_ms: performance.now() - selectionStarted, ready_state: externalAudio.readyState
+        });
 
         externalAudio.currentTime = video.currentTime;
         externalAudio.playbackRate = video.playbackRate;
@@ -630,15 +793,25 @@ async function selectAudioTrack(trackObj, element) {;globalThis.BoltDiag?.trace(
             externalAudio.currentTime = video.currentTime;
         }
         audioSyncComplete = true;
+        playerDiag('BOLT_PLAYBACK_AV_SYNC_COMPLETE', 'info', {
+            duration_ms: performance.now() - selectionStarted,
+            drift_ms: (externalAudio.currentTime - video.currentTime) * 1000,
+            ready_state: externalAudio.readyState
+        });
         setPlayerSyncing(false);
         hideSkeleton();
         showToast("Audio Synced Successfully", "success");
         if (centerPlayBtn) centerPlayBtn.innerHTML = '<i class="fas fa-pause"></i>';
         showControls(3000);
-    } catch (err) {;globalThis.BoltDiag?.failure("BOLT_JS_PLAYER_PLAYER_SELECTAUDIOTRACK_EXC_03", err);
+    } catch (err) {
         if (selectionToken !== audioSelectionToken || !playbackGuard.wantsPlay) return;
         playbackGuard.pending = false;
-        (globalThis.BoltDiag?.event("BOLT_JS_PLAYER_PLAYER_SELECTAUDIOTRACK_ERR_01", "error"), console.error('Audio sync failed:', err));
+        playerDiag('BOLT_PLAYBACK_AV_SYNC_FAILED_FALLBACK_NATIVE', 'warning', {
+            duration_ms: performance.now() - selectionStarted,
+            drift_ms: (externalAudio.currentTime - video.currentTime) * 1000,
+            ready_state: externalAudio.readyState, media_error_code: externalAudio.error?.code
+        }, 5000, err);
+        console.error('Audio sync failed:', err);
         stopExternalAudio(true);
         video.muted = false;
         audioSyncComplete = true;
@@ -671,6 +844,7 @@ function cycleAudio() {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_CYCLEA
 }
 
 function setPlayerSyncing(isSyncing) {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_SETPLAYERSYNCING_CALL_01");
+    observeSyncOverlay(isSyncing);
     const bufferingIcon = document.getElementById('bufferingIcon');
     if (isSyncing) {
         if (bufferingIcon) bufferingIcon.style.display = 'block';
@@ -697,6 +871,9 @@ function manualSnapSync() {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_MA
         showToast("Using default audio (Sync not required)", "info");
         return;
     }
+    playerDiag('BOLT_PLAYBACK_AV_MANUAL_SYNC', 'info', {
+        drift_ms: (externalAudio.currentTime - video.currentTime) * 1000
+    });
     setPlayerSyncing(true);
     video.wasPlayingBeforeSeek = !video.paused || playbackGuard.wantsPlay;
     cancelPlaybackGuard();
@@ -720,6 +897,9 @@ function ensureMediaReady() {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_
         const audioReady = !isExternalAudioActive() || externalAudio.readyState >= 3;
 
         if (videoReady && audioReady) {
+            playerDiag('BOLT_PLAYBACK_SYNC_MEDIA_READY', 'info', {
+                duration_ms: performance.now() - started
+            }, 5000);
             if (isExternalAudioActive()) {
                 if (Math.abs(externalAudio.currentTime - video.currentTime) > 0.05) {
                     externalAudio.currentTime = video.currentTime;
@@ -759,6 +939,9 @@ function ensureMediaReady() {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_
         }
         if (checkReady()) clearInterval(interval);
         else if (performance.now() - started > 15000) {
+            playerDiag('BOLT_PLAYBACK_SYNC_READY_TIMEOUT', 'warning', {
+                duration_ms: performance.now() - started, buffer_seconds: playableReserve()
+            });
             clearInterval(interval);
             video.wasPlayingBeforeSeek = false;
             setPlayerSyncing(false);
@@ -779,6 +962,9 @@ video.addEventListener('play', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYE
 });
 
 video.addEventListener('pause', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_ADDEVENTLISTENER_PAUSE_CALL_01");
+    playbackTelemetry.frames = null;
+    playbackTelemetry.driftAdjusting = false;
+    playbackTelemetry.videoWaitAt = null;
     if (!playbackGuard.pending) playbackGuard.wantsPlay = false;
     clearWaitingSyncTimer();
     if (isExternalAudioActive()) externalAudio.pause();
@@ -817,6 +1003,9 @@ video.addEventListener('volumechange', () => {;globalThis.BoltDiag?.trace("BOLT_
 });
 
 video.addEventListener('seeking', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_ADDEVENTLISTENER_SEEKING_CALL_01");
+    playbackTelemetry.frames = null;
+    playbackTelemetry.videoWaitAt = null;
+    playbackTelemetry.driftAdjusting = false;
     if (playbackGuard.reloading) return;
     if (isExternalAudioActive()) externalAudio.pause();
     setPlayerSyncing(true);
@@ -845,6 +1034,7 @@ video.addEventListener('seeked', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLA
 });
 
 video.addEventListener('waiting', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_ADDEVENTLISTENER_WAITING_CALL_01");
+    observeVideoWaitStart();
     if (playbackGuard.reloading || playbackGuard.pending) return;
     if (isExternalAudioActive()) externalAudio.pause();
     clearWaitingSyncTimer();
@@ -862,16 +1052,32 @@ video.addEventListener('waiting', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PL
 
 externalAudio.addEventListener('waiting', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_ADDEVENTLISTENER_WAITING_CALL_02");
     if (!video.paused && !video.seeking && !externalAudio.seeking && isExternalAudioActive() && !playbackGuard.pending && externalAudio.readyState < 3) {
+        playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_WAITING', 'warning', {
+            ready_state: externalAudio.readyState, buffer_seconds: contiguousBufferedAhead(externalAudio, video.currentTime),
+            drift_ms: (externalAudio.currentTime - video.currentTime) * 1000
+        }, 5000);
         recoverPlayback('external audio waiting');
     }
 });
 externalAudio.addEventListener('error', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_ADDEVENTLISTENER_ERROR_CALL_01");
+    if (isExternalAudioActive() && externalAudio.error) {
+        playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_MEDIA_ERROR', 'error', {
+            media_error_code: externalAudio.error.code, ready_state: externalAudio.readyState
+        }, 5000);
+    }
     if (!playbackGuard.pending && audioSyncComplete && isExternalAudioActive() && externalAudio.error?.code === 2 && playbackGuard.wantsPlay) {
         recoverPlayback('external audio network error');
     }
 });
 
 video.addEventListener('playing', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_ADDEVENTLISTENER_PLAYING_CALL_01");
+    observeVideoWaitEnd();
+    if (playbackGuard.open && !playbackTelemetry.hasPlayed) {
+        playbackTelemetry.hasPlayed = true;
+        playerDiag('BOLT_PLAYBACK_VIDEO_PLAYING', 'info', {
+            duration_ms: performance.now() - playbackTelemetry.startedAt
+        });
+    }
     clearWaitingSyncTimer();
     if (playbackGuard.pending) return;
     if (audioSyncComplete) {
@@ -881,6 +1087,34 @@ video.addEventListener('playing', () => {;globalThis.BoltDiag?.trace("BOLT_JS_PL
         snapSync();
         playExternalAudioOnce(audioSelectionToken);
     }
+});
+
+// Native media errors and stalled fetch events are distinct from a
+// paused playback clock; the HTTP diagnostics cannot see these browser events.
+video.addEventListener('error', () => {
+    if (video.error) playerDiag(video.getAttribute('data-drive-id') ?
+        'BOLT_PLAYBACK_DRIVE_VIDEO_MEDIA_ERROR' : 'BOLT_PLAYBACK_LOCAL_VIDEO_MEDIA_ERROR',
+        'error', { media_error_code: video.error.code }, 5000);
+});
+video.addEventListener('stalled', () => {
+    if (playbackTelemetry.hasPlayed && !video.paused && !video.ended && !video.seeking && !document.hidden) {
+        playerDiag('BOLT_PLAYBACK_VIDEO_FETCH_STALLED', 'warning', {
+            buffer_seconds: contiguousBufferedAhead(video)
+        }, 10000);
+    }
+});
+externalAudio.addEventListener('stalled', () => {
+    if (isExternalAudioActive() && !video.paused && !video.ended && !video.seeking && !document.hidden) {
+        playerDiag('BOLT_PLAYBACK_EXTERNAL_AUDIO_FETCH_STALLED', 'warning', {
+            ready_state: externalAudio.readyState, buffer_seconds: contiguousBufferedAhead(externalAudio, video.currentTime)
+        }, 10000);
+    }
+});
+document.addEventListener('visibilitychange', () => {
+    playbackTelemetry.frames = null;
+    playbackTelemetry.videoWaitAt = null;
+    playbackTelemetry.overlay = null;
+    playbackTelemetry.driftAdjusting = false;
 });
 
 if (controls) {
@@ -924,7 +1158,9 @@ wrapper.addEventListener('focusin', (e) => {;globalThis.BoltDiag?.trace("BOLT_JS
 function openPlayer(filename, driveId = null, audioId = null, audioLang = null, preserveAudioLanguage = false) {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_OPENPLAYER_CALL_01");
     cancelPlaybackGuard(true);
     playbackGuard.open = true;
+    resetPlaybackTelemetry();
     globalThis.BoltDiag?.beginPlayback();
+    globalThis.BoltDiag?.event(driveId ? 'BOLT_PLAYBACK_DRIVE_OPENED' : 'BOLT_PLAYBACK_LOCAL_OPENED', 'info');
     // When moving inside the player playlist, keep the language/audio selection
     // from the video that just finished or from the currently playing video.
     // A fresh click from the Library still starts with its explicit language
@@ -1053,7 +1289,9 @@ function openPlayer(filename, driveId = null, audioId = null, audioLang = null, 
 }
 
 function closePlayer() {;globalThis.BoltDiag?.trace("BOLT_JS_PLAYER_PLAYER_CLOSEPLAYER_CALL_01");
+    playerDiag('BOLT_PLAYBACK_CLOSED', 'info', { duration_ms: performance.now() - playbackTelemetry.startedAt });
     playbackGuard.open = false;
+    resetPlaybackTelemetry();
     globalThis.BoltDiag?.endPlayback();
     cancelPlaybackGuard(true);
     video.pause();

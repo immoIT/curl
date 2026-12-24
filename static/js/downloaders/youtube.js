@@ -15,6 +15,8 @@ function fetchYoutubeInfo() {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_YO
 
     if(!url) return showToast('Please enter a YouTube URL', 'warning');
 
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_YOUTUBE_METADATA_REQUESTED', 'info');
+    const metadataStartedAt = Date.now();
     loading.classList.remove('d-none');
     infoArea.classList.add('d-none');
     fetchBtn.disabled = true;
@@ -27,6 +29,7 @@ function fetchYoutubeInfo() {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_YO
     .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_YOUTUBE_FETCHYOUTUBEINFO_THEN_CALL_01"), r.json()))
     .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_YOUTUBE_FETCHYOUTUBEINFO_THEN_CALL_02");
         if (data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_YOUTUBE_METADATA_RECEIVED', 'info', {duration_ms: Date.now() - metadataStartedAt});
             document.getElementById('ytThumb').src = data.thumbnail;
             document.getElementById('ytTitle').innerText = data.title;
             document.getElementById('ytDur').innerText = data.duration;
@@ -54,6 +57,7 @@ function fetchYoutubeInfo() {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_YO
             
             infoArea.classList.remove('d-none');
         } else {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_YOUTUBE_METADATA_REJECTED', 'warning', {duration_ms: Date.now() - metadataStartedAt});
             showToast("Error: " + data.error, 'danger');
         }
     })
@@ -65,6 +69,8 @@ function fetchYoutubeInfo() {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_YO
 }
 
 async function performYoutubeDownload(url, resolution) {;globalThis.BoltDiag?.trace("BOLT_JS_DOWNLOADERS_YOUTUBE_PERFORMYOUTUBEDOWNLOAD_CALL_01");
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_YOUTUBE_REQUESTED', 'info');
+    const startedAt = Date.now();
     try {
         const res = await fetch('/youtube/download_and_upload', {
             method: 'POST',
@@ -73,7 +79,11 @@ async function performYoutubeDownload(url, resolution) {;globalThis.BoltDiag?.tr
         });
 
         const data = await res.json();
-        if (!data.success) throw new Error(data.error);
+        if (!data.success) {
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_YOUTUBE_REQUEST_REJECTED', 'warning', {status: res.status, duration_ms: Date.now() - startedAt});
+            throw new Error(data.error);
+        }
+        globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_YOUTUBE_REQUEST_ACCEPTED', 'info', {status: res.status, duration_ms: Date.now() - startedAt});
 
     } catch (e) {;globalThis.BoltDiag?.failure("BOLT_JS_DOWNLOADERS_YOUTUBE_PERFORMYOUTUBEDOWNLOAD_EXC_01", e);
         hideYtLine();
