@@ -22,7 +22,7 @@ function mock(){
       const body=JSON.parse(init.body);
       if(u.pathname.endsWith('/answerCallbackQuery')){acks.push(body.callback_query_id);return Response.json({ok:true});}
       if(u.pathname.endsWith('/sendMessage')){
-          if(body.text.startsWith("Bolt Server Control Panel")){menus.push(body);return Response.json({ok:true,result:{message_id:54+menus.length}});}
+          if(body.text==="─".repeat(48)){menus.push(body);return Response.json({ok:true,result:{message_id:54+menus.length}});}
           welcomes.push(body);return Response.json({ok:true,result:{message_id:80+welcomes.length}});
       }
       if(u.pathname.endsWith('/deleteMessage')){deletes.push(body.message_id);return Response.json({ok:true,result:true});}
@@ -157,7 +157,7 @@ test('API redirects fail closed and do not leak credentials',async()=>{
  assert.equal(m.dispatches.length,0);
 });
 
-test('colored two-column menu; plain text cannot execute',async()=>{
+test('full-width native button rows, no title/subtitle; plain text cannot execute',async()=>{
  const m=mock();
  assert.equal(await (await m.command(101,"/start")).text(),"OK");
  assert.equal(m.welcomes.length,1);
@@ -167,8 +167,10 @@ test('colored two-column menu; plain text cannot execute',async()=>{
  assert.equal(m.dispatches.length,0);
  assert.equal("reply_markup" in open,false);
  assert.deepEqual(m.menus[0].reply_markup.inline_keyboard,[
-  [{text:"Start Server",callback_data:"bolt:start",style:"success"},{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
-  [{text:"Server Status",callback_data:"bolt:status",style:"primary"},{text:"Server Link",callback_data:"bolt:link"}]
+  [{text:"Start Server",callback_data:"bolt:start",style:"success"}],
+  [{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
+  [{text:"Server Status",callback_data:"bolt:status",style:"primary"}],
+  [{text:"Server Link",callback_data:"bolt:link"}]
  ]);
  assert.equal("keyboard" in m.menus[0].reply_markup,false);
  assert.equal(adminMessage(msg(111,"Start Server"),env),"ignore");
@@ -329,5 +331,6 @@ test('cleared chat does not depend on editing a hidden panel',async()=>{
  assert.equal(await m.state.get("panel_id"),55);
  assert.deepEqual(m.deletes,[999]);
  assert.equal(m.welcomeEdits.length,0);
- assert.equal(m.menus[0].reply_markup.inline_keyboard.every(row=>row.length===2),true);
+ assert.equal(m.menus[0].reply_markup.inline_keyboard.every(row=>row.length===1),true);
+ assert.equal(m.menus[0].text,"─".repeat(48));
 });
