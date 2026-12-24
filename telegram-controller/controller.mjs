@@ -13,38 +13,49 @@ const WAIT_DISPATCH_MS = 10 * 60 * 1000;
 const ACTIVE = new Set(["queued", "in_progress", "requested", "waiting", "pending"]);
 const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
 const MENU_BUTTONS=Object.freeze({
-    "bolt:start":"startserver",
-    "bolt:stop":"stopserver",
+    "bolt:start":"startmenu",
+    "bolt:stop":"stopmenu",
     "bolt:status":"status",
-    "bolt:link":"link"
+    "bolt:link":"link",
+    "bolt:confirm-start":"startserver",
+    "bolt:confirm-stop":"stopserver",
+    "bolt:home":"home"
 });
 const WELCOME="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below.";
+// Telegram requires nonempty message text; this blank braille cell preserves the buttons.
+const PANEL_TEXT="\u2800";
+const button=(text,callback_data,style)=>({text,callback_data,...(style?{style}:{})});
 const CONTROLS=[
-    [{text:"Start Server",callback_data:"bolt:start",style:"success"},
-     {text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
-    [{text:"Server Status",callback_data:"bolt:status",style:"primary"},
-     {text:"Server Link",url:WORKER}]
+    [button("Start Server","bolt:start","success")],
+    [button("Stop Server","bolt:stop","danger")],
+    [button("Server Status","bolt:status","primary")],
+    [button("Server Link","bolt:link")]
 ];
-function panelMarkup(result="") {
+const BACK=[button("Back to Main Menu","bolt:home","primary")];
+const MENU={inline_keyboard:CONTROLS};
+function panelMarkup(result="",view="status") {
+    if (view==="home") return MENU;
     const rows=[];
     for (const line of result.split("\n")) {
         const value=line.trim();
         if (!value || value===WORKER) continue;
-        // Result labels are inert native buttons. Keep them legible on mobile.
         const words=value.split(/\s+/); let label="";
         for (const word of words) {
-            if (label && (label+" "+word).length>44) { rows.push(label); label=word; }
+            if (label && (label+" "+word).length>48) { rows.push(label); label=word; }
             else label+=(label?" ":"")+word;
         }
         if(label) rows.push(label);
     }
     const resultRows=rows.slice(0,10).map(text=>{
-        const style=/^Worker: online/i.test(text)?"success":/^Worker: offline|^error|^GitHub.*rejected|^Session expired/i.test(text)?"danger":/^Actions:/i.test(text)?"primary":null;
+        const style=/^Worker: online|^Start requested|^Server stopped/i.test(text)?"success":/^Worker: offline|^error|^GitHub.*rejected|^Session expired/i.test(text)?"danger":/^Actions:/i.test(text)?"primary":null;
         return [{text,disabled:{},...(style?{style}:{})}];
     });
-    return {inline_keyboard:[...resultRows,...CONTROLS]};
+    const options=view==="start"?[[button("Confirm Start Server","bolt:confirm-start","success")]]:
+        view==="stop"?[[button("Confirm Stop Server","bolt:confirm-stop","danger")]]:
+        view==="link"?[[{text:"Open Server Website",url:WORKER,style:"primary"}]]:
+        [[button("Refresh Server Status","bolt:status","primary")]];
+    return {inline_keyboard:[...resultRows,...options,BACK]};
 }
-const MENU=panelMarkup();
 
 class GitHubError extends Error {
     constructor(status) { super("GitHub API HTTP " + status); this.status = status; }
@@ -189,32 +200,49 @@ export class BoltController {
     }
     async updatePanel(text) {
         const id=await this.storage.get("panel_id");
-        if (!safeId(id)) return false;
+        const view=await this.storage.get("panel_view")||"home";
+        if (!safeId(id)||view==="home"||view==="link") return false;
+        const markup=panelMarkup(text,view);
+        await this.storage.put("panel_markup",markup);
         const result=await telegramApi(this.env,"editMessageReplyMarkup",{
-            chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,reply_markup:panelMarkup(text)
+            chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,reply_markup:markup
         });
         if (result.missing) await this.storage.delete("panel_id");
         return result.ok;
     }
+    async reschedule() {
+        const times=[await this.storage.get("welcome_due"),await this.storage.get("monitor_due")].filter(Number.isFinite);
+        if (times.length) await this.storage.setAlarm(Math.max(Date.now()+1,Math.min(...times)));
+        else await this.storage.deleteAlarm();
+    }
     async welcome() {
-        const id=await this.storage.get("panel_id");
+        const previous=await this.storage.get("panel_id");
+        const now=Date.now();
+        // Preserve the pre-existing session alarm during migration.
+        const s=await this.storage.get("session");
+        if(s&&!s.ended&&!Number.isFinite(await this.storage.get("monitor_due"))) {
+            const existing=await this.storage.getAlarm();
+            await this.storage.put("monitor_due",Math.min(existing||now+INTERVAL,s.deadline));
+        }
+        await this.storage.put("panel_view","home");
+        await this.storage.put("panel_markup",MENU);
+        const body={chat_id:this.env.TELEGRAM_ADMIN_ID,text:WELCOME,
+            parse_mode:"HTML",link_preview_options:{is_disabled:true},reply_markup:MENU};
+        let id=previous;
         if (safeId(id)) {
-            const result=await telegramApi(this.env,"editMessageText",{
-                chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,text:WELCOME,
-                parse_mode:"HTML",link_preview_options:{is_disabled:true},reply_markup:MENU
-            });
-            if (result.ok || !result.missing) return new Response("OK");
-            await this.storage.delete("panel_id");
+            const result=await telegramApi(this.env,"editMessageText",{...body,message_id:id});
+            if (!result.ok && !result.missing) return new Response("OK");
+            if(result.missing) {await this.storage.delete("panel_id");id=null;}
         }
-        const result=await telegramApi(this.env,"sendMessage",{
-            chat_id:this.env.TELEGRAM_ADMIN_ID,text:WELCOME,
-            parse_mode:"HTML",link_preview_options:{is_disabled:true},reply_markup:MENU
-        });
-        if (result.ok && safeId(result.result?.message_id)) {
-            await this.storage.put("panel_id",result.result.message_id);
-            return new Response("OK");
+        if (!safeId(id)) {
+            const result=await telegramApi(this.env,"sendMessage",body);
+            if (!result.ok || !safeId(result.result?.message_id)) return new Response("OK");
+            id=result.result.message_id;
+            await this.storage.put("panel_id",id);
         }
-        // No repeated send on uncertain transport: the next explicit /start can reopen if needed.
+        // Hide just the greeting after five seconds while preserving current buttons.
+        await this.storage.put("welcome_due",Date.now()+5000);
+        await this.reschedule();
         return new Response("OK");
     }
     async reply(text) {
@@ -226,7 +254,11 @@ export class BoltController {
             const update=await request.json();
             if (new URL(request.url).pathname==="/panel") {
                 if (String(update.admin_id)!==String(this.env.TELEGRAM_ADMIN_ID)) return new Response("Forbidden",{status:403});
-                if (update.action==="set" && safeId(update.message_id)) await this.storage.put("panel_id",update.message_id);
+                if (update.action==="set" && safeId(update.message_id)) {
+                    await this.storage.put("panel_id",update.message_id);
+                    await this.storage.put("panel_view","home");
+                    await this.storage.put("panel_markup",MENU);
+                }
                 else if (update.action!=="get") return new Response("Bad request",{status:400});
                 return Response.json({message_id:(await this.storage.get("panel_id"))||null});
             }
@@ -246,12 +278,20 @@ export class BoltController {
                     message_id:id,reply_markup:{inline_keyboard:[]}});
             }
             if (!safeId(current)) await this.storage.put("panel_id",id);
+            const view=command==="home"?"home":command==="startmenu"?"start":command==="stopmenu"?"stop":command==="link"?"link":"status";
+            // Only an option visible in its current submenu may mutate server state.
+            const previousView=await this.storage.get("panel_view")||"home";
+            if ((command==="startserver"&&previousView!=="start")||(command==="stopserver"&&previousView!=="stop"))
+                return new Response("OK");
+            const synthetic=update.update_id<0;
+            if(synthetic&&command!=="status") return new Response("OK");
+            if(!synthetic) await this.storage.put("panel_view",view);
             this.webhookReply=[];
             let reply;
             try {
                 if (command==="startserver") await this.start();
                 else if (command==="stopserver") await this.stop();
-                else if (command==="status" || command==="link") await this.status(command==="link");
+                else if (["status","startmenu","stopmenu"].includes(command)) await this.status(false);
             } catch (e) {
                 console.warn("BOLT_TG_COMMAND_ERROR",e instanceof GitHubError?"github_http_"+e.status: e instanceof TypeError?"type_error":e?.name==="TimeoutError"?"timeout":"other");
                 await this.reply(e instanceof GitHubError?"GitHub API error: HTTP "+e.status:"Unable to confirm action. Refresh status.");
@@ -259,30 +299,48 @@ export class BoltController {
                 reply=this.webhookReply.join("\n");
                 this.webhookReply=null;
             }
+            const markup=panelMarkup(reply,view);
+            if(!synthetic) await this.storage.put("panel_markup",markup);
             return Response.json({method:"editMessageReplyMarkup",chat_id:this.env.TELEGRAM_ADMIN_ID,
-                message_id:id,reply_markup:panelMarkup(reply)});
+                message_id:id,reply_markup:markup});
         });
     }
     async save(s) { await this.storage.put("session",s); }
     async schedule(s) {
-        await this.storage.setAlarm(Math.min(Date.now()+INTERVAL,s.deadline));
+        await this.storage.put("monitor_due",Math.min(Date.now()+INTERVAL,s.deadline));
+        await this.reschedule();
     }
     async finish(s, text) {
         s.ended=true;
         await this.save(s);
-        await this.storage.deleteAlarm();
+        await this.storage.delete("monitor_due");
+        await this.reschedule();
         if (text) await this.reply(text);
     }
     async start() {
         const old=await this.storage.get("session");
-        if (old && !old.ended && Date.now()<old.deadline) {
-            await this.reply("Session already running");
-            return;
-        }
+        // The saved deadline alone is not proof that a server is still running.
         const active=await activeRuns(this.env);
         if (active.length) {
-            await this.reply("Server already running");
+            await this.reply(old&&!old.ended&&old.stopping?"Server stopping. Refresh status.":"Session already running\nActions: "+active[0].status);
             return;
+        }
+        if (old&&!old.ended) {
+            const run=await this.resolveRun(old);
+            if (run&&ACTIVE.has(run.status)) {
+                await this.reply("Session already running\nActions: "+run.status);
+                return;
+            }
+            if (!run&&!old.stopping&&Date.now()-old.dispatchAt<=WAIT_DISPATCH_MS) {
+                await this.reply("Checking previous start request");
+                return;
+            }
+            if (run&&run.status!=="completed") {
+                await this.reply("Previous run status unknown. Refresh status.");
+                return;
+            }
+            // Confirmed terminal run or expired unmatched dispatch: retire stale state.
+            await this.finish(old);
         }
         const now=Date.now();
         const s={id:crypto.randomUUID().replace(/-/g,""),deadline:now+MAX_MS,
@@ -350,7 +408,8 @@ export class BoltController {
             if (s.runId || s.requestKey) await this.schedule(s);
             else await this.finish(s);
         } else {
-            await this.storage.deleteAlarm();
+            await this.storage.delete("monitor_due");
+            await this.reschedule();
         }
         await this.reply(accepted ? "Stop requested for "+accepted+" Bolt run(s)."+(errors?" Some cancellations failed; use Server Status.":" Use Server Status to confirm stopped.") :
             (errors?"Stop failed. Check status.":"Server not active. Recovery disabled."));
@@ -360,14 +419,31 @@ export class BoltController {
         const [runs,h]=await Promise.all([listRuns(this.env),health()]);
         const latest=runs.find(r=>ACTIVE.has(r.status)) || runs[0];
         const s=await this.storage.get("session");
+        const managedActive=s&&!s.ended&&latest&&ACTIVE.has(latest.status)&&!s.stopping;
         const out="Worker: "+h+"\nActions: "+(latest?latest.status+(latest.conclusion?"/"+latest.conclusion:""):"no run")+
-                (s&&!s.ended?"\nRemaining: "+remaining(s)+"\nExpires: "+exactExpiry(s)+"\nRecovery: "+(s.attempts>1?"used":"available"):"")+"\n"+WORKER;
+                (managedActive?"\nRemaining: "+remaining(s)+"\nExpires: "+exactExpiry(s)+"\nRecovery: "+(s.attempts>1?"used":"available"):"")+"\n"+WORKER;
         await this.reply(out);
     }
     async alarm() {
         return this.serial(async()=>{
+            const due=await this.storage.get("welcome_due");
+            const monitor=await this.storage.get("monitor_due");
+            if (Number.isFinite(due)&&due<=Date.now()) {
+                const id=await this.storage.get("panel_id");
+                if(safeId(id)) {
+                    const markup=await this.storage.get("panel_markup")||MENU;
+                    const result=await telegramApi(this.env,"editMessageText",{
+                        chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,text:PANEL_TEXT,reply_markup:markup
+                    });
+                    if(result.missing) await this.storage.delete("panel_id");
+                    if(!result.ok&&!result.missing) {
+                        await this.storage.put("welcome_due",Date.now()+5000);
+                    } else await this.storage.delete("welcome_due");
+                } else await this.storage.delete("welcome_due");
+                if(!Number.isFinite(monitor)||monitor>Date.now()) {await this.reschedule();return;}
+            }
             const s=await this.storage.get("session");
-            if (!s || s.ended) return;
+            if (!s || s.ended) {await this.storage.delete("monitor_due");await this.reschedule();return;}
             if (Date.now()>=s.deadline) {
                 s.stopping=true;
                 await this.save(s);
