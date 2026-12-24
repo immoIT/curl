@@ -108,11 +108,12 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
     renderSkeleton();
     const startTime = Date.now();
 
-    fetch(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`)
-    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_01"), r.json()))
+    fetch(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`, {cache: 'no-store'})
+    .then(r => { globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_01"); if (!r.ok) throw new Error('Drive library unavailable'); return r.json(); })
     .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_02");
         if (reqSeq !== libraryFetchSeq) return;
-        libraryFilesCache = Array.isArray(data.files) ? data.files : [];
+        if (data.success === false || !Array.isArray(data.files)) throw new Error('Invalid Drive library response');
+        libraryFilesCache = data.files;
         window.currentLibraryFiles = libraryFilesCache;
 
         const delay = Math.max(0, 300 - (Date.now() - startTime));
@@ -126,6 +127,8 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
     .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CATCH_REJECT_01", err);
         if (reqSeq !== libraryFetchSeq) return;
         isLibraryFetching = false;
+        libraryFilesCache = null;
+        window.currentLibraryFiles = [];
         c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${currentLibraryPage}, true); return false;">Retry</a></div>`;
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
     });
@@ -396,3 +399,8 @@ function setupSubtitleUpload() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIB
         });
     }
 }
+
+// Refresh on return to the tab; another server may have changed the same Drive.
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !isLibraryFetching) loadSavedFiles(currentLibraryPage, true);
+});
