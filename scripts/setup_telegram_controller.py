@@ -144,21 +144,27 @@ def register(path):
              [{"text":"Server Status","callback_data":"bolt:status","style":"primary"},
               {"text":"Server Link","callback_data":"bolt:link"}]]
     keyboard={"inline_keyboard":buttons}
-    panel_id=current.get("message_id")
-    if isinstance(panel_id,int) and panel_id>0:
-        edited=telegram(token,"editMessageText",{"chat_id":admin_id,"message_id":panel_id,
-            "text":"Bolt Server","reply_markup":keyboard})
-        if edited is None:
-            panel_id=None
-    if not isinstance(panel_id,int) or panel_id<=0:
-        message=telegram(token,"sendMessage",{"chat_id":admin_id,
-             "text":"Bolt Server","reply_markup":keyboard})
-        if message.get("chat",{}).get("id")!=admin_id or not isinstance(message.get("message_id"),int):
-            raise SetupError("Control panel delivery could not be confirmed")
-        panel_id=message["message_id"]
+    previous_panel_id=current.get("message_id")
+    # A previous panel can be invisible after a user clears history for themselves.
+    # Deliver the replacement before retiring the proven former bot panel.
+    message=telegram(token,"sendMessage",{"chat_id":admin_id,
+        "text":"Bolt Server Control Panel\nChoose an option to manage your server session.",
+        "reply_markup":keyboard})
+    if message.get("chat",{}).get("id")!=admin_id or not isinstance(message.get("message_id"),int):
+        raise SetupError("Control panel delivery could not be confirmed")
+    panel_id=message["message_id"]
     result=controller_request(data,panel_url,{"action":"set","admin_id":admin_id,"message_id":panel_id})
     if result.get("message_id")!=panel_id:
         raise SetupError("Control panel registration failed")
+    if isinstance(previous_panel_id,int) and previous_panel_id>0 and previous_panel_id!=panel_id:
+        try:
+            telegram(token,"deleteMessage",{"chat_id":admin_id,"message_id":previous_panel_id})
+        except SetupError:
+            try:
+                telegram(token,"editMessageReplyMarkup",{"chat_id":admin_id,"message_id":previous_panel_id,
+                    "reply_markup":{"inline_keyboard":[]}})
+            except SetupError:
+                print("Previous menu unavailable; new panel is registered")
     print("Telegram menu panel registered")
     print("Telegram controller webhook and commands configured")
     # Synthetic status callback is authenticated and read-only, never sent to Telegram.
