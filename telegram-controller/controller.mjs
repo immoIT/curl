@@ -43,7 +43,11 @@ function adminMessage(update, env) {
     return match ? match[1].toLowerCase() : "help";
 }
 async function timedFetch(url, init={}) {
-    return fetch(url, {...init, signal: AbortSignal.timeout(12000), redirect:"error"});
+    // Older Workers compatibility dates reject the "error" mode before making a request.
+    // Manual mode plus explicit failure preserves the no-redirect credential boundary.
+    const response=await fetch(url,{...init,signal:AbortSignal.timeout(12000),redirect:"manual"});
+    if ([301,302,303,307,308].includes(response.status)) throw new Error("Upstream redirect rejected");
+    return response;
 }
 async function github(env, path, method="GET", body) {
     const res = await timedFetch(API + path, {
@@ -153,6 +157,7 @@ export class BoltController {
                 else if (command==="status" || command==="link") await this.status(command==="link");
                 else await this.reply(HELP);
             } catch (e) {
+                console.warn("BOLT_TG_COMMAND_ERROR",e instanceof GitHubError?"github_http_"+e.status: e instanceof TypeError?"type_error":e?.name==="TimeoutError"?"timeout":"other");
                 await this.reply(e instanceof GitHubError ? "GitHub API error: HTTP "+e.status+". Check controller token permissions." : "Command could not be confirmed. Use /status before retrying.");
             } finally {
                 reply=this.webhookReply.join("\n");
