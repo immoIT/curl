@@ -9,46 +9,49 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Diagnose bot delivery without changing webhook or server
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Observe controller request outcomes without exposing data
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
-          BOLT_GITHUB_TOKEN: ${{ secrets.BOLT_GITHUB_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          python3 - <<'PY'
-          import os, json, urllib.request, urllib.error, re, time
-          bot=os.environ['TELEGRAM_BOT_TOKEN']
-          admin=os.environ['TELEGRAM_ADMIN_ID']
-          def request(url, data=None, headers=None):
-              try:
-                  req=urllib.request.Request(url, data=None if data is None else json.dumps(data).encode(), headers=headers or {})
-                  with urllib.request.urlopen(req,timeout=20) as res:
-                      return res.status,json.load(res)
-              except urllib.error.HTTPError as e:
-                  return e.code,{}
-              except Exception as e:
-                  print('Transport error:',type(e).__name__)
-                  return 0,{}
-          def telegram(method,data=None):
-              return request('https://api.telegram.org/bot'+bot+'/'+method, data or {}, {'Content-Type':'application/json'})
-          status, body=telegram('getMe')
-          print('BOT_IDENTITY_HTTP',status,'EXPECTED_BOT',body.get('result',{}).get('username','').lower()=='bsrboltservercontrolbot')
-          status,body=telegram('getWebhookInfo')
-          info=body.get('result',{})
-          error=info.get('last_error_message','')
-          error_status=re.search(r'\b(400|401|403|404|405|408|429|500|502|503|504|522|523|525|526|530)\b',error)
-          print('WEBHOOK_HTTP',status,'URL_MATCH',info.get('url')=='https://tg-control.bsr-builds.workers.dev/telegram','PENDING',info.get('pending_update_count'),'LAST_ERROR_STATUS',error_status.group(1) if error_status else 'none','LAST_ERROR_PRESENT',bool(error),'LAST_ERROR_AGE_SECONDS',max(0,int(time.time())-info.get('last_error_date',int(time.time()))))
-          status,body=telegram('getChat',{'chat_id':admin})
-          chat=body.get('result',{})
-          admin_ok=chat.get('type')=='private' and str(chat.get('id'))==admin
-          print('ADMIN_CHAT_HTTP',status,'ADMIN_CHAT_MATCH',admin_ok)
-          if admin_ok:
-              status,body=telegram('sendMessage',{'chat_id':admin,'text':'Bolt controller diagnostic: Telegram bot outbound delivery verified.'})
-              print('TELEGRAM_SEND_HTTP',status,'SEND_OK',body.get('ok') is True)
-          else:
-              print('TELEGRAM_SEND_SKIPPED_ADMIN_NOT_VERIFIED')
-          status,body=request('https://tg-control.bsr-builds.workers.dev/healthz')
-          print('WORKER_HEALTH_HTTP',status,'SERVICE_MATCH',body.get('service')=='bolt-telegram-controller')
-          status,body=request('https://api.github.com/repos/immoIT/curl/actions/workflows/server.yml/runs?event=workflow_dispatch&per_page=1',headers={'Authorization':'Bearer '+os.environ['BOLT_GITHUB_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10','User-Agent':'Bolt-controller-diagnostics'})
-          print('GITHUB_LIST_HTTP',status,'LIST_OK',isinstance(body.get('workflow_runs'),list))
+          set -euo pipefail
+          umask 077
+          export CLOUDFLARE_ACCOUNT_ID="$(PYTHONPATH=scripts python3 -c 'import os; from bolt_deploy_worker import find_account; print(find_account(os.environ["CLOUDFLARE_API_TOKEN"],os.environ.get("CLOUDFLARE_ACCOUNT_ID","")))')"
+          output="$RUNNER_TEMP/bolt-controller-tail"
+          errors="$RUNNER_TEMP/bolt-controller-tail-error"
+          trap 'rm -f "$output" "$errors"' EXIT
+          echo "Installing tail client"
+          npx --yes wrangler@latest --version >/dev/null
+          echo "Starting 75 second controller observation"
+          set +e
+          timeout --signal=INT 75s npx --yes wrangler@latest tail tg-control --format=json --config telegram-controller/wrangler.toml >"$output" 2>"$errors"
+          rc=$?
+          set -e
+          echo "TAIL_EXIT $rc"
+          python3 - "$output" "$errors" <<'PY'
+          import json,sys,re
+          data=open(sys.argv[1]).read()
+          stderr=open(sys.argv[2]).read()
+          if stderr:
+              print('TAIL_ERROR_PRESENT True; authentication_error',bool(re.search(r'authenticat|permission|unauthorized|forbidden',stderr,re.I)))
+          decoder=json.JSONDecoder()
+          pos=0; count=0
+          while pos<len(data):
+              start=data.find('{',pos)
+              if start<0:break
+              try: obj,end=decoder.raw_decode(data,start)
+              except ValueError: pos=start+1;continue
+              pos=end
+              if not isinstance(obj,dict) or 'event' not in obj:continue
+              request=obj.get('event',{}).get('request',{})
+              response=obj.get('event',{}).get('response',{})
+              from urllib.parse import urlsplit
+              path=urlsplit(request.get('url','')).path
+              if path not in ('/telegram','/healthz'):continue
+              count+=1
+              print('TAIL_REQUEST',request.get('method'),path,'OUTCOME',obj.get('outcome'),'HTTP_STATUS',response.get('status'),'EXCEPTION_COUNT',len(obj.get('exceptions',[])))
+          print('TAIL_MATCH_COUNT',count)
           PY
