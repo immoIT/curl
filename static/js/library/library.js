@@ -67,6 +67,16 @@ function triggerSubtitleUpload(fileId) {;globalThis.BoltDiag?.trace("BOLT_JS_LIB
     document.getElementById('librarySubFileInput').click();
 }
 
+function setDriveLibraryStatus(state) {
+    const status = document.getElementById('driveConnectionStatus');
+    if (!status) return;
+    const labels = {loading: ['secondary', 'Drive checking'], connected: ['success', 'Drive connected'], error: ['danger', 'Drive unavailable']};
+    const [color, label] = labels[state] || labels.error;
+    status.className = 'badge rounded-pill bg-' + color;
+    status.textContent = label;
+    status.title = state === 'connected' ? 'Library refreshed ' + new Date().toLocaleTimeString() : label;
+}
+
 function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CALL_01");
     currentLibraryPage = Math.max(1, page || 1);
 
@@ -103,17 +113,20 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
 
     if (isLibraryFetching && !forceRefresh) return;
     isLibraryFetching = true;
+    setDriveLibraryStatus('loading');
     const reqSeq = ++libraryFetchSeq;
 
     renderSkeleton();
     const startTime = Date.now();
 
-    fetch(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`)
-    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_01"), r.json()))
+    fetch(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`, {cache: 'no-store'})
+    .then(r => { globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_01"); if (!r.ok) throw new Error('Drive library unavailable'); return r.json(); })
     .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_02");
         if (reqSeq !== libraryFetchSeq) return;
-        libraryFilesCache = Array.isArray(data.files) ? data.files : [];
+        if (data.success === false || !Array.isArray(data.files)) throw new Error('Invalid Drive library response');
+        libraryFilesCache = data.files;
         window.currentLibraryFiles = libraryFilesCache;
+        setDriveLibraryStatus('connected');
 
         const delay = Math.max(0, 300 - (Date.now() - startTime));
         setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_SETTIMEOUT_CALL_01");
@@ -126,6 +139,9 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globa
     .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CATCH_REJECT_01", err);
         if (reqSeq !== libraryFetchSeq) return;
         isLibraryFetching = false;
+        libraryFilesCache = null;
+        window.currentLibraryFiles = [];
+        setDriveLibraryStatus('error');
         c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${currentLibraryPage}, true); return false;">Retry</a></div>`;
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
     });
@@ -431,3 +447,8 @@ async function renameLibraryItem(button) {
         button.disabled = false;
     }
 }
+
+// Refresh on return to the tab; another server may have changed the same Drive.
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !isLibraryFetching) loadSavedFiles(currentLibraryPage, true);
+});

@@ -1603,13 +1603,13 @@ def list_files_route():
         _operation_end("BOLT_DRIVE_LIBRARY_LIST_UNAVAILABLE", diag_started, "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_01", "error")
         logger.error("list_files: service unavailable")
-        return jsonify({'files': [], 'total_pages': 0})
+        return jsonify({'success': False, 'files': [], 'total_pages': 0, 'error': 'Drive library unavailable'}), 503
     root_folder_id = get_or_create_downloads_folder()
     if not root_folder_id:
         _operation_end("BOLT_DRIVE_LIBRARY_ROOT_MISSING", diag_started, "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_02", "error")
         logger.error("list_files: root folder not found")
-        return jsonify({'files': [], 'total_pages': 0})
+        return jsonify({'success': False, 'files': [], 'total_pages': 0, 'error': 'Drive library unavailable'}), 503
     locked_folders = get_locked_folders() if is_locked_param else []
     api_pages = 0
     try:
@@ -1643,7 +1643,7 @@ def list_files_route():
         _bolt_diag.exception("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_03")
         logger.error("list_files API error (see structured diagnostics)")
-        return jsonify({'files': [], 'total_pages': 0})
+        return jsonify({'success': False, 'files': [], 'total_pages': 0, 'error': 'Drive library unavailable'}), 503
     def natural_sort_key(value):
         """Sort names alphabetically while keeping numbered seasons/episodes in numeric order.
 
@@ -1726,6 +1726,7 @@ def list_files_route():
     _operation_end("BOLT_DRIVE_LIBRARY_LIST_COMPLETED", diag_started, "info", item_count=len(visible_files), page_count=api_pages)
     logger.info(f"list_files: fetched all items={len(visible_files)}, pages={total_pages}")
     return jsonify({
+        'success': True,
         'files': visible_files,
         'page': 1,
         'total_pages': total_pages,
