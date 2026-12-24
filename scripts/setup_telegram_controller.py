@@ -86,6 +86,23 @@ def prepare(path):
         json.dump(data,f)
     print(account) # captured by the workflow; never prints token values.
 
+def controller_request(data,url,body):
+    # Use the same curl client as the successful deploy health probe.
+    # Pass authorization via stdin, not shell arguments or log output. Curl does not follow redirects.
+    settings={"url":url,"request":"POST","data-binary":json.dumps(body),
+              "write-out":"\\n%{http_code}","max-time":"25"}
+    config="\n".join(k+" = "+json.dumps(v) for k,v in settings.items())
+    config+="\nheader = "+json.dumps("Content-Type: application/json")
+    config+="\nheader = "+json.dumps("X-Telegram-Bot-Api-Secret-Token: "+data["TELEGRAM_WEBHOOK_SECRET"])
+    result=subprocess.run(["curl","--silent","--config","-"],input=config,text=True,capture_output=True,timeout=30)
+    raw,_,status=result.stdout.rpartition("\n")
+    if result.returncode or status.strip()!="200":
+        raise SetupError("Authenticated controller request HTTP "+(status.strip() if re.fullmatch(r"\d{3}",status.strip()) else "unavailable"))
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise SetupError("Authenticated controller request returned invalid JSON") from None
+
 def register(path):
     data=json.loads(Path(path).read_text())
     token=data["TELEGRAM_BOT_TOKEN"]
@@ -99,53 +116,43 @@ def register(path):
     chat=telegram(token,"getChat",{"chat_id":admin_id})
     if chat.get("type")!="private" or chat.get("id")!=admin_id:
         raise SetupError("Configured Telegram admin chat could not be verified")
-    # Remove the previous keyboard under the composer before delivering inline controls.
-    telegram(token,"sendMessage",{"chat_id":admin_id,
-         "text":"Control panel moved into the chat.",
-         "reply_markup":{"remove_keyboard":True}})
     buttons=[[{"text":"Start Server","callback_data":"bolt:start","style":"success"},
               {"text":"Stop Server","callback_data":"bolt:stop","style":"danger"}],
              [{"text":"Server Status","callback_data":"bolt:status","style":"primary"},
-              {"text":"Server Link","callback_data":"bolt:link"}]]
+              {"text":"Server Link","url":"https://tg.bsr-builds.workers.dev"}]]
     keyboard={"inline_keyboard":buttons}
-    message=telegram(token,"sendMessage",{"chat_id":admin_id,
-         "text":"BOLT SERVER CONTROL\n\nChoose an action below.\nMaximum session: 5 hours. One bounded recovery.",
-         "reply_markup":keyboard})
-    if message.get("chat",{}).get("id")!=admin_id:
-        raise SetupError("Telegram control panel delivery could not be confirmed")
-    print("Telegram live button panel delivered")
+    welcome="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below."
+    panel_url=WEBHOOK.rsplit("/",1)[0]+"/panel"
+    current=controller_request(data,panel_url,{"action":"get","admin_id":admin_id})
+    panel_id=current.get("message_id")
+    if not isinstance(panel_id,int) or panel_id<=0:
+        message=telegram(token,"sendMessage",{"chat_id":admin_id,
+             "text":welcome,"parse_mode":"HTML","reply_markup":keyboard})
+        if message.get("chat",{}).get("id")!=admin_id or not isinstance(message.get("message_id"),int):
+            raise SetupError("Welcome panel delivery could not be confirmed")
+        panel_id=message["message_id"]
+        result=controller_request(data,panel_url,{"action":"set","admin_id":admin_id,"message_id":panel_id})
+        if result.get("message_id")!=panel_id:
+            raise SetupError("Welcome panel registration failed")
+        print("Telegram welcome panel delivered and registered")
+    else:
+        print("Existing Telegram welcome panel reused")
     print("Telegram controller webhook and commands configured")
-    # Use a negative synthetic update ID, outside the normal Telegram update sequence.
-    # This checks the authenticated Worker-to-Durable-Object command path, not message delivery.
-    admin=int(data["TELEGRAM_ADMIN_ID"])
-    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"Open control panel",
-          "chat":{"id":admin,"type":"private"},"from":{"id":admin}}}
-    # Use the same curl client as the successful deploy health probe.
-    # Pass authorization via stdin, not shell arguments or log output. Curl does not follow redirects.
-    settings={"url":WEBHOOK,"request":"POST","data-binary":json.dumps(body),
-              "write-out":"\\n%{http_code}","max-time":"25"}
-    config="\n".join(k+" = "+json.dumps(v) for k,v in settings.items())
-    config+="\nheader = "+json.dumps("Content-Type: application/json")
-    config+="\nheader = "+json.dumps("X-Telegram-Bot-Api-Secret-Token: "+data["TELEGRAM_WEBHOOK_SECRET"])
-    result=subprocess.run(["curl","--silent","--config","-"],input=config,text=True,capture_output=True,timeout=30)
-    raw,_,status=result.stdout.rpartition("\n")
-    if result.returncode or status.strip()!="200":
-        raise SetupError("Authenticated controller inline panel smoke test HTTP "+(status.strip() if re.fullmatch(r"\d{3}",status.strip()) else "unavailable"))
-    try:
-        probe=json.loads(raw)
-    except ValueError:
-        raise SetupError("Authenticated controller inline panel smoke test returned invalid JSON") from None
-    reply_method_ok=probe.get("method")=="sendMessage"
-    reply_chat_ok=str(probe.get("chat_id"))==str(admin)
-    reply_status_ok="BOLT SERVER CONTROL" in probe.get("text","")
-    keyboard=probe.get("reply_markup",{}).get("inline_keyboard",[])
-    reply_menu_ok=keyboard==buttons
-    if not all((reply_method_ok,reply_chat_ok,reply_status_ok,reply_menu_ok)):
-        print("Authenticated smoke test checks:",
-              "method",reply_method_ok,"chat",reply_chat_ok,
-              "status",reply_status_ok,"menu",reply_menu_ok)
-        raise SetupError("Authenticated controller inline panel smoke test failed")
-    print("Authenticated controller inline panel smoke test passed")
+    # Synthetic status callback is authenticated and read-only, never sent to Telegram.
+    body={"update_id":-(secrets.randbelow(2**48-1)+1),"callback_query":{
+        "id":"deployment-smoke","data":"bolt:status","from":{"id":admin_id},
+        "message":{"message_id":panel_id,"chat":{"id":admin_id,"type":"private"}}}}
+    probe=controller_request(data,WEBHOOK,body)
+    reply_method_ok=probe.get("method")=="editMessageReplyMarkup"
+    reply_chat_ok=str(probe.get("chat_id"))==str(admin_id)
+    reply_message_ok=probe.get("message_id")==panel_id
+    rows=probe.get("reply_markup",{}).get("inline_keyboard",[])
+    reply_menu_ok=rows[-2:]==buttons
+    labels=[button.get("text","") for row in rows[:-2] for button in row]
+    reply_status_ok=any(label.startswith("Worker:") for label in labels) and any(label.startswith("Actions:") for label in labels)
+    if not all((reply_method_ok,reply_chat_ok,reply_message_ok,reply_menu_ok,reply_status_ok)) or "text" in probe:
+        raise SetupError("Authenticated live-panel status smoke test failed")
+    print("Authenticated live-panel status smoke test passed")
 
 if __name__=="__main__":
     try:

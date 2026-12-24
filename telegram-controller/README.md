@@ -5,7 +5,7 @@ It receives authenticated Telegram webhooks and controls **only** the repository
 It does not deploy the VPS or automatically start a session merely by being deployed.
 
 ## Telegram control buttons
-Deployment removes the old composer keyboard and sends a two-row inline control panel directly in the authorized private chat. Start is green, Stop is red, Status is blue, and Link uses the Telegram theme. Only authenticated inline button callbacks execute actions; typed text opens the panel.
+Deployment creates or reuses a single styled welcome message. Start, Stop, and Status are authenticated inline callbacks; Server Link opens the stable URL directly. Results and periodic session updates edit the same message’s inline buttons, with disabled result labels and no chat reply text. Only /start can reopen the welcome panel; other typed text does nothing.
 
 - **Start Server**: start a new five-hour manual QA session with the existing tg Worker, public-no-login, production-full-access.
 - **Stop Server**: disable recovery and request cancellation of active Bolt Server workflow runs.

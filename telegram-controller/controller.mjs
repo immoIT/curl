@@ -18,15 +18,33 @@ const MENU_BUTTONS=Object.freeze({
     "bolt:status":"status",
     "bolt:link":"link"
 });
-const MENU=Object.freeze({
-    inline_keyboard:[
-        [{text:"Start Server",callback_data:"bolt:start",style:"success"},
-         {text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
-        [{text:"Server Status",callback_data:"bolt:status",style:"primary"},
-         {text:"Server Link",callback_data:"bolt:link"}]
-    ]
-});
-const HELP = "BOLT SERVER CONTROL\n\nStart Server: start a new 5-hour QA session.\nStop Server: stop the current run and disable recovery.\nServer Status: check health, run status and remaining time.\nServer Link: get the server URL.\n\nOne automatic recovery per session; no restart after expiry.";
+const WELCOME="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below.";
+const CONTROLS=[
+    [{text:"Start Server",callback_data:"bolt:start",style:"success"},
+     {text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
+    [{text:"Server Status",callback_data:"bolt:status",style:"primary"},
+     {text:"Server Link",url:WORKER}]
+];
+function panelMarkup(result="") {
+    const rows=[];
+    for (const line of result.split("\n")) {
+        const value=line.trim();
+        if (!value || value===WORKER) continue;
+        // Result labels are inert native buttons. Keep them legible on mobile.
+        const words=value.split(/\s+/); let label="";
+        for (const word of words) {
+            if (label && (label+" "+word).length>44) { rows.push(label); label=word; }
+            else label+=(label?" ":"")+word;
+        }
+        if(label) rows.push(label);
+    }
+    const resultRows=rows.slice(0,10).map(text=>{
+        const style=/^Worker: online/i.test(text)?"success":/^Worker: offline|^error|^GitHub.*rejected|^Session expired/i.test(text)?"danger":/^Actions:/i.test(text)?"primary":null;
+        return [{text,disabled:{},...(style?{style}:{})}];
+    });
+    return {inline_keyboard:[...resultRows,...CONTROLS]};
+}
+const MENU=panelMarkup();
 
 class GitHubError extends Error {
     constructor(status) { super("GitHub API HTTP " + status); this.status = status; }
@@ -48,15 +66,15 @@ function adminRejectReason(update, env) {
     if (String(m.chat?.id)!==String(env.TELEGRAM_ADMIN_ID)) return "chat_mismatch";
     if (!Number.isSafeInteger(update.update_id)) return "invalid_update_id";
     if (cb) {
-        if (typeof cb.id!=="string" || !cb.id || cb.id.length>256) return "invalid_callback";
+        if (typeof cb.id!=="string" || !cb.id || cb.id.length>256 || !safeId(m.message_id)) return "invalid_callback";
         if (typeof cb.data!=="string" || !Object.prototype.hasOwnProperty.call(MENU_BUTTONS,cb.data)) return "unknown_button";
     } else if (typeof m.text!=="string") return "no_text";
     return null;
 }
 function adminMessage(update, env) {
     if (adminRejectReason(update,env)) return null;
-    // Only native inline button callbacks can execute server actions. Typed text opens the panel.
-    return update.callback_query?MENU_BUTTONS[update.callback_query.data]:"help";
+    // Only callbacks from the live panel execute actions. /start opens the welcome panel; other text is ignored.
+    return update.callback_query?MENU_BUTTONS[update.callback_query.data]: /^\/start(?:@[A-Za-z0-9_]+)?(?:\s.*)?$/i.test(update.message.text.trim())?"welcome":"ignore";
 }
 async function acknowledgeCallback(env, id) {
     try {
@@ -111,18 +129,19 @@ async function health() {
         return [502,503,522,523,530].includes(r.status) ? "offline" : "unknown";
     } catch (_) { return "unknown"; }
 }
-async function notify(env, text) {
-    // Telegram API paths contain the bot token: never log request URLs or errors.
+async function telegramApi(env,method,body) {
     try {
-        const r = await timedFetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/sendMessage", {
-            method:"POST", headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({chat_id:env.TELEGRAM_ADMIN_ID,text,link_preview_options:{is_disabled:true},reply_markup:MENU})
+        const r=await timedFetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/"+method,{
+            method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
         });
-        if (!r.ok) { console.warn("BOLT_TG_NOTIFY_HTTP_ERROR", r.status); return false; }
-        const ok=(await r.json()).ok === true;
-        if (!ok) console.warn("BOLT_TG_NOTIFY_REJECTED");
-        return ok;
-    } catch (_) { console.warn("BOLT_TG_NOTIFY_TRANSPORT_ERROR"); return false; }
+        const data=await r.json().catch(()=>null);
+        if (r.ok && data?.ok===true) return {ok:true,result:data.result};
+        const description=String(data?.description||"").toLowerCase();
+        if (r.status===400 && description.includes("message is not modified")) return {ok:true};
+        if (r.status===400 && description.includes("message to edit not found")) return {ok:false,missing:true};
+        console.warn("BOLT_TG_PANEL_HTTP_ERROR",r.status);
+        return {ok:false};
+    } catch (_) { console.warn("BOLT_TG_PANEL_TRANSPORT_ERROR"); return {ok:false}; }
 }
 function remaining(s, now=Date.now()) {
     const m = Math.max(0, Math.ceil((s.deadline-now)/60000));
@@ -138,10 +157,17 @@ export default {
     async fetch(request, env) {
         const path = new URL(request.url).pathname;
         if (request.method === "GET" && path === "/healthz") return Response.json({status:"ok",service:"bolt-telegram-controller"});
-        if (request.method !== "POST" || path !== "/telegram") return new Response("Not found",{status:404});
+        if (request.method!=="POST" || !["/telegram","/panel"].includes(path)) return new Response("Not found",{status:404});
         if (!eqSecret(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET)) { console.warn("BOLT_TG_WEBHOOK_AUTH_FAILED"); return new Response("Forbidden",{status:403}); }
         let update;
         try { update=await request.json(); } catch (_) { return new Response("Bad request",{status:400}); }
+        if (path==="/panel") {
+            if (String(update.admin_id)!==String(env.TELEGRAM_ADMIN_ID) ||
+                !["get","set"].includes(update.action) || (update.action==="set" && !safeId(update.message_id)))
+                return new Response("Bad request",{status:400});
+            const object=env.CONTROLLER.get(env.CONTROLLER.idFromName("bolt-controller"));
+            return object.fetch("https://controller.internal/panel",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(update)});
+        }
         if (!adminMessage(update,env)) { console.warn("BOLT_TG_WEBHOOK_IGNORED",adminRejectReason(update,env)); return new Response("OK"); } // no response to other Telegram users
         console.info("BOLT_TG_WEBHOOK_ACCEPTED");
         const object = env.CONTROLLER.get(env.CONTROLLER.idFromName("bolt-controller"));
@@ -161,42 +187,80 @@ export class BoltController {
         this.queue=work.catch(()=>{});
         return work;
     }
+    async updatePanel(text) {
+        const id=await this.storage.get("panel_id");
+        if (!safeId(id)) return false;
+        const result=await telegramApi(this.env,"editMessageReplyMarkup",{
+            chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,reply_markup:panelMarkup(text)
+        });
+        if (result.missing) await this.storage.delete("panel_id");
+        return result.ok;
+    }
+    async welcome() {
+        const id=await this.storage.get("panel_id");
+        if (safeId(id)) {
+            const result=await telegramApi(this.env,"editMessageText",{
+                chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,text:WELCOME,
+                parse_mode:"HTML",link_preview_options:{is_disabled:true},reply_markup:MENU
+            });
+            if (result.ok || !result.missing) return new Response("OK");
+            await this.storage.delete("panel_id");
+        }
+        const result=await telegramApi(this.env,"sendMessage",{
+            chat_id:this.env.TELEGRAM_ADMIN_ID,text:WELCOME,
+            parse_mode:"HTML",link_preview_options:{is_disabled:true},reply_markup:MENU
+        });
+        if (result.ok && safeId(result.result?.message_id)) {
+            await this.storage.put("panel_id",result.result.message_id);
+            return new Response("OK");
+        }
+        // No repeated send on uncertain transport: the next explicit /start can reopen if needed.
+        return new Response("OK");
+    }
     async reply(text) {
-        // A Telegram webhook can return a Bot API method directly, avoiding a second outbound request.
         if (this.webhookReply !== null) { this.webhookReply.push(text); return true; }
-        return notify(this.env,text);
+        return this.updatePanel(text);
     }
     fetch(request) {
         return this.serial(async()=>{
             const update=await request.json();
+            if (new URL(request.url).pathname==="/panel") {
+                if (String(update.admin_id)!==String(this.env.TELEGRAM_ADMIN_ID)) return new Response("Forbidden",{status:403});
+                if (update.action==="set" && safeId(update.message_id)) await this.storage.put("panel_id",update.message_id);
+                else if (update.action!=="get") return new Response("Bad request",{status:400});
+                return Response.json({message_id:(await this.storage.get("panel_id"))||null});
+            }
             const command=adminMessage(update,this.env);
-            if (!command) { console.warn("BOLT_TG_CONTROLLER_IGNORED",adminRejectReason(update,this.env)); return new Response("OK"); }
-            const recent=await this.storage.get("updates") || [];
+            if (!command || command==="ignore") return new Response("OK");
+            const recent=await this.storage.get("updates")||[];
             if (recent.includes(update.update_id)) return new Response("OK");
             await this.storage.put("updates",[...recent.slice(-63),update.update_id]);
-            if (update.callback_query) await acknowledgeCallback(this.env,update.callback_query.id);
+            if (command==="welcome") return this.welcome();
+            const cb=update.callback_query;
+            if (update.update_id>=0) await acknowledgeCallback(this.env,cb.id);
+            const id=cb.message.message_id;
+            const current=await this.storage.get("panel_id");
+            if (safeId(current) && current!==id) {
+                // Stale panels should not run commands. Remove their buttons without a new chat message.
+                return Response.json({method:"editMessageReplyMarkup",chat_id:this.env.TELEGRAM_ADMIN_ID,
+                    message_id:id,reply_markup:{inline_keyboard:[]}});
+            }
+            if (!safeId(current)) await this.storage.put("panel_id",id);
             this.webhookReply=[];
             let reply;
             try {
                 if (command==="startserver") await this.start();
                 else if (command==="stopserver") await this.stop();
                 else if (command==="status" || command==="link") await this.status(command==="link");
-                else await this.reply(HELP);
             } catch (e) {
                 console.warn("BOLT_TG_COMMAND_ERROR",e instanceof GitHubError?"github_http_"+e.status: e instanceof TypeError?"type_error":e?.name==="TimeoutError"?"timeout":"other");
-                await this.reply(e instanceof GitHubError ? "GitHub API error: HTTP "+e.status+". Check controller token permissions." : "Command could not be confirmed. Use Server Status before retrying.");
+                await this.reply(e instanceof GitHubError?"GitHub API error: HTTP "+e.status:"Unable to confirm action. Refresh status.");
             } finally {
                 reply=this.webhookReply.join("\n");
                 this.webhookReply=null;
             }
-            // A single method result in the webhook response lets Telegram deliver the command reply.
-            // Duplicated updates still cannot dispatch a second workflow.
-            if (reply) {
-                console.info("BOLT_TG_WEBHOOK_REPLY_READY");
-                return Response.json({method:"sendMessage",chat_id:this.env.TELEGRAM_ADMIN_ID,text:reply,link_preview_options:{is_disabled:true},reply_markup:MENU});
-            }
-            console.warn("BOLT_TG_WEBHOOK_NO_REPLY");
-            return new Response("OK");
+            return Response.json({method:"editMessageReplyMarkup",chat_id:this.env.TELEGRAM_ADMIN_ID,
+                message_id:id,reply_markup:panelMarkup(reply)});
         });
     }
     async save(s) { await this.storage.put("session",s); }
@@ -212,12 +276,12 @@ export class BoltController {
     async start() {
         const old=await this.storage.get("session");
         if (old && !old.ended && Date.now()<old.deadline) {
-            await this.reply("A QA session already exists. Use Server Status or Stop Server.");
+            await this.reply("Session already running");
             return;
         }
         const active=await activeRuns(this.env);
         if (active.length) {
-            await this.reply("A Bolt Server run is already active. Use Stop Server first if you want to replace it.");
+            await this.reply("Server already running");
             return;
         }
         const now=Date.now();
@@ -228,7 +292,7 @@ export class BoltController {
     }
     async dispatch(s, recovery) {
         if (s.ended || s.stopping || s.attempts>=2 || s.deadline-Date.now()<60000) {
-            await this.finish(s,"Session has ended; no automatic restart.");
+            await this.finish(s,"Session ended. No restart.");
             return;
         }
         s.attempts++;
@@ -247,7 +311,7 @@ export class BoltController {
             }});
             if (safeId(result?.workflow_run_id)) s.runId=result.workflow_run_id;
             await this.save(s);
-            await this.reply((recovery?"Recovery requested (one retry).":"Bolt Server run requested.")+
+            await this.reply((recovery?"Recovery requested (1 retry)":"Start requested")+
                 "\nExpires: "+exactExpiry(s)+"\n"+WORKER);
         } catch (e) {
             if (e instanceof GitHubError && e.status>=400 && e.status<500 && ![408,429].includes(e.status)) {
@@ -255,7 +319,7 @@ export class BoltController {
             } else {
                 // The server may have accepted a request whose response was lost.
                 // Reconcile by run-name; never dispatch blindly again.
-                await this.reply("Run request uncertain; checking GitHub before any further action.");
+                await this.reply("Checking start request");
             }
         }
     }
@@ -289,7 +353,7 @@ export class BoltController {
             await this.storage.deleteAlarm();
         }
         await this.reply(accepted ? "Stop requested for "+accepted+" Bolt run(s)."+(errors?" Some cancellations failed; use Server Status.":" Use Server Status to confirm stopped.") :
-            (errors?"Could not cancel the active Bolt run. Use /status.":"No active Bolt Server run. Auto-recovery disabled."));
+            (errors?"Stop failed. Check status.":"Server not active. Recovery disabled."));
     }
     async status(linksOnly) {
         if (linksOnly) { await this.reply(WORKER); return; }
@@ -312,7 +376,7 @@ export class BoltController {
                     const r=await this.resolveRun(s);
                     if (r && ACTIVE.has(r.status)) await github(this.env,"/runs/"+r.id+"/cancel","POST");
                 } catch (_) { /* never restart or extend deadline */ }
-                await this.finish(s,"QA session expired (5 hours max). No restart. Start Server begins a new manual session.");
+                await this.finish(s,"Session expired (5 hours). No restart.");
                 return;
             }
             try {
@@ -320,13 +384,13 @@ export class BoltController {
                 s.monitorErrors=0;
                 if (!r) {
                     if (Date.now()-s.dispatchAt>WAIT_DISPATCH_MS) {
-                        await this.finish(s,"Could not confirm the requested run. No duplicate was started. Use Server Status.");
+                        await this.finish(s,"Start not confirmed. No duplicate.");
                         return;
                     }
                     await this.save(s); await this.schedule(s); return;
                 }
                 if (s.stopping) {
-                    if (r.status==="completed") { await this.finish(s,"Bolt session stopped."); return; }
+                    if (r.status==="completed") { await this.finish(s,"Server stopped"); return; }
                     if (ACTIVE.has(r.status)) await github(this.env,"/runs/"+r.id+"/cancel","POST").catch(()=>{});
                     await this.save(s); await this.schedule(s); return;
                 }
@@ -334,23 +398,24 @@ export class BoltController {
                     if ((FAILED.has(r.conclusion)||s.recoveryPending) && canRecover(s)) {
                         const active=await activeRuns(this.env);
                         if (active.length) {
-                            await this.finish(s,"Another Bolt run is active; automatic recovery not started.");
+                            await this.finish(s,"Another run active. No recovery.");
                             return;
                         }
                         await this.dispatch(s,true);
                         return;
                     }
-                    await this.finish(s,"Bolt run ended: "+(r.conclusion||"completed")+". No more automatic recovery.");
+                    await this.finish(s,"Bolt run ended: "+(r.conclusion||"completed")+". No further recovery.");
                     return;
                 }
                 if (s.recoveryPending) {
                     // A previous offline recovery requested cancellation; wait for completion.
                     await this.save(s); await this.schedule(s); return;
                 }
+                let panelStatus=null;
                 if (r.status==="in_progress") {
                     const h=await health();
+                    panelStatus=h;
                     if (h==="online") {
-                        if (!s.onlineSeen) await this.reply("Bolt Worker online.\n"+WORKER);
                         s.onlineSeen=true;
                         s.badCount=0;
                     } else if (h==="offline" && s.onlineSeen) {
@@ -361,12 +426,12 @@ export class BoltController {
                             await this.save(s);
                             try {
                                 await github(this.env,"/runs/"+r.id+"/cancel","POST");
-                                await this.reply("Confirmed Worker outage. Stopping failed run for one bounded recovery.");
+                                await this.reply("Worker offline. Recovery requested.");
                             } catch (_) {
                                 s.recoveryPending=false;
                                 s.recoveryBlocked=true;
                                 s.badCount=0;
-                                await this.reply("Could not cancel offline run; automatic recovery disabled.");
+                                await this.reply("Cancel failed. Recovery disabled.");
                             }
                         }
                     } else {
@@ -375,9 +440,14 @@ export class BoltController {
                 }
                 await this.save(s);
                 await this.schedule(s);
+                if (!s.recoveryPending && !s.recoveryBlocked) {
+                    await this.reply("Worker: "+(panelStatus||"starting")+"\nActions: "+r.status+
+                        "\nRemaining: "+remaining(s)+"\nExpires: "+exactExpiry(s)+
+                        "\nRecovery: "+(s.attempts>1?"used":"available"));
+                }
             } catch (_) {
                 s.monitorErrors=(s.monitorErrors||0)+1;
-                if (s.monitorErrors===3) await this.reply("Unable to verify Actions status; no automatic restart on uncertain status.");
+                if (s.monitorErrors===3) await this.reply("Actions status unknown. No restart.");
                 await this.save(s);
                 await this.schedule(s);
             }
