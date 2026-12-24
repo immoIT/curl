@@ -65,6 +65,12 @@ requested_end=$((now + PREVIEW_MINUTES * 60))
 job_end=$((BOLT_QA_STARTED_AT + 300 * 60))
 deadline="$requested_end"
 if (( job_end < deadline )); then deadline="$job_end"; fi
+if [[ -n "${BOLT_SESSION_DEADLINE_EPOCH:-}" ]]; then
+    if [[ ! "$BOLT_SESSION_DEADLINE_EPOCH" =~ ^[1-9][0-9]{9}$ ]]; then
+        echo "::error::Invalid controller deadline"; exit 1
+    fi
+    if (( BOLT_SESSION_DEADLINE_EPOCH < deadline )); then deadline="$BOLT_SESSION_DEADLINE_EPOCH"; fi
+fi
 remaining=$((deadline - now))
 if (( remaining < 60 )); then echo "::error::Not enough QA time remaining"; exit 1; fi
 export BOLT_EXPIRES_AT_MS=$((deadline * 1000))
