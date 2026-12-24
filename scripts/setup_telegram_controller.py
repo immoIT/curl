@@ -94,13 +94,26 @@ def register(path):
                                       "max_connections":1,"drop_pending_updates":False})
     if result is not True or telegram(token,"getWebhookInfo").get("url")!=WEBHOOK:
         raise SetupError("Telegram webhook could not be confirmed")
-    telegram(token,"setMyCommands",{"commands":[
-        {"command":"start","description":"Open the Bolt Server control panel"}]})
+    telegram(token,"setMyCommands",{"commands":[]})
+    admin_id=int(data["TELEGRAM_ADMIN_ID"])
+    chat=telegram(token,"getChat",{"chat_id":admin_id})
+    if chat.get("type")!="private" or chat.get("id")!=admin_id:
+        raise SetupError("Configured Telegram admin chat could not be verified")
+    keyboard={"keyboard":[[{"text":"Start Server"},{"text":"Stop Server"}],
+                         [{"text":"Server Status"},{"text":"Server Link"}]],
+              "resize_keyboard":True,"is_persistent":True,"one_time_keyboard":False,
+              "input_field_placeholder":"Choose a server action"}
+    message=telegram(token,"sendMessage",{"chat_id":admin_id,
+         "text":"BOLT SERVER CONTROL\n\nChoose an action below.\nMaximum session: 5 hours. One bounded recovery.",
+         "reply_markup":keyboard})
+    if message.get("chat",{}).get("id")!=admin_id:
+        raise SetupError("Telegram control panel delivery could not be confirmed")
+    print("Telegram live button panel delivered")
     print("Telegram controller webhook and commands configured")
     # Use a negative synthetic update ID, outside the normal Telegram update sequence.
     # This checks the authenticated Worker-to-Durable-Object command path, not message delivery.
     admin=int(data["TELEGRAM_ADMIN_ID"])
-    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"/status",
+    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"Server Status",
           "chat":{"id":admin,"type":"private"},"from":{"id":admin}}}
     # Use the same curl client as the successful deploy health probe.
     # Pass authorization via stdin, not shell arguments or log output. Curl does not follow redirects.
