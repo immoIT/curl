@@ -5,6 +5,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -44,9 +45,12 @@ def request_json(url, method="GET", headers=None, body=None, allow_not_modified=
         raise SetupError(f"Remote API request failed ({type(exc).__name__})") from None
 
 def telegram(token, action, data=None):
-    result = request_json("https://api.telegram.org/bot"+token+"/"+action,
-                          "POST", {"Content-Type":"application/json"}, data or {},
-                          allow_not_modified=action=="editMessageText")
+    try:
+        result = request_json("https://api.telegram.org/bot"+token+"/"+action,
+                              "POST", {"Content-Type":"application/json"}, data or {},
+                              allow_not_modified=action=="editMessageText")
+    except SetupError as exc:
+        raise SetupError("Telegram "+action+": "+str(exc)) from None
     if result.get("ok") is not True:
         raise SetupError(f"Telegram {action} failed; verify bot token and settings")
     return result.get("result")
@@ -96,7 +100,7 @@ def prepare(path):
         json.dump(data,f)
     print(account) # captured by the workflow; never prints token values.
 
-def controller_request(data,url,body):
+def controller_request(data,url,body,wait_for_propagation=False):
     # Use the same curl client as the successful deploy health probe.
     # Pass authorization via stdin, not shell arguments or log output. Curl does not follow redirects.
     settings={"url":url,"request":"POST","data-binary":json.dumps(body),
@@ -104,8 +108,15 @@ def controller_request(data,url,body):
     config="\n".join(k+" = "+json.dumps(v) for k,v in settings.items())
     config+="\nheader = "+json.dumps("Content-Type: application/json")
     config+="\nheader = "+json.dumps("X-Telegram-Bot-Api-Secret-Token: "+data["TELEGRAM_WEBHOOK_SECRET"])
-    result=subprocess.run(["curl","--silent","--config","-"],input=config,text=True,capture_output=True,timeout=30)
-    raw,_,status=result.stdout.rpartition("\n")
+    # Only the read-only /panel get may wait for a freshly deployed secret to propagate.
+    if wait_for_propagation and not (url.endswith("/panel") and body.get("action")=="get"):
+        raise SetupError("Only read-only panel lookup can wait for propagation")
+    for attempt in range(6 if wait_for_propagation else 1):
+        result=subprocess.run(["curl","--silent","--config","-"],input=config,text=True,capture_output=True,timeout=30)
+        raw,_,status=result.stdout.rpartition("\n")
+        if result.returncode or status.strip()!="403" or not wait_for_propagation or attempt==5:
+            break
+        time.sleep(5)
     if result.returncode or status.strip()!="200":
         raise SetupError("Authenticated controller request HTTP "+(status.strip() if re.fullmatch(r"\d{3}",status.strip()) else "unavailable"))
     try:
@@ -117,12 +128,14 @@ def register(path):
     data=json.loads(Path(path).read_text())
     token=data["TELEGRAM_BOT_TOKEN"]
     check_webhook(token)
+    admin_id=int(data["TELEGRAM_ADMIN_ID"])
+    panel_url=WEBHOOK.rsplit("/",1)[0]+"/panel"
+    current=controller_request(data,panel_url,{"action":"get","admin_id":admin_id},wait_for_propagation=True)
     result=telegram(token,"setWebhook",{"url":WEBHOOK,"secret_token":data["TELEGRAM_WEBHOOK_SECRET"],"allowed_updates":["message","callback_query"],
                                       "max_connections":1,"drop_pending_updates":False})
     if result is not True or telegram(token,"getWebhookInfo").get("url")!=WEBHOOK:
         raise SetupError("Telegram webhook could not be confirmed")
     telegram(token,"setMyCommands",{"commands":[]})
-    admin_id=int(data["TELEGRAM_ADMIN_ID"])
     chat=telegram(token,"getChat",{"chat_id":admin_id})
     if chat.get("type")!="private" or chat.get("id")!=admin_id:
         raise SetupError("Configured Telegram admin chat could not be verified")
@@ -131,17 +144,15 @@ def register(path):
              [{"text":"Server Status","callback_data":"bolt:status","style":"primary"}],
              [{"text":"Server Link","callback_data":"bolt:link"}]]
     keyboard={"inline_keyboard":buttons}
-    panel_url=WEBHOOK.rsplit("/",1)[0]+"/panel"
-    current=controller_request(data,panel_url,{"action":"get","admin_id":admin_id})
     panel_id=current.get("message_id")
     if isinstance(panel_id,int) and panel_id>0:
         edited=telegram(token,"editMessageText",{"chat_id":admin_id,"message_id":panel_id,
-            "text":"\u2800","reply_markup":keyboard})
+            "text":"Bolt Server","reply_markup":keyboard})
         if edited is None:
             panel_id=None
     if not isinstance(panel_id,int) or panel_id<=0:
         message=telegram(token,"sendMessage",{"chat_id":admin_id,
-             "text":"\u2800","reply_markup":keyboard})
+             "text":"Bolt Server","reply_markup":keyboard})
         if message.get("chat",{}).get("id")!=admin_id or not isinstance(message.get("message_id"),int):
             raise SetupError("Control panel delivery could not be confirmed")
         panel_id=message["message_id"]
