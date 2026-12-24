@@ -12,7 +12,23 @@ const MIN_RECOVERY_MS = 15 * 60 * 1000;
 const WAIT_DISPATCH_MS = 10 * 60 * 1000;
 const ACTIVE = new Set(["queued", "in_progress", "requested", "waiting", "pending"]);
 const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
-const HELP = "Bolt Server controls\n/startserver — start a 5-hour QA session\n/stopserver — stop Bolt Server\n/status — health and time remaining\n/link — Worker and Actions links\nAt most one recovery during the same session. No restart after expiry.";
+const MENU_BUTTONS = Object.freeze({
+    "Start Server":"startserver",
+    "Stop Server":"stopserver",
+    "Server Status":"status",
+    "Server Link":"link"
+});
+const MENU = Object.freeze({
+    keyboard:[
+        [{text:"Start Server"},{text:"Stop Server"}],
+        [{text:"Server Status"},{text:"Server Link"}]
+    ],
+    resize_keyboard:true,
+    is_persistent:true,
+    one_time_keyboard:false,
+    input_field_placeholder:"Choose a server action"
+});
+const HELP = "BOLT SERVER CONTROL\n\nStart Server: start a new 5-hour QA session.\nStop Server: stop the current run and disable recovery.\nServer Status: check health, run status and remaining time.\nServer Link: get the Worker and Actions links.\n\nOne automatic recovery per session; no restart after expiry.";
 
 class GitHubError extends Error {
     constructor(status) { super("GitHub API HTTP " + status); this.status = status; }
@@ -39,8 +55,10 @@ function adminRejectReason(update, env) {
 function adminMessage(update, env) {
     if (adminRejectReason(update,env)) return null;
     const m=update.message;
-    const match = m.text.trim().match(/^\/([a-z]+)(?:@[A-Za-z0-9_]+)?$/i);
-    return match ? match[1].toLowerCase() : "help";
+    const text=m.text.trim();
+    if (Object.prototype.hasOwnProperty.call(MENU_BUTTONS,text)) return MENU_BUTTONS[text];
+    // Only the exact button labels execute actions. Typed slash commands show the menu.
+    return "help";
 }
 async function timedFetch(url, init={}) {
     // Older Workers compatibility dates reject the "error" mode before making a request.
@@ -91,7 +109,7 @@ async function notify(env, text) {
     try {
         const r = await timedFetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/sendMessage", {
             method:"POST", headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({chat_id:env.TELEGRAM_ADMIN_ID,text,link_preview_options:{is_disabled:true}})
+            body:JSON.stringify({chat_id:env.TELEGRAM_ADMIN_ID,text,link_preview_options:{is_disabled:true},reply_markup:MENU})
         });
         if (!r.ok) { console.warn("BOLT_TG_NOTIFY_HTTP_ERROR", r.status); return false; }
         const ok=(await r.json()).ok === true;
@@ -158,7 +176,7 @@ export class BoltController {
                 else await this.reply(HELP);
             } catch (e) {
                 console.warn("BOLT_TG_COMMAND_ERROR",e instanceof GitHubError?"github_http_"+e.status: e instanceof TypeError?"type_error":e?.name==="TimeoutError"?"timeout":"other");
-                await this.reply(e instanceof GitHubError ? "GitHub API error: HTTP "+e.status+". Check controller token permissions." : "Command could not be confirmed. Use /status before retrying.");
+                await this.reply(e instanceof GitHubError ? "GitHub API error: HTTP "+e.status+". Check controller token permissions." : "Command could not be confirmed. Use Server Status before retrying.");
             } finally {
                 reply=this.webhookReply.join("\n");
                 this.webhookReply=null;
@@ -167,7 +185,7 @@ export class BoltController {
             // Duplicated updates still cannot dispatch a second workflow.
             if (reply) {
                 console.info("BOLT_TG_WEBHOOK_REPLY_READY");
-                return Response.json({method:"sendMessage",chat_id:this.env.TELEGRAM_ADMIN_ID,text:reply,link_preview_options:{is_disabled:true}});
+                return Response.json({method:"sendMessage",chat_id:this.env.TELEGRAM_ADMIN_ID,text:reply,link_preview_options:{is_disabled:true},reply_markup:MENU});
             }
             console.warn("BOLT_TG_WEBHOOK_NO_REPLY");
             return new Response("OK");
@@ -186,12 +204,12 @@ export class BoltController {
     async start() {
         const old=await this.storage.get("session");
         if (old && !old.ended && Date.now()<old.deadline) {
-            await this.reply("A QA session already exists. Use /status or /stopserver.");
+            await this.reply("A QA session already exists. Use Server Status or Stop Server.");
             return;
         }
         const active=await activeRuns(this.env);
         if (active.length) {
-            await this.reply("A Bolt Server run is already active. Use /stopserver first if you want to replace it.\n"+runLink(active[0].id));
+            await this.reply("A Bolt Server run is already active. Use Stop Server first if you want to replace it.\n"+runLink(active[0].id));
             return;
         }
         const now=Date.now();
@@ -225,7 +243,7 @@ export class BoltController {
                 "\nExpires: "+exactExpiry(s)+"\n"+WORKER+(s.runId?"\n"+runLink(s.runId):""));
         } catch (e) {
             if (e instanceof GitHubError && e.status>=400 && e.status<500 && ![408,429].includes(e.status)) {
-                await this.finish(s,"GitHub rejected the run (HTTP "+e.status+"). Check /status or the Actions token.");
+                await this.finish(s,"GitHub rejected the run (HTTP "+e.status+"). Use Server Status or check the Actions token.");
             } else {
                 // The server may have accepted a request whose response was lost.
                 // Reconcile by run-name; never dispatch blindly again.
@@ -262,7 +280,7 @@ export class BoltController {
         } else {
             await this.storage.deleteAlarm();
         }
-        await this.reply(accepted ? "Stop requested for "+accepted+" Bolt run(s)."+(errors?" Some cancellations failed; use /status.":" Use /status to confirm stopped.") :
+        await this.reply(accepted ? "Stop requested for "+accepted+" Bolt run(s)."+(errors?" Some cancellations failed; use Server Status.":" Use Server Status to confirm stopped.") :
             (errors?"Could not cancel the active Bolt run. Use /status.":"No active Bolt Server run. Auto-recovery disabled."));
     }
     async status(linksOnly) {
@@ -288,7 +306,7 @@ export class BoltController {
                     const r=await this.resolveRun(s);
                     if (r && ACTIVE.has(r.status)) await github(this.env,"/runs/"+r.id+"/cancel","POST");
                 } catch (_) { /* never restart or extend deadline */ }
-                await this.finish(s,"QA session expired (5 hours max). No restart. /startserver starts a new manual session.");
+                await this.finish(s,"QA session expired (5 hours max). No restart. Start Server begins a new manual session.");
                 return;
             }
             try {
@@ -296,7 +314,7 @@ export class BoltController {
                 s.monitorErrors=0;
                 if (!r) {
                     if (Date.now()-s.dispatchAt>WAIT_DISPATCH_MS) {
-                        await this.finish(s,"Could not confirm the requested run. No duplicate was started. Check /status.");
+                        await this.finish(s,"Could not confirm the requested run. No duplicate was started. Use Server Status.");
                         return;
                     }
                     await this.save(s); await this.schedule(s); return;

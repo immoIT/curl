@@ -4,11 +4,13 @@ This is a dedicated Cloudflare Worker, `tg-control.bsr-builds.workers.dev`, inde
 It receives authenticated Telegram webhooks and controls **only** the repository's `server.yml` workflow.
 It does not deploy the VPS or automatically start a session merely by being deployed.
 
-## Bot commands
-- `/startserver`: start a new five-hour manual QA session with the existing tg Worker, public-no-login, production-full-access.
-- `/stopserver`: disable recovery and request cancellation of active Bolt Server workflow runs.
-- `/status`: Worker health, GitHub run status, and remaining time for bot-managed sessions.
-- `/link`: stable Worker URL and GitHub Actions run link.
+## Telegram control buttons
+Deployment sends the persistent, two-row control keyboard to the authorized private chat automatically. Only exact button labels execute an action; other text (including slash commands) opens the panel.
+
+- **Start Server**: start a new five-hour manual QA session with the existing tg Worker, public-no-login, production-full-access.
+- **Stop Server**: disable recovery and request cancellation of active Bolt Server workflow runs.
+- **Server Status**: Worker health, GitHub run status, and remaining time for bot-managed sessions.
+- **Server Link**: stable Worker URL and GitHub Actions run link.
 
 There is at most **one** automatic recovery in an explicitly started session. A completed failed run, or three consecutive confirmed offline responses after a healthy run, can trigger it if at least 15 minutes remain. A manual stop or expiry does not restart the server. No new run after the original five-hour deadline; the runner and proxy also enforce that absolute deadline. Uncertain dispatch responses are reconciled via run name, never blindly duplicated. This is for development/testing, not continuous hosted runner usage.
 
@@ -23,7 +25,7 @@ There is at most **one** automatic recovery in an explicitly started session. A 
    - `BOLT_GITHUB_TOKEN`
    The existing `CLOUDFLARE_API_TOKEN` is reused. If account discovery needs help, set the optional repository variable `CLOUDFLARE_ACCOUNT_ID` to the existing bsr-builds account ID. Never put tokens in repository files or chat.
 5. Manually run [Telegram Controller](https://github.com/immoIT/curl/actions/workflows/telegram-controller.yml) on main. The deployment verifies the account and bot, refuses to overwrite an unrelated Worker or an unrelated webhook, deploys `tg-control`, verifies controller health, and registers the webhook and commands. If an existing bot webhook belongs to another app, use a new dedicated bot.
-6. Send `/status` in the bot's private chat, then `/startserver` when you are ready. The bot accepts commands only from the configured private administrator ID, not from groups or other users.
+6. Open the bot’s private chat, tap **Server Status**, then tap **Start Server** when you are ready. The bot accepts commands only from the configured private administrator ID, not from groups or other users.
 
 ### Obtain your Telegram ID privately (run locally, not in GitHub Actions)
 

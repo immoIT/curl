@@ -94,16 +94,26 @@ def register(path):
                                       "max_connections":1,"drop_pending_updates":False})
     if result is not True or telegram(token,"getWebhookInfo").get("url")!=WEBHOOK:
         raise SetupError("Telegram webhook could not be confirmed")
-    telegram(token,"setMyCommands",{"commands":[
-        {"command":"startserver","description":"Start a five-hour Bolt QA session"},
-        {"command":"stopserver","description":"Stop Bolt Server and recovery"},
-        {"command":"status","description":"Show Worker health and remaining session"},
-        {"command":"link","description":"Show Bolt Worker and GitHub run links"}]})
+    telegram(token,"setMyCommands",{"commands":[]})
+    admin_id=int(data["TELEGRAM_ADMIN_ID"])
+    chat=telegram(token,"getChat",{"chat_id":admin_id})
+    if chat.get("type")!="private" or chat.get("id")!=admin_id:
+        raise SetupError("Configured Telegram admin chat could not be verified")
+    keyboard={"keyboard":[[{"text":"Start Server"},{"text":"Stop Server"}],
+                         [{"text":"Server Status"},{"text":"Server Link"}]],
+              "resize_keyboard":True,"is_persistent":True,"one_time_keyboard":False,
+              "input_field_placeholder":"Choose a server action"}
+    message=telegram(token,"sendMessage",{"chat_id":admin_id,
+         "text":"BOLT SERVER CONTROL\n\nChoose an action below.\nMaximum session: 5 hours. One bounded recovery.",
+         "reply_markup":keyboard})
+    if message.get("chat",{}).get("id")!=admin_id:
+        raise SetupError("Telegram control panel delivery could not be confirmed")
+    print("Telegram live button panel delivered")
     print("Telegram controller webhook and commands configured")
     # Use a negative synthetic update ID, outside the normal Telegram update sequence.
     # This checks the authenticated Worker-to-Durable-Object command path, not message delivery.
     admin=int(data["TELEGRAM_ADMIN_ID"])
-    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"/status",
+    body={"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"Server Status",
           "chat":{"id":admin,"type":"private"},"from":{"id":admin}}}
     # Use the same curl client as the successful deploy health probe.
     # Pass authorization via stdin, not shell arguments or log output. Curl does not follow redirects.
@@ -120,7 +130,16 @@ def register(path):
         probe=json.loads(raw)
     except ValueError:
         raise SetupError("Authenticated controller status smoke test returned invalid JSON") from None
-    if probe.get("method")!="sendMessage" or str(probe.get("chat_id"))!=str(admin) or "Worker:" not in probe.get("text","") or "Actions:" not in probe.get("text",""):
+    reply_method_ok=probe.get("method")=="sendMessage"
+    reply_chat_ok=str(probe.get("chat_id"))==str(admin)
+    reply_status_ok="Worker:" in probe.get("text","") and "Actions:" in probe.get("text","")
+    keyboard=probe.get("reply_markup",{}).get("keyboard",[])
+    reply_menu_ok=keyboard==[[{"text":"Start Server"},{"text":"Stop Server"}],
+                              [{"text":"Server Status"},{"text":"Server Link"}]]
+    if not all((reply_method_ok,reply_chat_ok,reply_status_ok,reply_menu_ok)):
+        print("Authenticated smoke test checks:",
+              "method",reply_method_ok,"chat",reply_chat_ok,
+              "status",reply_status_ok,"menu",reply_menu_ok)
         raise SetupError("Authenticated controller status smoke test failed")
     print("Authenticated controller status smoke test passed")
 

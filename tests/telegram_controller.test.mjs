@@ -42,15 +42,15 @@ function mock(){
     command(n,t){return controller.fetch(request(msg(n,t)))},session(){return state.get("session")}};
 }
 test('webhook secret and private admin binding',async()=>{
- assert.equal(adminMessage(msg(1,"/startserver"),env),"startserver");
- assert.equal(adminMessage(msg(1,"/startserver",999999999),env),null);
- assert.equal(adminMessage(msg(1,"/startserver",123456789,"group"),env),null);
- const call=token=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},body:JSON.stringify(msg(1,"/status"))}),{...env,CONTROLLER:{idFromName:()=>1,get:()=>({fetch:async()=>new Response("forwarded")})}});
+ assert.equal(adminMessage(msg(1,"Start Server"),env),"startserver");
+ assert.equal(adminMessage(msg(1,"Start Server",999999999),env),null);
+ assert.equal(adminMessage(msg(1,"Start Server",123456789,"group"),env),null);
+ const call=token=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},body:JSON.stringify(msg(1,"Server Status"))}),{...env,CONTROLLER:{idFromName:()=>1,get:()=>({fetch:async()=>new Response("forwarded")})}});
  assert.equal((await call("wrong")).status,403);
  assert.equal(await (await call("fixture-secret")).text(),"forwarded");
 });
 test('start is idempotent; one failure recovery retains the original deadline',async()=>{
- const m=mock(); await m.command(1,"/startserver"); await m.command(1,"/startserver"); await m.command(2,"/startserver");
+ const m=mock(); await m.command(1,"Start Server"); await m.command(1,"Start Server"); await m.command(2,"Start Server");
  assert.equal(m.dispatches.length,1);
  const first=await m.session();assert(first.deadline-Date.now()<=5*3600*1000);
  assert.equal(m.dispatches[0].inputs.library_mode,"production-full-access");
@@ -61,17 +61,17 @@ test('start is idempotent; one failure recovery retains the original deadline',a
  assert.equal(m.dispatches.length,2);assert.equal((await m.session()).ended,true);assert.equal(m.state.alarm,null);
 });
 test('existing active run is not duplicated or cancelled by start',async()=>{
- const m=mock();m.runs.unshift({id:55,status:"in_progress"});await m.command(1,"/startserver");
+ const m=mock();m.runs.unshift({id:55,status:"in_progress"});await m.command(1,"Start Server");
  assert.equal(m.dispatches.length,0);assert.equal(m.cancels.length,0);
 });
 test('manual stop disables recovery before cancellation',async()=>{
- const m=mock();await m.command(1,"/startserver");m.runs[0].status="in_progress";await m.command(2,"/stopserver");
+ const m=mock();await m.command(1,"Start Server");m.runs[0].status="in_progress";await m.command(2,"Stop Server");
  assert.equal((await m.session()).stopping,true);assert.deepEqual(m.cancels,[1001]);
  m.runs[0].status="completed";m.runs[0].conclusion="cancelled";await m.controller.alarm();
  assert.equal(m.dispatches.length,1);assert.equal((await m.session()).ended,true);
 });
 test('three confirmed offline checks trigger a single bounded recovery; unknown resets counter',async()=>{
- const m=mock();await m.command(1,"/startserver");m.runs[0].status="in_progress";await m.controller.alarm();
+ const m=mock();await m.command(1,"Start Server");m.runs[0].status="in_progress";await m.controller.alarm();
  assert.equal((await m.session()).onlineSeen,true);
  m.health(503);await m.controller.alarm();m.unknown(true);await m.controller.alarm();
  assert.equal((await m.session()).badCount,0);m.unknown(false);
@@ -81,12 +81,12 @@ test('three confirmed offline checks trigger a single bounded recovery; unknown 
 });
 test('deadline cannot restart and timed-out remaining time is insufficient',async()=>{
  assert.equal(canRecover({attempts:1,deadline:Date.now()+60_000}),false);
- const m=mock();await m.command(1,"/startserver");const s=await m.session();s.deadline=Date.now()-1;await m.state.put("session",s);
+ const m=mock();await m.command(1,"Start Server");const s=await m.session();s.deadline=Date.now()-1;await m.state.put("session",s);
  m.runs[0].status="in_progress";await m.controller.alarm();
  assert.equal(m.dispatches.length,1);assert.deepEqual(m.cancels,[1001]);assert.equal((await m.session()).ended,true);
 });
 test('lost dispatch response is reconciled rather than repeated',async()=>{
- const m=mock();m.loseDispatch();await m.command(1,"/startserver");
+ const m=mock();m.loseDispatch();await m.command(1,"Start Server");
  assert.equal((await m.session()).runId,null);await m.controller.alarm();
  assert.equal((await m.session()).runId,1001);assert.equal(m.dispatches.length,1);
 });
@@ -95,7 +95,7 @@ test('authenticated webhook returns Telegram reply directly and keeps dedupe',as
  const m=mock();
  m.runs.unshift({id:55,status:"in_progress"});
  const environment={...env,CONTROLLER:{idFromName:()=>1,get:()=>({fetch:(url,init)=>m.controller.fetch(new Request(url,init))})}};
- const call=(id,from=123456789)=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"fixture-secret"},body:JSON.stringify(msg(id,"/status",from))}),environment);
+ const call=(id,from=123456789)=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"fixture-secret"},body:JSON.stringify(msg(id,"Server Status",from))}),environment);
  const response=await call(8);
  assert.equal(response.status,200);
  const data=await response.json();
@@ -109,7 +109,7 @@ test('authenticated webhook returns Telegram reply directly and keeps dedupe',as
  assert.equal(m.dispatches.length,0);
 });
 test('alarm notifications still use outbound Telegram API',async()=>{
- const m=mock(); const response=await m.command(1,"/startserver");
+ const m=mock(); const response=await m.command(1,"Start Server");
  assert.equal((await response.json()).method,"sendMessage");
  assert.equal(m.notices.length,0);
  m.runs[0].status="in_progress"; await m.controller.alarm();
@@ -126,8 +126,33 @@ test('API redirects fail closed and do not leak credentials',async()=>{
     if(u.hostname==="tg.bsr-builds.workers.dev")return Response.json({status:"ok"});
     assert.fail("Unexpected redirect or external request");
  };
- let r=await m.command(20,"/status");let answer=await r.json();
+ let r=await m.command(20,"Server Status");let answer=await r.json();
  assert.match(answer.text,/Command could not be confirmed/);
  assert.equal(calls,1);
  assert.equal(m.dispatches.length,0);
+});
+
+test('persistent 2x2 buttons; slash commands cannot execute',async()=>{
+ const m=mock();
+ const open=await (await m.command(101,"/start")).json();
+ assert.match(open.text,/BOLT SERVER CONTROL/);
+ assert.equal(m.dispatches.length,0);
+ assert.deepEqual(open.reply_markup.keyboard.map(row=>row.map(button=>button.text)),[["Start Server","Stop Server"],["Server Status","Server Link"]]);
+ assert.equal(open.reply_markup.resize_keyboard,true);
+ assert.equal(open.reply_markup.is_persistent,true);
+ assert.equal(open.reply_markup.one_time_keyboard,false);
+ const result=await (await m.command(102,"Start Server")).json();
+ assert.match(result.text,/Bolt Server run requested/);
+ assert.equal(m.dispatches.length,1);
+ const status=await (await m.command(103,"Server Status")).json();
+ assert.match(status.text,/Worker: online/);
+ const link=await (await m.command(104,"Server Link")).json();
+ assert.match(link.text,/tg\.bsr-builds\.workers\.dev/);
+ await m.command(105,"Stop Server");
+ assert.deepEqual(m.cancels,[1001]);
+ assert.equal(adminMessage(msg(106,"Start Server",999999999),env),null);
+ assert.equal(adminMessage(msg(107,"Stop Server",123456789,"group"),env),null);
+ assert.equal(adminMessage(msg(108,"/startserver"),env),"help");
+ assert.equal(adminMessage(msg(109,"/stopserver"),env),"help");
+ assert.equal(adminMessage(msg(110,"/status"),env),"help");
 });
