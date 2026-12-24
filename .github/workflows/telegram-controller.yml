@@ -35,7 +35,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID="$(python3 scripts/setup_telegram_controller.py prepare "$secret_file")"
           export CLOUDFLARE_ACCOUNT_ID
           echo "Dedicated worker/account and Telegram bot verified"
-          npx --yes wrangler@latest deploy --config telegram-controller/wrangler.toml --secrets-file "$secret_file"
+          npx --yes wrangler@latest deploy --config telegram-controller/wrangler.toml --secrets-file "$secret_file" --durable-objects-code-update-mode immediate
           ready=false
           for attempt in $(seq 1 15); do
               if curl -fsS --max-time 10 https://tg-control.bsr-builds.workers.dev/healthz | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("status")=="ok" and d.get("service")=="bolt-telegram-controller"' 2>/dev/null; then
@@ -46,7 +46,7 @@ jobs:
           done
           if [[ "$ready" != true ]]; then echo "::error::Controller health check failed"; exit 1; fi
           python3 scripts/setup_telegram_controller.py register "$secret_file"
-          echo "Telegram controller is ready. Send /startserver in the bot private chat."
+          echo "Telegram controller is ready. Send /start in the bot private chat to open the menu."
       - name: Cleanup deploy secrets
         if: always()
         shell: bash
