@@ -22,8 +22,8 @@ const MENU_BUTTONS=Object.freeze({
     "bolt:home":"home"
 });
 const WELCOME="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below.";
-// Telegram requires nonempty message text; this blank braille cell preserves the buttons.
-const PANEL_TEXT="\u2800";
+// Telegram rejects visually empty message text. Keep only the short panel title.
+const PANEL_TEXT="Bolt Server";
 const button=(text,callback_data,style)=>({text,callback_data,...(style?{style}:{})});
 const CONTROLS=[
     [button("Start Server","bolt:start","success")],
@@ -242,6 +242,7 @@ export class BoltController {
         }
         // Hide just the greeting after five seconds while preserving current buttons.
         await this.storage.put("welcome_due",Date.now()+5000);
+        await this.storage.put("welcome_retries",0);
         await this.reschedule();
         return new Response("OK");
     }
@@ -436,9 +437,14 @@ export class BoltController {
                         chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:id,text:PANEL_TEXT,reply_markup:markup
                     });
                     if(result.missing) await this.storage.delete("panel_id");
-                    if(!result.ok&&!result.missing) {
+                    const retries=await this.storage.get("welcome_retries")||0;
+                    if(!result.ok&&!result.missing&&retries<2) {
+                        await this.storage.put("welcome_retries",retries+1);
                         await this.storage.put("welcome_due",Date.now()+5000);
-                    } else await this.storage.delete("welcome_due");
+                    } else {
+                        await this.storage.delete("welcome_due");
+                        await this.storage.delete("welcome_retries");
+                    }
                 } else await this.storage.delete("welcome_due");
                 if(!Number.isFinite(monitor)||monitor>Date.now()) {await this.reschedule();return;}
             }
