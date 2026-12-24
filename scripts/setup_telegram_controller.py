@@ -139,10 +139,10 @@ def register(path):
     chat=telegram(token,"getChat",{"chat_id":admin_id})
     if chat.get("type")!="private" or chat.get("id")!=admin_id:
         raise SetupError("Configured Telegram admin chat could not be verified")
-    buttons=[[{"text":"Start Server","callback_data":"bolt:start","style":"success"}],
-             [{"text":"Stop Server","callback_data":"bolt:stop","style":"danger"}],
-             [{"text":"Server Status","callback_data":"bolt:status","style":"primary"}],
-             [{"text":"Server Link","callback_data":"bolt:link"}]]
+    buttons=[[{"text":"Start Server","callback_data":"bolt:start","style":"success"},
+              {"text":"Stop Server","callback_data":"bolt:stop","style":"danger"}],
+             [{"text":"Server Status","callback_data":"bolt:status","style":"primary"},
+              {"text":"Server Link","callback_data":"bolt:link"}]]
     keyboard={"inline_keyboard":buttons}
     panel_id=current.get("message_id")
     if isinstance(panel_id,int) and panel_id>0:
@@ -170,9 +170,9 @@ def register(path):
     reply_chat_ok=str(probe.get("chat_id"))==str(admin_id)
     reply_message_ok=probe.get("message_id")==panel_id
     rows=probe.get("reply_markup",{}).get("inline_keyboard",[])
-    reply_menu_ok=rows[-2:]==[[{"text":"Refresh Server Status","callback_data":"bolt:status","style":"primary"}],
-                              [{"text":"Back to Main Menu","callback_data":"bolt:home","style":"primary"}]]
-    labels=[button.get("text","") for row in rows[:-2] for button in row]
+    reply_menu_ok=rows[-1:]==[[{"text":"Refresh Status","callback_data":"bolt:status","style":"primary"},
+                              {"text":"Back","callback_data":"bolt:home","style":"primary"}]]
+    labels=[button.get("text","") for row in rows[:-1] for button in row]
     reply_status_ok=any(label.startswith("Worker:") for label in labels) and any(label.startswith("Actions:") for label in labels)
     if not all((reply_method_ok,reply_chat_ok,reply_message_ok,reply_menu_ok,reply_status_ok)) or "text" in probe:
         raise SetupError("Authenticated live-panel status smoke test failed")
