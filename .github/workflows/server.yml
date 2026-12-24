@@ -1,0 +1,125 @@
+# Manual developer QA preview. Existing production deployment stays in ci.yml.
+name: Bolt Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      allowed_email:
+        description: "Email allowed to open the preview (or set PREVIEW_EMAIL in repository variables)"
+        required: false
+        type: string
+      preview_minutes:
+        description: "Preview duration in minutes; total job is capped at 300"
+        required: true
+        default: "300"
+        type: choice
+        options:
+          - "15"
+          - "30"
+          - "60"
+          - "120"
+          - "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bolt-server-qa
+  cancel-in-progress: false
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      PREVIEW_EMAIL: ${{ inputs.allowed_email || vars.PREVIEW_EMAIL }}
+      PREVIEW_MINUTES: ${{ inputs.preview_minutes }}
+
+    steps:
+      - name: Validate preview configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$PREVIEW_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+            echo "::error::Enter a valid individual email address in allowed_email or set PREVIEW_EMAIL."
+            exit 1
+          fi
+          case "$PREVIEW_MINUTES" in
+            15|30|60|120|300) ;;
+            *) echo "::error::Unsupported preview duration"; exit 1 ;;
+          esac
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Cloudflare Tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb" \
+            -o "$RUNNER_TEMP/cloudflared.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cloudflared.deb"
+          cloudflared --version
+          help_output="$(cloudflared tunnel --help)"
+          grep -q -- '--allowed-mail' <<< "$help_output"
+
+      - name: Build QA Docker image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Exclude real Drive credentials and media from the QA image.
+          # These removals affect only the disposable runner checkout.
+          rm -f token.json client_secrets.json clint_secrets.json cookies.txt
+          docker build -t bolt-preview .
+
+      - name: Start Bolt Server and Cloudflare URL
+        shell: bash
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f curl_container >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d --name curl_container \
+            -p 127.0.0.1:5000:5000 \
+            -e SECRET_KEY="$(openssl rand -hex 32)" \
+            bolt-preview
+
+          ready=false
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:5000/ >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != true ]]; then
+            echo "::error::Bolt Server did not become ready."
+            docker logs --tail 100 curl_container
+            exit 1
+          fi
+
+          echo "Open the HTTPS URL printed below in the live Actions log."
+          echo "Only the configured email can authenticate. Cancel the workflow when QA is done."
+          echo "The total job, including image build, is capped at 5 hours."
+
+          # Run only during the manual QA window. The timeout bounds the
+          # server process even when the workflow is not manually cancelled.
+          set +e
+          timeout "${PREVIEW_MINUTES}m" cloudflared tunnel \
+            --url http://127.0.0.1:5000 \
+            --allowed-mail "$PREVIEW_EMAIL"
+          result=$?
+          set -e
+          if [[ "$result" -ne 0 && "$result" -ne 124 ]]; then
+            exit "$result"
+          fi
+
+      - name: Stop QA server
+        if: always()
+        shell: bash
+        run: docker rm -f curl_container >/dev/null 2>&1 || true
