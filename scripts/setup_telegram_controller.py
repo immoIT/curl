@@ -99,6 +99,16 @@ def register(path):
         {"command":"status","description":"Show Worker health and remaining session"},
         {"command":"link","description":"Show Bolt Worker and GitHub run links"}]})
     print("Telegram controller webhook and commands configured")
+    # Use a negative synthetic update ID, outside the normal Telegram update sequence.
+    # This checks the authenticated Worker-to-Durable-Object command path, not message delivery.
+    admin=int(data["TELEGRAM_ADMIN_ID"])
+    probe=request_json(WEBHOOK,"POST",{"Content-Type":"application/json",
+        "X-Telegram-Bot-Api-Secret-Token":data["TELEGRAM_WEBHOOK_SECRET"]},
+        {"update_id":-(secrets.randbelow(2**48-1)+1),"message":{"text":"/status",
+         "chat":{"id":admin,"type":"private"},"from":{"id":admin}}})
+    if probe.get("method")!="sendMessage" or str(probe.get("chat_id"))!=str(admin) or "Worker:" not in probe.get("text","") or "Actions:" not in probe.get("text",""):
+        raise SetupError("Authenticated controller status smoke test failed")
+    print("Authenticated controller status smoke test passed")
 
 if __name__=="__main__":
     try:

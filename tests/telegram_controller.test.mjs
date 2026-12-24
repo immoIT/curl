@@ -89,3 +89,28 @@ test('lost dispatch response is reconciled rather than repeated',async()=>{
  assert.equal((await m.session()).runId,null);await m.controller.alarm();
  assert.equal((await m.session()).runId,1001);assert.equal(m.dispatches.length,1);
 });
+
+test('authenticated webhook returns Telegram reply directly and keeps dedupe',async()=>{
+ const m=mock();
+ m.runs.unshift({id:55,status:"in_progress"});
+ const environment={...env,CONTROLLER:{idFromName:()=>1,get:()=>({fetch:(url,init)=>m.controller.fetch(new Request(url,init))})}};
+ const call=(id,from=123456789)=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"fixture-secret"},body:JSON.stringify(msg(id,"/status",from))}),environment);
+ const response=await call(8);
+ assert.equal(response.status,200);
+ const data=await response.json();
+ assert.equal(data.method,"sendMessage");
+ assert.equal(data.chat_id,env.TELEGRAM_ADMIN_ID);
+ assert.match(data.text,/Worker: online/);
+ assert.match(data.text,/Actions: in_progress/);
+ assert.equal(m.notices.length,0);
+ assert.equal(await (await call(8)).text(),"OK");
+ assert.equal(await (await call(9,999999999)).text(),"OK");
+ assert.equal(m.dispatches.length,0);
+});
+test('alarm notifications still use outbound Telegram API',async()=>{
+ const m=mock(); const response=await m.command(1,"/startserver");
+ assert.equal((await response.json()).method,"sendMessage");
+ assert.equal(m.notices.length,0);
+ m.runs[0].status="in_progress"; await m.controller.alarm();
+ assert.match(m.notices[0],/Bolt Worker online/);
+});
