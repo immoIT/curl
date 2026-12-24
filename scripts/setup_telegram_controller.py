@@ -95,10 +95,7 @@ def register(path):
     if result is not True or telegram(token,"getWebhookInfo").get("url")!=WEBHOOK:
         raise SetupError("Telegram webhook could not be confirmed")
     telegram(token,"setMyCommands",{"commands":[
-        {"command":"startserver","description":"Start a five-hour Bolt QA session"},
-        {"command":"stopserver","description":"Stop Bolt Server and recovery"},
-        {"command":"status","description":"Show Worker health and remaining session"},
-        {"command":"link","description":"Show Bolt Worker and GitHub run links"}]})
+        {"command":"start","description":"Open the Bolt Server control panel"}]})
     print("Telegram controller webhook and commands configured")
     # Use a negative synthetic update ID, outside the normal Telegram update sequence.
     # This checks the authenticated Worker-to-Durable-Object command path, not message delivery.
@@ -120,7 +117,16 @@ def register(path):
         probe=json.loads(raw)
     except ValueError:
         raise SetupError("Authenticated controller status smoke test returned invalid JSON") from None
-    if probe.get("method")!="sendMessage" or str(probe.get("chat_id"))!=str(admin) or "Worker:" not in probe.get("text","") or "Actions:" not in probe.get("text",""):
+    reply_method_ok=probe.get("method")=="sendMessage"
+    reply_chat_ok=str(probe.get("chat_id"))==str(admin)
+    reply_status_ok="Worker:" in probe.get("text","") and "Actions:" in probe.get("text","")
+    keyboard=probe.get("reply_markup",{}).get("keyboard",[])
+    reply_menu_ok=keyboard==[[{"text":"Start Server"},{"text":"Stop Server"}],
+                              [{"text":"Server Status"},{"text":"Server Link"}]]
+    if not all((reply_method_ok,reply_chat_ok,reply_status_ok,reply_menu_ok)):
+        print("Authenticated smoke test checks:",
+              "method",reply_method_ok,"chat",reply_chat_ok,
+              "status",reply_status_ok,"menu",reply_menu_ok)
         raise SetupError("Authenticated controller status smoke test failed")
     print("Authenticated controller status smoke test passed")
 
