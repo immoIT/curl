@@ -131,3 +131,26 @@ test('API redirects fail closed and do not leak credentials',async()=>{
  assert.equal(calls,1);
  assert.equal(m.dispatches.length,0);
 });
+
+test('persistent 2x2 button panel and slash fallback',async()=>{
+ const m=mock();
+ const open=await (await m.command(101,"/start")).json();
+ assert.match(open.text,/BOLT SERVER CONTROL/);
+ assert.equal(m.dispatches.length,0);
+ assert.deepEqual(open.reply_markup.keyboard.map(row=>row.map(button=>button.text)),[["Start Server","Stop Server"],["Server Status","Server Link"]]);
+ assert.equal(open.reply_markup.resize_keyboard,true);
+ assert.equal(open.reply_markup.is_persistent,true);
+ assert.equal(open.reply_markup.one_time_keyboard,false);
+ const result=await (await m.command(102,"Start Server")).json();
+ assert.match(result.text,/Bolt Server run requested/);
+ assert.equal(m.dispatches.length,1);
+ const status=await (await m.command(103,"Server Status")).json();
+ assert.match(status.text,/Worker: online/);
+ const link=await (await m.command(104,"Server Link")).json();
+ assert.match(link.text,/tg\.bsr-builds\.workers\.dev/);
+ await m.command(105,"Stop Server");
+ assert.deepEqual(m.cancels,[1001]);
+ assert.equal(adminMessage(msg(106,"Start Server",999999999),env),null);
+ assert.equal(adminMessage(msg(107,"Stop Server",123456789,"group"),env),null);
+ assert.equal(adminMessage(msg(108,"/startserver"),env),"startserver");
+});
