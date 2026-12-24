@@ -151,6 +151,11 @@
                     </ol>
                 </nav>
 
+                {% if bolt_preview_read_only %}
+                <div class="alert alert-info py-2 mb-3" role="status">
+                    Bolt Server QA: read-only Drive library and playback. Upload, deletion and downloads are disabled.
+                </div>
+                {% endif %}
                 {% block content %}{% endblock %}
                 
                 <footer class="d-block d-md-none mt-5 text-center text-muted small pb-3">
