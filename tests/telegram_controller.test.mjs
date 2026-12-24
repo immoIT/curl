@@ -4,17 +4,23 @@ import worker,{BoltController,adminMessage,canRecover} from '../telegram-control
 
 const env={TELEGRAM_ADMIN_ID:"123456789",TELEGRAM_WEBHOOK_SECRET:"fixture-secret",TELEGRAM_BOT_TOKEN:"fixture",BOLT_GITHUB_TOKEN:"fixture"};
 const msg=(id,text,from=123456789,type="private")=>({update_id:id,message:{text,chat:{id:from,type},from:{id:from}}});
+const BUTTON={"Start Server":"bolt:start","Stop Server":"bolt:stop","Server Status":"bolt:status","Server Link":"bolt:link"};
+const callback=(id,label,from=123456789,type="private",chatId=123456789)=>({update_id:id,callback_query:{id:String(id)+"-callback",data:BUTTON[label]||label,from:{id:from},message:{message_id:55,chat:{id:chatId,type}}}});
 const request=(m)=>new Request('https://controller.internal/update',{method:'POST',body:JSON.stringify(m)});
 function storage(){
  const m=new Map();return {alarm:null,async get(k){return structuredClone(m.get(k))},async put(k,v){m.set(k,structuredClone(v))},async setAlarm(t){this.alarm=t},async deleteAlarm(){this.alarm=null}};
 }
 function mock(){
- let runs=[],dispatches=[],cancels=[],notices=[],healthCode=200,unknown=false,failDispatch=false;
+ let runs=[],dispatches=[],cancels=[],notices=[],acks=[],healthCode=200,unknown=false,failDispatch=false;
  const id=()=>1000+dispatches.length;
  globalThis.fetch=async(url,init={})=>{
    const u=new URL(url);
    assert.equal(init.redirect,"manual","Worker must never follow redirects");
-   if(u.hostname==='api.telegram.org'){notices.push(JSON.parse(init.body).text);return Response.json({ok:true});}
+   if(u.hostname==='api.telegram.org'){
+      const body=JSON.parse(init.body);
+      if(u.pathname.endsWith('/answerCallbackQuery')){acks.push(body.callback_query_id);return Response.json({ok:true});}
+      notices.push(body.text);return Response.json({ok:true});
+   }
    if(u.hostname==='tg.bsr-builds.workers.dev'){
        if(unknown) throw Error("fixture network failure");
        return healthCode===200?Response.json({status:"ok"}):new Response("offline",{status:healthCode});
@@ -38,14 +44,14 @@ function mock(){
    throw Error("Unexpected path "+u.pathname);
  };
  const state=storage(),controller=new BoltController({storage:state},env);
- return {state,controller,runs,dispatches,cancels,notices,health(c){healthCode=c},unknown(v){unknown=v},loseDispatch(){failDispatch=true},
-    command(n,t){return controller.fetch(request(msg(n,t)))},session(){return state.get("session")}};
+ return {state,controller,runs,dispatches,cancels,notices,acks,health(c){healthCode=c},unknown(v){unknown=v},loseDispatch(){failDispatch=true},
+    command(n,t){return controller.fetch(request(BUTTON[t]?callback(n,t):msg(n,t)))},session(){return state.get("session")}};
 }
 test('webhook secret and private admin binding',async()=>{
- assert.equal(adminMessage(msg(1,"Start Server"),env),"startserver");
- assert.equal(adminMessage(msg(1,"Start Server",999999999),env),null);
- assert.equal(adminMessage(msg(1,"Start Server",123456789,"group"),env),null);
- const call=token=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},body:JSON.stringify(msg(1,"Server Status"))}),{...env,CONTROLLER:{idFromName:()=>1,get:()=>({fetch:async()=>new Response("forwarded")})}});
+ assert.equal(adminMessage(callback(1,"Start Server"),env),"startserver");
+ assert.equal(adminMessage(callback(1,"Start Server",999999999),env),null);
+ assert.equal(adminMessage(callback(1,"Start Server",123456789,"group"),env),null);
+ const call=token=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},body:JSON.stringify(callback(1,"Server Status"))}),{...env,CONTROLLER:{idFromName:()=>1,get:()=>({fetch:async()=>new Response("forwarded")})}});
  assert.equal((await call("wrong")).status,403);
  assert.equal(await (await call("fixture-secret")).text(),"forwarded");
 });
@@ -95,7 +101,7 @@ test('authenticated webhook returns Telegram reply directly and keeps dedupe',as
  const m=mock();
  m.runs.unshift({id:55,status:"in_progress"});
  const environment={...env,CONTROLLER:{idFromName:()=>1,get:()=>({fetch:(url,init)=>m.controller.fetch(new Request(url,init))})}};
- const call=(id,from=123456789)=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"fixture-secret"},body:JSON.stringify(msg(id,"Server Status",from))}),environment);
+ const call=(id,from=123456789)=>worker.fetch(new Request("https://tg-control.bsr-builds.workers.dev/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"fixture-secret"},body:JSON.stringify(callback(id,"Server Status",from))}),environment);
  const response=await call(8);
  assert.equal(response.status,200);
  const data=await response.json();
@@ -104,7 +110,9 @@ test('authenticated webhook returns Telegram reply directly and keeps dedupe',as
  assert.match(data.text,/Worker: online/);
  assert.match(data.text,/Actions: in_progress/);
  assert.equal(m.notices.length,0);
+ assert.deepEqual(m.acks,["8-callback"]);
  assert.equal(await (await call(8)).text(),"OK");
+ assert.deepEqual(m.acks,["8-callback"]);
  assert.equal(await (await call(9,999999999)).text(),"OK");
  assert.equal(m.dispatches.length,0);
 });
@@ -122,6 +130,7 @@ test('API redirects fail closed and do not leak credentials',async()=>{
  globalThis.fetch=async(url,init={})=>{
     const u=new URL(url);
     assert.equal(init.redirect,"manual");
+    if(u.hostname==="api.telegram.org" && u.pathname.endsWith("/answerCallbackQuery"))return Response.json({ok:true});
     if(u.hostname==="api.github.com"){calls++;return new Response(null,{status:302,headers:{Location:"https://untrusted.invalid/"}});}
     if(u.hostname==="tg.bsr-builds.workers.dev")return Response.json({status:"ok"});
     assert.fail("Unexpected redirect or external request");
@@ -132,15 +141,20 @@ test('API redirects fail closed and do not leak credentials',async()=>{
  assert.equal(m.dispatches.length,0);
 });
 
-test('persistent 2x2 buttons; slash commands cannot execute',async()=>{
+test('colored inline 2x2 buttons; plain text cannot execute',async()=>{
  const m=mock();
  const open=await (await m.command(101,"/start")).json();
  assert.match(open.text,/BOLT SERVER CONTROL/);
  assert.equal(m.dispatches.length,0);
- assert.deepEqual(open.reply_markup.keyboard.map(row=>row.map(button=>button.text)),[["Start Server","Stop Server"],["Server Status","Server Link"]]);
- assert.equal(open.reply_markup.resize_keyboard,true);
- assert.equal(open.reply_markup.is_persistent,true);
- assert.equal(open.reply_markup.one_time_keyboard,false);
+ assert.deepEqual(open.reply_markup.inline_keyboard,[
+  [{text:"Start Server",callback_data:"bolt:start",style:"success"},{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
+  [{text:"Server Status",callback_data:"bolt:status",style:"primary"},{text:"Server Link",callback_data:"bolt:link"}]
+ ]);
+ assert.equal("keyboard" in open.reply_markup,false);
+ assert.equal(adminMessage(msg(111,"Start Server"),env),"help");
+ assert.equal(adminMessage(msg(112,"Stop Server"),env),"help");
+ assert.equal(adminMessage(callback(113,"bolt:invalid"),env),null);
+ assert.equal(adminMessage(callback(114,"Start Server",123456789,"private",999999999),env),null);
  const result=await (await m.command(102,"Start Server")).json();
  assert.match(result.text,/Bolt Server run requested/);
  assert.equal(m.dispatches.length,1);
@@ -150,8 +164,8 @@ test('persistent 2x2 buttons; slash commands cannot execute',async()=>{
  assert.match(link.text,/tg\.bsr-builds\.workers\.dev/);
  await m.command(105,"Stop Server");
  assert.deepEqual(m.cancels,[1001]);
- assert.equal(adminMessage(msg(106,"Start Server",999999999),env),null);
- assert.equal(adminMessage(msg(107,"Stop Server",123456789,"group"),env),null);
+ assert.equal(adminMessage(callback(106,"Start Server",999999999),env),null);
+ assert.equal(adminMessage(callback(107,"Stop Server",123456789,"group"),env),null);
  assert.equal(adminMessage(msg(108,"/startserver"),env),"help");
  assert.equal(adminMessage(msg(109,"/stopserver"),env),"help");
  assert.equal(adminMessage(msg(110,"/status"),env),"help");
@@ -173,7 +187,17 @@ test('Telegram responses only contain the public server URL, not GitHub Actions 
 
 test('Server Link does not require GitHub access',async()=>{
  const m=mock();
- globalThis.fetch=async()=>{throw new Error("Network unavailable")};
+ globalThis.fetch=async(url)=>{const u=new URL(url); assert.equal(u.hostname,"api.telegram.org"); assert(u.pathname.endsWith("/answerCallbackQuery")); return Response.json({ok:true});};
  const link=await (await m.command(204,"Server Link")).json();
  assert.equal(link.text,"https://tg.bsr-builds.workers.dev");
+});
+
+test('forged callback and typed action never dispatch',async()=>{
+ const m=mock();
+ await m.controller.fetch(request(callback(301,"Start Server",999999999)));
+ await m.controller.fetch(request(callback(302,"Start Server",123456789,"private",999999999)));
+ await m.controller.fetch(request(msg(303,"Start Server")));
+ await m.controller.fetch(request(callback(304,"bolt:unknown")));
+ assert.equal(m.dispatches.length,0);
+ assert.equal(m.acks.length,0);
 });
