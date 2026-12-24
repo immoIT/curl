@@ -57,8 +57,8 @@ function adminMessage(update, env) {
     const m=update.message;
     const text=m.text.trim();
     if (Object.prototype.hasOwnProperty.call(MENU_BUTTONS,text)) return MENU_BUTTONS[text];
-    const match = text.match(/^\/([a-z]+)(?:@[A-Za-z0-9_]+)?$/i);
-    return match ? match[1].toLowerCase() : "help";
+    // Only the exact button labels execute actions. Typed slash commands show the menu.
+    return "help";
 }
 async function timedFetch(url, init={}) {
     // Older Workers compatibility dates reject the "error" mode before making a request.
