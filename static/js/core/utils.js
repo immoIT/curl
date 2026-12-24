@@ -1,6 +1,6 @@
 // Input, validation, formatting, and clipboard utilities.
 
-function formatBytes(bytes, decimals = 2) {
+function formatBytes(bytes, decimals = 2) {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_FORMATBYTES_CALL_01");
     if (!+bytes) return '0 B';
     if (typeof bytes === 'string') return bytes;
 
@@ -11,7 +11,7 @@ function formatBytes(bytes, decimals = 2) {
     return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 }
 
-function showToast(msg, type='primary') {
+function showToast(msg, type='primary') {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_SHOWTOAST_CALL_01");
     const toastEl = document.getElementById('liveToast');
     const toast = new bootstrap.Toast(toastEl);
     
@@ -22,7 +22,7 @@ function showToast(msg, type='primary') {
     toast.show();
 }
 
-async function pasteText(id) {
+async function pasteText(id) {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_PASTETEXT_CALL_01");
     try {
         const text = await navigator.clipboard.readText();
         const el = document.getElementById(id);
@@ -33,12 +33,12 @@ async function pasteText(id) {
         if(id === 'torrentUrl' || id === 'ytUrl') {
             el.focus(); 
         }
-    } catch(e) { 
+    } catch(e) {;globalThis.BoltDiag?.failure("BOLT_JS_CORE_UTILS_PASTETEXT_EXC_01", e); 
         showToast('Clipboard access denied or empty', 'warning'); 
     }
 }
 
-function detectFilename() {
+function detectFilename() {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_DETECTFILENAME_CALL_01");
     const inputUrlEl = document.getElementById('url');
     const url = inputUrlEl.value.trim();
     const wrapper = document.getElementById('filenamePreviewWrapper');
@@ -61,8 +61,8 @@ function detectFilename() {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({url})
     })
-    .then(r => r.json())
-    .then(data => {
+    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_DETECTFILENAME_THEN_CALL_01"), r.json()))
+    .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_DETECTFILENAME_THEN_CALL_02");
         if(inputUrlEl.value.trim() === '') return;
         
         if(data.success) {
@@ -90,13 +90,13 @@ function detectFilename() {
     });
 }
 
-function debounceDirectUrl(immediate = false) {
+function debounceDirectUrl(immediate = false) {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_DEBOUNCEDIRECTURL_CALL_01");
      clearTimeout(directUrlDebounceTimer);
      if(immediate) validateDirectUrl();
      else directUrlDebounceTimer = setTimeout(validateDirectUrl, 800);
 }
 
-function validateDirectUrl() {
+function validateDirectUrl() {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_VALIDATEDIRECTURL_CALL_01");
      const input = document.getElementById('url');
      const url = input.value.trim();
      
@@ -108,7 +108,7 @@ function validateDirectUrl() {
      const isUrl = url.match(/^(http|https):\/\/[^ "]+$/);
      if (!isUrl) {
          input.classList.add('shake-invalid');
-         setTimeout(() => input.classList.remove('shake-invalid'), 400);
+         setTimeout(() => (globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_VALIDATEDIRECTURL_SETTIMEOUT_CALL_01"), input.classList.remove('shake-invalid')), 400);
          showToast('Invalid URL', 'warning');
          return;
      }
@@ -116,13 +116,13 @@ function validateDirectUrl() {
      detectFilename();
 }
 
-function debounceConvertGDrive(immediate = false) {
+function debounceConvertGDrive(immediate = false) {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_DEBOUNCECONVERTGDRIVE_CALL_01");
     clearTimeout(debounceTimer);
     if(immediate) validateAndConvert();
     else debounceTimer = setTimeout(validateAndConvert, 800);
 }
 
-function validateAndConvert() {
+function validateAndConvert() {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_VALIDATEANDCONVERT_CALL_01");
     const input = document.getElementById('gdriveUrl');
     const url = input.value.trim();
     const resultDiv = document.getElementById('gdriveResult');
@@ -141,7 +141,7 @@ function validateAndConvert() {
 
     if (!fileId) {
         input.classList.add('shake-invalid');
-        setTimeout(() => input.classList.remove('shake-invalid'), 400);
+        setTimeout(() => (globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_VALIDATEANDCONVERT_SETTIMEOUT_CALL_01"), input.classList.remove('shake-invalid')), 400);
         showToast('Invalid Google Drive Link', 'warning');
         resultDiv.style.display = 'none';
         return;
@@ -154,10 +154,10 @@ function validateAndConvert() {
     resultDiv.style.display = 'block';
 }
 
-function copyGDriveLink() {
+function copyGDriveLink() {;globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_COPYGDRIVELINK_CALL_01");
     const link = document.getElementById('hiddenDirectLink').value;
     if(link) {
-        navigator.clipboard.writeText(link).then(() => showToast('Direct Link Copied!', 'success'));
+        navigator.clipboard.writeText(link).then(() => (globalThis.BoltDiag?.trace("BOLT_JS_CORE_UTILS_COPYGDRIVELINK_THEN_CALL_01"), showToast('Direct Link Copied!', 'success')));
     }
 }
 

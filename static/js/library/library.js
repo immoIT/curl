@@ -3,7 +3,7 @@
 let isLibraryFetching = false;
 let libraryFetchSeq = 0;
 
-function getFileIcon(filename) {
+function getFileIcon(filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_GETFILEICON_CALL_01");
     if (!filename) return 'bi-file-earmark-fill text-secondary';
     const ext = filename.split('.').pop().toLowerCase();
     
@@ -50,24 +50,24 @@ function getFileIcon(filename) {
     return iconMap[ext] || 'bi-file-earmark-fill text-secondary';
 }
 
-function isVideo(filename) {
+function isVideo(filename) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_ISVIDEO_CALL_01");
     if (!filename) return false;
     const ext = filename.split('.').pop().toLowerCase();
     return ['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v'].includes(ext);
 }
 
-function buildIntentLink(fileUrl, title) {
+function buildIntentLink(fileUrl, title) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_BUILDINTENTLINK_CALL_01");
     let rawUrl = fileUrl.replace(/^https?:\/\//, '');
     const scheme = fileUrl.startsWith('https') ? 'https' : 'http';
     return `intent://${rawUrl}#Intent;scheme=${scheme};action=android.intent.action.VIEW;type=video/*;S.title=${encodeURIComponent(title)};end`;
 }
 
-function triggerSubtitleUpload(fileId) {
+function triggerSubtitleUpload(fileId) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_TRIGGERSUBTITLEUPLOAD_CALL_01");
     subtitleUploadTargetId = fileId;
     document.getElementById('librarySubFileInput').click();
 }
 
-function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
+function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CALL_01");
     currentLibraryPage = Math.max(1, page || 1);
 
     const refreshIcon = document.getElementById('refreshIcon');
@@ -76,7 +76,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
     const c = document.getElementById('savedFilesList');
     if (!c) return;
 
-    function renderSkeleton(count = 6) {
+    function renderSkeleton(count = 6) {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERSKELETON_CALL_01");
         let html = '';
         for (let i = 0; i < count; i++) {
             html += `
@@ -109,31 +109,31 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
     const startTime = Date.now();
 
     fetch(`/list_files?sort=${currentSortOrder}&locked=false&t=${Date.now()}`)
-    .then(r => r.json())
-    .then(data => {
+    .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_01"), r.json()))
+    .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_CALL_02");
         if (reqSeq !== libraryFetchSeq) return;
         libraryFilesCache = Array.isArray(data.files) ? data.files : [];
         window.currentLibraryFiles = libraryFilesCache;
 
         const delay = Math.max(0, 300 - (Date.now() - startTime));
-        setTimeout(() => {
+        setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_THEN_SETTIMEOUT_CALL_01");
             if (reqSeq !== libraryFetchSeq) return;
             isLibraryFetching = false;
             renderLibraryFromCache();
             if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
         }, delay);
     })
-    .catch(err => {
+    .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_CATCH_REJECT_01", err);
         if (reqSeq !== libraryFetchSeq) return;
         isLibraryFetching = false;
         c.innerHTML = `<div class="text-center text-danger p-3 small">⚠️ Failed to load library. <a href="#" onclick="loadSavedFiles(${currentLibraryPage}, true); return false;">Retry</a></div>`;
         if (refreshIcon) refreshIcon.classList.remove('rotate-anim');
     });
 
-    function renderLibraryFromCache() {
+    function renderLibraryFromCache() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_CALL_01");
         if (!Array.isArray(libraryFilesCache)) return;
 
-        const filterTree = (file) => {
+        const filterTree = (file) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_FILTERTREE_CALL_01");
             if (!file) return null;
             if (file.is_folder && lockedFolders.includes(file.gdrive_id) && isLibraryLocked) {
                 return null;
@@ -148,16 +148,16 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
         let visibleFiles = libraryFilesCache.map(filterTree).filter(Boolean);
 
         if (currentSortOrder === 'uploaded') {
-            visibleFiles.sort((a, b) => {
+            visibleFiles.sort((a, b) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_SORT_CALL_01");
                 if (!!a.is_folder !== !!b.is_folder) return a.is_folder ? 1 : -1;
                 return String(b.createdTime || '').localeCompare(String(a.createdTime || ''));
             });
         } else {
-            const naturalSortKey = (value) => String(value || '').trim().toLowerCase()
+            const naturalSortKey = (value) => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_NATURALSORTKEY_CALL_01"), String(value || '').trim().toLowerCase()
                 .split(/(\d+)/).filter(Boolean)
-                .map(part => /^\d+$/.test(part) ? [1, parseInt(part, 10)] : [0, part]);
+                .map(part => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_NATURALSORTKEY_MAP_CALL_01"), /^\d+$/.test(part) ? [1, parseInt(part, 10)] : [0, part])));
 
-            visibleFiles.sort((a, b) => {
+            visibleFiles.sort((a, b) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_SORT_CALL_02");
                 if (!!a.is_folder !== !!b.is_folder) return a.is_folder ? -1 : 1;
                 const ak = naturalSortKey(a.name), bk = naturalSortKey(b.name);
                 for (let i = 0; i < Math.max(ak.length, bk.length); i++) {
@@ -183,9 +183,9 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
             return;
         }
 
-        const generateHtml = (file, level = 0) => {
+        const generateHtml = (file, level = 0) => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_GENERATEHTML_CALL_01");
             if (file.is_folder) {
-                const childrenHtml = (file.children || []).map(child => generateHtml(child, level + 1)).join('');
+                const childrenHtml = (file.children || []).map(child => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_GENERATEHTML_MAP_CALL_01"), generateHtml(child, level + 1))).join('');
                 
                 if (level === 0) {
                     const isFolderLocked = lockedFolders.includes(file.gdrive_id);
@@ -252,7 +252,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
                 if (langs.length > 0 || file.has_subs) {
                     langTags = `<div class="d-flex gap-1 mt-1 flex-wrap">`;
                     if (langs.length > 0) {
-                        langTags += langs.map(l => `
+                        langTags += langs.map(l => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_GENERATEHTML_MAP_CALL_02"), `
                             <div class="position-relative d-inline-block me-2 mb-1 mt-1">
                                 <span class="badge bg-primary border border-primary bg-opacity-10 text-primary pointer-event" 
                                       style="font-size:0.65rem; cursor:pointer;" 
@@ -265,7 +265,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
                                     <i class="bi bi-x-circle-fill" style="margin-top: -1px;"></i>
                                 </button>
                             </div>
-                        `).join('');
+                        `)).join('');
                     }
                     if (file.has_subs) {
                         langTags += `
@@ -334,7 +334,7 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
             }
         };
 
-        let html = pageFiles.map(f => generateHtml(f)).join('');
+        let html = pageFiles.map(f => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_LOADSAVEDFILES_RENDERLIBRARYFROMCACHE_MAP_CALL_01"), generateHtml(f))).join('');
 
         if (totalPages > 1) {
             html += `
@@ -358,34 +358,38 @@ function loadSavedFiles(page = currentLibraryPage, forceRefresh = false) {
     }
 }
 
-function setupSubtitleUpload() {
+function setupSubtitleUpload() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_CALL_01");
     const fileInput = document.getElementById('librarySubFileInput');
     if (fileInput) {
-        fileInput.addEventListener('change', function() {
+        fileInput.addEventListener('change', function() {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_CALL_01");
             if (this.files.length === 0 || !subtitleUploadTargetId) return;
             const file = this.files[0];
             const formData = new FormData();
             formData.append('file', file);
 
+            const uploadStartedAt = Date.now();
+            globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_UPLOAD_REQUESTED', 'info');
             showToast('Uploading subtitle...', 'info');
 
             fetch(`/upload_sub/${subtitleUploadTargetId}`, {
                 method: 'POST',
                 body: formData
             })
-            .then(r => r.json())
-            .then(data => {
+            .then(r => (globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_THEN_CALL_01"), r.json()))
+            .then(data => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_THEN_CALL_02");
                 if (data.success) {
+                    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_UPLOAD_COMPLETE', 'info', {duration_ms: Date.now() - uploadStartedAt});
                     showToast('Subtitle uploaded successfully!', 'success');
                     loadSavedFiles(currentLibraryPage, true);
                 } else {
+                    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_UPLOAD_REJECTED', 'error', {duration_ms: Date.now() - uploadStartedAt});
                     showToast('Upload failed: ' + (data.error || 'Unknown error'), 'danger');
                 }
             })
-            .catch(err => {
+            .catch(err => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_CATCH_CALL_01");globalThis.BoltDiag?.failure("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_CATCH_REJECT_01", err);
                 showToast('Network error', 'danger');
             })
-            .finally(() => {
+            .finally(() => {;globalThis.BoltDiag?.trace("BOLT_JS_LIBRARY_LIBRARY_SETUPSUBTITLEUPLOAD_ADDEVENTLISTENER_CHANGE_FINALLY_CALL_01");
                 this.value = '';
                 subtitleUploadTargetId = null;
             });

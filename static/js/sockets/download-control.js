@@ -1,6 +1,6 @@
 // Pause, resume, cancel, confirmation, and file deletion controls.
 
-function handleComplete(data) {
+function handleComplete(data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_HANDLECOMPLETE_CALL_01");
     if(cancelledIds.has(data.download_id)) return;
 
     if (data.download_id && (data.download_id.startsWith('ext_') || data.download_id.startsWith('auto_ext_'))) {
@@ -58,9 +58,9 @@ function handleComplete(data) {
         
         loadSavedFiles(currentLibraryPage, true);
         
-        setTimeout(() => {
+        setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_HANDLECOMPLETE_SETTIMEOUT_CALL_01");
             el.style.opacity = '0';
-            setTimeout(() => {
+            setTimeout(() => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_HANDLECOMPLETE_SETTIMEOUT_SETTIMEOUT_CALL_01");
                 el.remove();
                 activeDownloadCount--;
                 if (activeDownloadCount < 0) activeDownloadCount = 0;
@@ -79,7 +79,7 @@ function handleComplete(data) {
     }
 }
 
-function handlePaused(data) {
+function handlePaused(data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_HANDLEPAUSED_CALL_01");
     if(cancelledIds.has(data.download_id)) return;
     const el = document.getElementById(`download-${data.download_id}`);
     if (el) {
@@ -96,7 +96,7 @@ function handlePaused(data) {
 }
 
 
-function handleError(data) {
+function handleError(data) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_HANDLEERROR_CALL_01");
      if(cancelledIds.has(data.download_id)) return;
 
     if (data.download_id && (data.download_id.startsWith('ext_') || data.download_id.startsWith('auto_ext_'))) {
@@ -157,7 +157,7 @@ const confirmModalEl = document.getElementById('confirmModal');
 const confirmModal = new bootstrap.Modal(confirmModalEl);
 const confirmBtn = document.getElementById('confirmActionBtn');
 
-function showConfirm(config, callback) {
+function showConfirm(config, callback) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_SHOWCONFIRM_CALL_01");
     document.getElementById('modalTitle').textContent = config.title;
     document.getElementById('confirmMessage').textContent = config.message;
     confirmBtn.textContent = config.btnText;
@@ -168,23 +168,23 @@ function showConfirm(config, callback) {
 }
 
 if(confirmBtn) {
-    confirmBtn.addEventListener('click', () => {
+    confirmBtn.addEventListener('click', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_ADDEVENTLISTENER_CLICK_CALL_01");
         if (confirmCallback) confirmCallback();
         confirmModal.hide();
     });
 }
 
-function pauseDownload(id) { 
+function pauseDownload(id) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_PAUSEDOWNLOAD_CALL_01"); 
     showConfirm({
         title: 'Pause Download?',
         message: 'Do you want to pause this download temporarily?',
         btnText: 'Pause',
         btnClass: 'btn-warning',
         iconClass: 'bi-pause-circle text-warning'
-    }, () => { socket.emit('pause_download', {download_id: id}); });
+    }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_PAUSEDOWNLOAD_SHOWCONFIRM_CALL_01"); globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_PAUSE_REQUESTED', 'info'); socket.emit('pause_download', {download_id: id}); });
 }
 
-function resumeDownload(id) { 
+function resumeDownload(id) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_RESUMEDOWNLOAD_CALL_01"); 
     const el = document.getElementById(`download-${id}`);
     if (el) {
         el.classList.remove('paused');
@@ -199,11 +199,12 @@ function resumeDownload(id) {
             statusText.innerHTML = '<span class="text-primary fs-5"><i class="bi bi-arrow-down-circle bi-download-anim"></i></span>';
         }
     }
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_RESUME_REQUESTED', 'info');
     socket.emit('resume_download', {download_id: id}); 
 }
 
 
-function cancelDownload(id) { 
+function cancelDownload(id) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_CANCELDOWNLOAD_CALL_01"); 
     const el = document.getElementById(`download-${id}`);
     const isUploading = el && el.getAttribute('data-phase') === 'uploading';
     const isZipping = el && el.getAttribute('data-phase') === 'zipping';
@@ -238,7 +239,10 @@ function cancelDownload(id) {
         btnText: btnText,
         btnClass: 'btn-danger',
         iconClass: 'bi-x-circle text-danger'
-    }, () => {
+    }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_CANCELDOWNLOAD_SHOWCONFIRM_CALL_01");
+        if (typeof recordTransferObservation === 'function') {
+            recordTransferObservation({download_id: id}, 'CANCEL_REQUESTED');
+        }
         cancelledIds.add(id);
 
         if (id.startsWith('ext_') || id.startsWith('auto_ext_')) {
