@@ -1,4 +1,5 @@
 import diagnostics as _bolt_diag
+import preview_guard
 # ============================================================================
 # IMPORTS & DEPENDENCIES
 # ============================================================================
@@ -91,6 +92,7 @@ def _operation_failure(code, started, **fields):
 # ============================================================================
 
 curl_bp = Blueprint('curl', __name__)
+preview_guard.install_blueprint_guard(curl_bp)
 
 socketio_instance = None
 
@@ -105,7 +107,7 @@ COOKIES_FILE = "cookies.txt"
 HISTORY_FILENAME = "bolt_history.json"
 SUBTITLE_SYNC_FILENAME = "bolt_subtitle_sync.json"
 DOWNLOADS_FOLDER_NAME = "downloads"
-TOKEN_PATH = 'token.json'
+TOKEN_PATH = preview_guard.token_path()
 SCOPES = ['https://www.googleapis.com/auth/drive']
 
 STREAM_SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stream_settings.json")
@@ -249,7 +251,7 @@ def get_gdrive_service():
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_GDRIVE_SERVICE_CALL_01")
     creds = get_credentials()
     if not creds: return None
-    return build('drive', 'v3', credentials=creds)
+    return preview_guard.drive_service(build, creds)
 def load_history_from_drive():
     _bolt_diag.trace("BOLT_PY_PY_CURL_LOAD_HISTORY_FROM_DRIVE_CALL_01")
     global download_history
@@ -288,6 +290,8 @@ def load_history_from_drive():
 def sync_history_to_drive():
     _bolt_diag.trace("BOLT_PY_PY_CURL_SYNC_HISTORY_TO_DRIVE_CALL_01")
     global download_history
+    if preview_guard.enabled():
+        return  # Keep QA playback/history changes local to this runner.
     diag_started = _operation_start("BOLT_DRIVE_HISTORY_SAVE_STARTED")
     service = get_gdrive_service()
     if not service:
@@ -359,6 +363,8 @@ def _load_subtitle_syncs_from_drive():
 def _save_subtitle_syncs_to_drive():
     """Persist the complete per-video subtitle offset map to Google Drive."""
     _bolt_diag.trace("BOLT_PY_PY_CURL_SAVE_SUBTITLE_SYNCS_TO_DRIVE_CALL_01")
+    if preview_guard.enabled():
+        return False
     diag_started = _operation_start("BOLT_DRIVE_SUBTITLE_SYNC_SAVE_STARTED")
     service = get_gdrive_service()
     if not service:
@@ -1549,6 +1555,8 @@ def get_or_create_downloads_folder():
         if files:
             return files[0]['id']
         else:
+            if preview_guard.enabled():
+                return None
             folder_metadata = {
                 'name': DOWNLOADS_FOLDER_NAME,
                 'mimeType': 'application/vnd.google-apps.folder'
@@ -1595,13 +1603,13 @@ def list_files_route():
         _operation_end("BOLT_DRIVE_LIBRARY_LIST_UNAVAILABLE", diag_started, "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_01", "error")
         logger.error("list_files: service unavailable")
-        return jsonify({'files': [], 'total_pages': 0})
+        return jsonify({'success': False, 'files': [], 'total_pages': 0, 'error': 'Drive library unavailable'}), 503
     root_folder_id = get_or_create_downloads_folder()
     if not root_folder_id:
         _operation_end("BOLT_DRIVE_LIBRARY_ROOT_MISSING", diag_started, "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_02", "error")
         logger.error("list_files: root folder not found")
-        return jsonify({'files': [], 'total_pages': 0})
+        return jsonify({'success': False, 'files': [], 'total_pages': 0, 'error': 'Drive library unavailable'}), 503
     locked_folders = get_locked_folders() if is_locked_param else []
     api_pages = 0
     try:
@@ -1635,7 +1643,7 @@ def list_files_route():
         _bolt_diag.exception("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_03")
         logger.error("list_files API error (see structured diagnostics)")
-        return jsonify({'files': [], 'total_pages': 0})
+        return jsonify({'success': False, 'files': [], 'total_pages': 0, 'error': 'Drive library unavailable'}), 503
     def natural_sort_key(value):
         """Sort names alphabetically while keeping numbered seasons/episodes in numeric order.
 
@@ -1718,6 +1726,7 @@ def list_files_route():
     _operation_end("BOLT_DRIVE_LIBRARY_LIST_COMPLETED", diag_started, "info", item_count=len(visible_files), page_count=api_pages)
     logger.info(f"list_files: fetched all items={len(visible_files)}, pages={total_pages}")
     return jsonify({
+        'success': True,
         'files': visible_files,
         'page': 1,
         'total_pages': total_pages,
@@ -5225,6 +5234,9 @@ def register_socket_events(socketio):
                     emit('download_progress', status)
                     if getattr(c, 'is_paused', False):
                         emit('download_paused', {'download_id': did, 'silent': True})
+    if preview_guard.enabled():
+        # Register only connect/read-only status handlers in the QA server.
+        return
     @socketio.on('start_download')
     def handle_start(data):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_START_CALL_01")

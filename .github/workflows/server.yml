@@ -1,0 +1,249 @@
+# Manual developer QA preview. Existing production deployment stays in ci.yml.
+name: Bolt Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      url_mode:
+        description: "Named Cloudflare Worker tg (stable URL) or direct Quick Tunnel"
+        type: choice
+        required: true
+        default: "worker-tg"
+        options:
+          - "worker-tg"
+          - "quick-tunnel"
+      access_mode:
+        description: "Public no-login exposes the server to anyone with the URL; email OTP is optional"
+        type: choice
+        required: true
+        default: "public-no-login"
+        options:
+          - "public-no-login"
+          - "email-otp"
+      allowed_email:
+        description: "Only used with email-otp (or set PREVIEW_EMAIL in repository variables)"
+        required: false
+        type: string
+      library_mode:
+        description: "Select read-only, full-access (real Drive writes/deletes), or empty QA library"
+        required: true
+        default: "production-read-only"
+        type: choice
+        options:
+          - "production-read-only"
+          - "production-full-access"
+          - "test-empty"
+      preview_minutes:
+        description: "Preview duration in minutes; total job is capped at 300"
+        required: true
+        default: "300"
+        type: choice
+        options:
+          - "15"
+          - "30"
+          - "60"
+          - "120"
+          - "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bolt-server-qa
+  cancel-in-progress: false
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      URL_MODE: ${{ inputs.url_mode }}
+      ACCESS_MODE: ${{ inputs.access_mode }}
+      PREVIEW_EMAIL: ${{ inputs.allowed_email || vars.PREVIEW_EMAIL }}
+      PREVIEW_MINUTES: ${{ inputs.preview_minutes }}
+      LIBRARY_MODE: ${{ inputs.library_mode }}
+
+    steps:
+      - name: Validate preview configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "BOLT_QA_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+          case "$URL_MODE" in
+            worker-tg)
+              if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+                echo "::error::tg Worker deployment requires trusted main."
+                exit 1
+              fi
+              if [[ "$ACCESS_MODE" != "public-no-login" ]]; then
+                echo "::error::tg Worker mode is public; select quick-tunnel for email OTP."
+                exit 1
+              fi ;;
+            quick-tunnel) ;;
+            *) echo "::error::Unsupported URL mode"; exit 1 ;;
+          esac
+          case "$ACCESS_MODE" in
+            public-no-login)
+              echo "::warning::Anyone with the Cloudflare URL can use the server. Production full-access allows real Drive file changes and deletion." ;;
+            email-otp)
+              if [[ ! "$PREVIEW_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+                echo "::error::Enter a valid individual email address in allowed_email or set PREVIEW_EMAIL."
+                exit 1
+              fi ;;
+            *) echo "::error::Unsupported access mode"; exit 1 ;;
+          esac
+          case "$LIBRARY_MODE" in
+            production-read-only|production-full-access)
+              if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+                echo "::error::Production library QA requires the trusted main branch."
+                exit 1
+              fi ;;
+            test-empty) ;;
+            *) echo "::error::Unsupported library mode"; exit 1 ;;
+          esac
+          case "$PREVIEW_MINUTES" in
+            15|30|60|120|300) ;;
+            *) echo "::error::Unsupported preview duration"; exit 1 ;;
+          esac
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Cloudflare Tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb" \
+            -o "$RUNNER_TEMP/cloudflared.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cloudflared.deb"
+          cloudflared --version
+          if [[ "$ACCESS_MODE" == "email-otp" ]]; then
+            help_output="$(cloudflared tunnel --help)"
+            grep -q -- '--allowed-mail' <<< "$help_output"
+          fi
+
+      - name: Build QA Docker image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Exclude real Drive credentials and media from the QA image.
+          # These removals affect only the disposable runner checkout.
+          rm -f token.json client_secrets.json clint_secrets.json cookies.txt
+          docker build -t bolt-preview .
+
+      - name: Prepare production Drive credentials for QA
+        if: inputs.library_mode == 'production-read-only' || inputs.library_mode == 'production-full-access'
+        shell: bash
+        env:
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$GOOGLE_TOKEN_JSON" ]]; then
+            echo "::error::GOOGLE_TOKEN_JSON is missing. Configure the existing repository secret."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/bolt-drive"
+          printf '%s' "$GOOGLE_TOKEN_JSON" > "$RUNNER_TEMP/bolt-drive/token.json"
+          python3 - "$RUNNER_TEMP/bolt-drive/token.json" <<'PYTHON'
+          import json, sys
+          try:
+              data = json.load(open(sys.argv[1]))
+              assert all(data.get(k) for k in ("refresh_token", "client_id", "client_secret"))
+          except Exception:
+              raise SystemExit("::error::GOOGLE_TOKEN_JSON is not a valid authorized-user credential.")
+          print("Drive credentials present; no credential values printed.")
+          PYTHON
+
+      - name: Start Bolt Server and Cloudflare URL
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ inputs.url_mode == 'worker-tg' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f bolt-worker-gate >/dev/null 2>&1 || true
+            docker rm -f curl_container >/dev/null 2>&1 || true
+            sudo rm -rf -- "$RUNNER_TEMP/bolt-drive"
+          }
+          trap cleanup EXIT
+
+          drive_args=()
+          if [[ "$LIBRARY_MODE" == "production-read-only" || "$LIBRARY_MODE" == "production-full-access" ]]; then
+            read_only=1
+            if [[ "$LIBRARY_MODE" == "production-full-access" ]]; then
+              read_only=0
+              echo "::warning::Full-access QA can modify and delete files in the real production Drive library. Use only files you intend to change."
+            fi
+            drive_args=(
+              -e BOLT_PREVIEW_READ_ONLY="$read_only"
+              -e BOLT_TOKEN_PATH=/run/bolt-drive/token.json
+              --mount "type=bind,source=$RUNNER_TEMP/bolt-drive,target=/run/bolt-drive"
+            )
+          fi
+          docker run -d --name curl_container \
+            -p 127.0.0.1:5000:5000 \
+            -e SECRET_KEY="$(openssl rand -hex 32)" \
+            "${drive_args[@]}" bolt-preview
+
+          ready=false
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:5000/ >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != true ]]; then
+            echo "::error::Bolt Server did not become ready."
+            docker logs --tail 100 curl_container
+            exit 1
+          fi
+
+          if [[ "$LIBRARY_MODE" == "production-read-only" || "$LIBRARY_MODE" == "production-full-access" ]]; then
+            # Validate real library access before exposing the preview.
+            # Do not print the response body or file names/IDs.
+            curl -fsS --max-time 120 "http://127.0.0.1:5000/list_files?page=1" |
+              python3 -c 'import json,sys; d=json.load(sys.stdin); n=len(d.get("files",[])); p=d.get("total_pages",0); print("Drive library verified: {} items returned, {} pages".format(n,p)); sys.exit(0 if n>0 else 1)'
+          fi
+
+          # Check Socket.IO separately from Drive; never print its session ID.
+          curl -fsS --max-time 15 "http://127.0.0.1:5000/socket.io/?EIO=4&transport=polling" |
+            python3 -c 'import sys,json; s=sys.stdin.read(); assert s.startswith("0") and json.loads(s[1:]).get("sid"); print("Socket.IO handshake verified")'
+
+          if [[ "$URL_MODE" == "worker-tg" ]]; then
+            bash scripts/bolt-worker-session.sh
+            exit $?
+          fi
+
+          tunnel_args=(--url http://127.0.0.1:5000)
+          if [[ "$ACCESS_MODE" == "email-otp" ]]; then
+            tunnel_args+=(--allowed-mail "$PREVIEW_EMAIL")
+            echo "Only the configured email can authenticate."
+          else
+            echo "::warning::No login is required. Do not share the URL unless you intend to give access."
+          fi
+          echo "Open the HTTPS URL printed below in the live Actions log. Cancel the workflow when QA is done."
+          echo "The total job, including image build, is capped at 5 hours."
+
+          # Run only during the manual QA window. The timeout bounds the
+          # server process even when the workflow is not manually cancelled.
+          set +e
+          timeout "${PREVIEW_MINUTES}m" cloudflared tunnel "${tunnel_args[@]}"
+          result=$?
+          set -e
+          if [[ "$result" -ne 0 && "$result" -ne 124 ]]; then
+            exit "$result"
+          fi
+
+      - name: Stop QA server
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f bolt-worker-gate >/dev/null 2>&1 || true
+          docker rm -f curl_container >/dev/null 2>&1 || true
+          sudo rm -rf -- "$RUNNER_TEMP/bolt-drive" "$RUNNER_TEMP/bolt-worker-session"

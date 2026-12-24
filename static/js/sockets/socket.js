@@ -61,14 +61,21 @@ function recordTransferObservation(data, state) {
     } catch (_) { /* observers must never prevent transfer UI updates */ }
 }
 
+function setSocketConnectionStatus(connected) {
+    const status = document.getElementById('connectionStatus');
+    if (!status) return;
+    status.className = connected ? 'badge bg-success' : 'badge bg-danger';
+    status.innerHTML = connected ? '<i class="bi bi-wifi"></i> Connected' : '<i class="bi bi-wifi-off"></i> Offline';
+}
+if (typeof io !== 'function') {
+    setSocketConnectionStatus(false);
+    globalThis.BoltDiag?.event('BOLT_JS_SOCKET_CLIENT_UNAVAILABLE', 'error');
+    throw new Error('Socket.IO client failed to load');
+}
 socket = io();
 
 socket.on('connect', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CALL_01");
-    const status = document.getElementById('connectionStatus');
-    if(status) {
-        status.className = 'badge bg-success';
-        status.innerHTML = '<i class="bi bi-wifi"></i> Connected';
-    }
+    setSocketConnectionStatus(true);
     const ad = document.getElementById('activeDownloads');
     if(ad) {
         ad.innerHTML = `
@@ -90,23 +97,20 @@ socket.on('connect', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_
         })
         .catch(err => (globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CATCH_CALL_01"), globalThis.BoltDiag?.failure("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CATCH_REJECT_01", err), (globalThis.BoltDiag?.event("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_CATCH_ERR_01", "warning"), console.warn('Failed to fetch locks from server', err))))
         .finally(() => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_FINALLY_CALL_01");
-            loadSavedFiles();
+            if (!isLibraryFetching) loadSavedFiles(currentLibraryPage, true);
         });
 
     socket.emit('request_active_downloads');
 });
 
 socket.on('connect_error', error => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_CONNECT_ERROR_CALL_01");
+    setSocketConnectionStatus(false);
     globalThis.BoltDiag?.failure("BOLT_JS_SOCKET_CONNECT_ERROR", error);
 });
 
 socket.on('disconnect', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_DISCONNECT_CALL_01");
     globalThis.BoltDiag?.event("BOLT_JS_SOCKET_DISCONNECTED", "warning");
-    const status = document.getElementById('connectionStatus');
-    if(status) {
-        status.className = 'badge bg-danger';
-        status.innerHTML = '<i class="bi bi-wifi-off"></i> Offline';
-    }
+    setSocketConnectionStatus(false);
 });
 
 socket.on('library_update', () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_SOCKET_ON_LIBRARY_UPDATE_CALL_01");
