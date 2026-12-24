@@ -22,8 +22,9 @@ const MENU_BUTTONS=Object.freeze({
     "bolt:home":"home"
 });
 const WELCOME="<b>Welcome to Bolt Server</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below.";
-// Telegram rejects visually empty message text. Keep only the short panel title.
-const PANEL_TEXT="Bolt Server";
+// Inline keyboards inherit the message bubble width. A descriptive heading fills
+// the available mobile bubble without relying on client-specific width attributes.
+const PANEL_TEXT="Bolt Server Control Panel\nChoose an option to manage your server session.";
 const button=(text,callback_data,style)=>({text,callback_data,...(style?{style}:{})});
 const CONTROLS=[
     [button("Start Server","bolt:start","success"),button("Stop Server","bolt:stop","danger")],
@@ -249,20 +250,22 @@ export class BoltController {
             text:WELCOME,parse_mode:"HTML",link_preview_options:{is_disabled:true}});
         // Only the verified admin's /start command and this bot's greeting are temporary.
         await this.queueCleanup([commandId,greeting.ok?greeting.result?.message_id:null],Date.now()+5000);
+        // A user can clear chat history for themselves without the bot knowing.
+        // Editing a previously hidden message may succeed but still show no buttons.
+        // Always deliver a fresh persistent menu below the temporary welcome.
+        const body={chat_id:this.env.TELEGRAM_ADMIN_ID,text:PANEL_TEXT,reply_markup:MENU};
+        const result=await telegramApi(this.env,"sendMessage",body);
+        if (!result.ok||!safeId(result.result?.message_id)) return new Response("OK");
+        const id=result.result.message_id;
+        await this.storage.put("panel_id",id);
         await this.storage.put("panel_view","home");
         await this.storage.put("panel_markup",MENU);
-        const body={chat_id:this.env.TELEGRAM_ADMIN_ID,text:PANEL_TEXT,reply_markup:MENU};
-        let id=previous;
-        if (safeId(id)) {
-            const result=await telegramApi(this.env,"editMessageText",{...body,message_id:id});
-            if (!result.ok && !result.missing) return new Response("OK");
-            if(result.missing) {await this.storage.delete("panel_id");id=null;}
-        }
-        if (!safeId(id)) {
-            const result=await telegramApi(this.env,"sendMessage",body);
-            if (!result.ok || !safeId(result.result?.message_id)) return new Response("OK");
-            id=result.result.message_id;
-            await this.storage.put("panel_id",id);
+        // Only retire the previous registered bot panel after the fresh one exists.
+        if(safeId(previous)&&previous!==id) {
+            const removed=await telegramApi(this.env,"deleteMessage",{chat_id:this.env.TELEGRAM_ADMIN_ID,message_id:previous});
+            if(!removed.ok&&!removed.missing)
+                await telegramApi(this.env,"editMessageReplyMarkup",{chat_id:this.env.TELEGRAM_ADMIN_ID,
+                    message_id:previous,reply_markup:{inline_keyboard:[]}});
         }
         // A prior release might have scheduled an edit of the old welcome text.
         await this.storage.delete("welcome_due");
