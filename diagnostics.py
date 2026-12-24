@@ -22,9 +22,20 @@ _LOCK = threading.RLock()
 _CODE = re.compile(r"^BOLT_[A-Z0-9_]{1,125}$")
 _SAFE_TYPE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _SAFE_FIELDS = {"status", "duration_ms", "buffer_seconds", "position_seconds", "attempt",
-                "offset_bytes", "stall_count", "ready_state", "exit_code", "line", "suppressed"}
+                "offset_bytes", "stall_count", "ready_state", "exit_code", "line", "suppressed",
+                "drift_ms", "dropped_frames", "total_frames", "media_error_code", "track_count",
+                "bytes_transferred", "total_bytes", "item_count", "failed_count", "page_count"}
 _RECENT = {}
 _RATE_WINDOW = deque()
+_INFO_RATE_WINDOW = deque()
+_INGRESS_RATE_WINDOW = deque()
+_CLIENT_PREFIXES = ("BOLT_JS_", "BOLT_PLAYBACK_", "BOLT_TRANSFER_")
+_CLIENT_INFO_PREFIXES = ("BOLT_PLAYBACK_", "BOLT_TRANSFER_")
+
+def _prune_window(window, now):
+    while window and now - window[0] >= 60:
+        window.popleft()
+
 _CLIENT_LOGS = os.getenv("BOLT_CLIENT_LOGS", "1") == "1"
 
 def _setup():
@@ -169,11 +180,12 @@ def install_http_diagnostics(app):
             return Response(status=413)
         with _LOCK:
             now = time.monotonic()
-            while _RATE_WINDOW and now - _RATE_WINDOW[0] > 60:
-                _RATE_WINDOW.popleft()
-            if len(_RATE_WINDOW) >= 120:
+            # Bound parsing of small public telemetry requests separately from
+            # accepted records; reserve capacity for warning/error events.
+            _prune_window(_INGRESS_RATE_WINDOW, now)
+            if len(_INGRESS_RATE_WINDOW) >= 240:
                 return Response(status=204)
-            _RATE_WINDOW.append(now)
+            _INGRESS_RATE_WINDOW.append(now)
         try:
             raw = request.stream.read(2049)
             if len(raw) > 2048:
@@ -182,11 +194,20 @@ def install_http_diagnostics(app):
             if not isinstance(data, dict):
                 return Response(status=400)
             code = data.get("code")
-            if not isinstance(code, str) or not _CODE.fullmatch(code) or not code.startswith(("BOLT_JS_", "BOLT_PLAYBACK_")):
+            if not isinstance(code, str) or not _CODE.fullmatch(code) or not code.startswith(_CLIENT_PREFIXES):
                 return Response(status=400)
             level = data.get("level")
-            if level not in ("warning", "error", "info") or (level == "info" and not code.startswith("BOLT_PLAYBACK_")):
+            if level not in ("warning", "error", "info") or (level == "info" and not code.startswith(_CLIENT_INFO_PREFIXES)):
                 return Response(status=400)
+            with _LOCK:
+                now = time.monotonic()
+                _prune_window(_RATE_WINDOW, now)
+                _prune_window(_INFO_RATE_WINDOW, now)
+                if len(_RATE_WINDOW) >= 120 or (level == "info" and len(_INFO_RATE_WINDOW) >= 80):
+                    return Response(status=204)
+                _RATE_WINDOW.append(now)
+                if level == "info":
+                    _INFO_RATE_WINDOW.append(now)
             fields = {k: v for k, v in data.items() if k in _SAFE_FIELDS}
             event(code, level, error_type=data.get("error_type"), request_id=data.get("request_id"), playback_id=data.get("playback_id"), **fields)
             return Response(status=204)

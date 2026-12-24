@@ -12,6 +12,7 @@ import uuid
 import time
 import re
 import json
+import sys
 import mimetypes
 import psutil
 import threading
@@ -56,6 +57,34 @@ try:
     logger.addHandler(file_handler)
 except OSError:
     _bolt_diag.exception('BOLT_PY_LEGACY_LOG_FILE_UNAVAILABLE')
+
+def _operation_start(code):
+    started = time.monotonic()
+    _bolt_diag.event(code)
+    return started
+
+
+def _operation_end(code, started, level="info", **fields):
+    _bolt_diag.event(code, level, duration_ms=(time.monotonic() - started) * 1000, **fields)
+
+
+def _operation_failure(code, started, **fields):
+    # HTTP failures retain only the numeric response status when available.
+    # Never serialize requests, URLs, headers, file names, or exception text.
+    error = sys.exc_info()[1]
+    try:
+        response = getattr(error, "response", None)
+        if response is None:
+            response = getattr(error, "resp", None)
+        status = getattr(response, "status_code", None)
+        if status is None:
+            status = getattr(response, "status", None)
+        if isinstance(status, int) and "status" not in fields:
+            fields["status"] = status
+    except Exception:
+        pass
+    _bolt_diag.event(code, "error", error=error,
+                     duration_ms=(time.monotonic() - started) * 1000, **fields)
 
 # ============================================================================
 # RUNTIME FLAGS, PATHS & APPLICATION CONFIGURATION
@@ -132,7 +161,7 @@ def _load_stream_settings():
     except Exception:
         _bolt_diag.exception("BOLT_PY_PY_CURL_LOAD_STREAM_SETTINGS_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LOAD_STREAM_SETTINGS_ERR_01")
-        logger.exception("Failed to load stream_settings.json; using defaults")
+        logger.error("Failed to load stream_settings.json; using defaults (see structured diagnostics)")
         return dict(DEFAULT_STREAM_SETTINGS)
 
 def _save_stream_settings(settings_dict):
@@ -198,17 +227,22 @@ def get_credentials():
         try:
             creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
         except Exception:
+            _bolt_diag.event("BOLT_DRIVE_CREDENTIAL_LOAD_FAILED", "error")
             _bolt_diag.exception("BOLT_PY_PY_CURL_GET_CREDENTIALS_EXC_01", expected=False)
             return None
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             try:
+                _bolt_diag.event("BOLT_DRIVE_CREDENTIAL_REFRESH_STARTED", "info")
                 creds.refresh(Request())
                 _write_token(creds)
+                _bolt_diag.event("BOLT_DRIVE_CREDENTIAL_REFRESH_COMPLETED", "info")
             except Exception:
+                _bolt_diag.event("BOLT_DRIVE_CREDENTIAL_REFRESH_FAILED", "error")
                 _bolt_diag.exception("BOLT_PY_PY_CURL_GET_CREDENTIALS_EXC_02", expected=False)
                 return None
         else:
+            _bolt_diag.event("BOLT_DRIVE_CREDENTIAL_UNAVAILABLE", "warning")
             return None
     return creds
 def get_gdrive_service():
@@ -219,8 +253,10 @@ def get_gdrive_service():
 def load_history_from_drive():
     _bolt_diag.trace("BOLT_PY_PY_CURL_LOAD_HISTORY_FROM_DRIVE_CALL_01")
     global download_history
+    diag_started = _operation_start("BOLT_DRIVE_HISTORY_LOAD_STARTED")
     service = get_gdrive_service()
     if not service:
+        _operation_end("BOLT_DRIVE_HISTORY_LOAD_UNAVAILABLE", diag_started, "warning")
         download_history = []
         return
     try:
@@ -242,16 +278,21 @@ def load_history_from_drive():
                 download_history = []
         else:
             download_history = []
+        _operation_end("BOLT_DRIVE_HISTORY_LOAD_COMPLETED", diag_started, "info", item_count=len(download_history) if isinstance(download_history, list) else 0)
     except Exception as e:
+        _operation_failure("BOLT_DRIVE_HISTORY_LOAD_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LOAD_HISTORY_FROM_DRIVE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LOAD_HISTORY_FROM_DRIVE_ERR_01")
-        logger.exception("Error loading history from Drive")
+        logger.error("Error loading history from Drive (see structured diagnostics)")
         download_history = []
 def sync_history_to_drive():
     _bolt_diag.trace("BOLT_PY_PY_CURL_SYNC_HISTORY_TO_DRIVE_CALL_01")
     global download_history
+    diag_started = _operation_start("BOLT_DRIVE_HISTORY_SAVE_STARTED")
     service = get_gdrive_service()
-    if not service: return
+    if not service:
+        _operation_end("BOLT_DRIVE_HISTORY_SAVE_UNAVAILABLE", diag_started, "warning")
+        return
     try:
         with open("temp_history.json", "w") as f:
             json.dump(download_history, f, indent=4)
@@ -264,10 +305,12 @@ def sync_history_to_drive():
             service.files().create(body={'name': HISTORY_FILENAME}, media_body=media).execute()
         if os.path.exists("temp_history.json"):
             os.remove("temp_history.json")
+        _operation_end("BOLT_DRIVE_HISTORY_SAVE_COMPLETED", diag_started, "info", item_count=len(download_history) if isinstance(download_history, list) else 0)
     except Exception:
+        _operation_failure("BOLT_DRIVE_HISTORY_SAVE_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_SYNC_HISTORY_TO_DRIVE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_SYNC_HISTORY_TO_DRIVE_ERR_01")
-        logger.exception("sync_history_to_drive failed")
+        logger.error("sync_history_to_drive failed (see structured diagnostics)")
 load_history_from_drive()
 
 
@@ -279,8 +322,10 @@ def _load_subtitle_syncs_from_drive():
     """Load per-video subtitle offsets from a small Drive-backed JSON file."""
     _bolt_diag.trace("BOLT_PY_PY_CURL_LOAD_SUBTITLE_SYNCS_FROM_DRIVE_CALL_01")
     global subtitle_syncs
+    diag_started = _operation_start("BOLT_DRIVE_SUBTITLE_SYNC_LOAD_STARTED")
     service = get_gdrive_service()
     if not service:
+        _operation_end("BOLT_DRIVE_SUBTITLE_SYNC_LOAD_UNAVAILABLE", diag_started, "warning")
         subtitle_syncs = {}
         return
     try:
@@ -291,6 +336,7 @@ def _load_subtitle_syncs_from_drive():
         ).execute()
         files = results.get('files', [])
         if not files:
+            _operation_end("BOLT_DRIVE_SUBTITLE_SYNC_LOAD_COMPLETED", diag_started, "info", item_count=0)
             subtitle_syncs = {}
             return
         file_id = files[0]['id']
@@ -303,16 +349,20 @@ def _load_subtitle_syncs_from_drive():
         raw = fh.read().decode('utf-8')
         data = json.loads(raw) if raw.strip() else {}
         subtitle_syncs = {str(k): float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+        _operation_end("BOLT_DRIVE_SUBTITLE_SYNC_LOAD_COMPLETED", diag_started, "info", item_count=len(subtitle_syncs))
     except Exception:
+        _operation_failure("BOLT_DRIVE_SUBTITLE_SYNC_LOAD_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LOAD_SUBTITLE_SYNCS_FROM_DRIVE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LOAD_SUBTITLE_SYNCS_FROM_DRIVE_ERR_01")
-        logger.exception("Failed to load subtitle syncs from Drive")
+        logger.error("Failed to load subtitle syncs from Drive (see structured diagnostics)")
         subtitle_syncs = {}
 def _save_subtitle_syncs_to_drive():
     """Persist the complete per-video subtitle offset map to Google Drive."""
     _bolt_diag.trace("BOLT_PY_PY_CURL_SAVE_SUBTITLE_SYNCS_TO_DRIVE_CALL_01")
+    diag_started = _operation_start("BOLT_DRIVE_SUBTITLE_SYNC_SAVE_STARTED")
     service = get_gdrive_service()
     if not service:
+        _operation_end("BOLT_DRIVE_SUBTITLE_SYNC_SAVE_UNAVAILABLE", diag_started, "warning")
         return False
     temp_path = None
     try:
@@ -330,11 +380,13 @@ def _save_subtitle_syncs_to_drive():
             service.files().update(fileId=files[0]['id'], media_body=media).execute()
         else:
             service.files().create(body={'name': SUBTITLE_SYNC_FILENAME}, media_body=media).execute()
+        _operation_end("BOLT_DRIVE_SUBTITLE_SYNC_SAVE_COMPLETED", diag_started, "info", item_count=len(subtitle_syncs))
         return True
     except Exception:
+        _operation_failure("BOLT_DRIVE_SUBTITLE_SYNC_SAVE_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_SAVE_SUBTITLE_SYNCS_TO_DRIVE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_SAVE_SUBTITLE_SYNCS_TO_DRIVE_ERR_01")
-        logger.exception("Failed to save subtitle syncs to Drive")
+        logger.error("Failed to save subtitle syncs to Drive (see structured diagnostics)")
         return False
     finally:
         if temp_path and os.path.exists(temp_path):
@@ -378,15 +430,20 @@ def get_ydl_opts(is_download=False, res_id=None):
     return opts
 def get_file_metadata(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_FILE_METADATA_CALL_01")
+    diag_started = _operation_start("BOLT_DRIVE_METADATA_LOOKUP_STARTED")
     try:
         service = get_gdrive_service()
-        if not service: return {"name": "Unknown"}
+        if not service:
+            _operation_end("BOLT_DRIVE_METADATA_LOOKUP_UNAVAILABLE", diag_started, "warning")
+            return {"name": "Unknown"}
         file = service.files().get(fileId=file_id, fields="name, mimeType, size, videoMediaMetadata").execute()
+        _operation_end("BOLT_DRIVE_METADATA_LOOKUP_COMPLETED", diag_started, "info")
         return file
     except Exception:
+        _operation_failure("BOLT_DRIVE_METADATA_LOOKUP_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_FILE_METADATA_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_FILE_METADATA_ERR_01")
-        logger.exception(f"get_file_metadata failed for file_id={file_id}")
+        logger.error("get_file_metadata failed (see structured diagnostics)")
         return {"name": "Unknown"}
 
 # ============================================================================
@@ -425,6 +482,7 @@ def _format_audio_channels(stream):
 
 def probe_audio_from_url(video_url, headers=None, controller=None, convert_hq=False):
     _bolt_diag.trace("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_CALL_01")
+    diag_started = _operation_start("BOLT_EXTRACTION_AUDIO_PROBE_STARTED")
     if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE:
         _bolt_diag.event("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_ERR_01", "error")
         logger.error("Audio probe unavailable: ffmpeg/ffprobe missing")
@@ -471,11 +529,9 @@ def probe_audio_from_url(video_url, headers=None, controller=None, convert_hq=Fa
         )
         if probe.returncode != 0:
             first_error = probe.stderr[-4000:]
+            _operation_end("BOLT_EXTRACTION_AUDIO_PROBE_FALLBACK", diag_started, "warning", exit_code=probe.returncode, attempt=1)
             _bolt_diag.event("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_ERR_02", "warning")
-            logger.warning(
-                "Seekable FFprobe failed; retrying with non-seekable HTTP stream for %s: %s",
-                video_url, first_error
-            )
+            logger.warning("Seekable FFprobe failed; retrying with non-seekable HTTP stream (see structured diagnostics)")
             probe_cmd = [
                 "ffprobe", "-v", "error",
                 "-rw_timeout", "90000000",
@@ -489,26 +545,28 @@ def probe_audio_from_url(video_url, headers=None, controller=None, convert_hq=Fa
                 text=True, timeout=90
             )
             if probe.returncode != 0:
+                _operation_end("BOLT_EXTRACTION_AUDIO_PROBE_PROCESS_FAILED", diag_started, "error", exit_code=probe.returncode, attempt=2)
                 _bolt_diag.event("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_ERR_03", "error")
-                logger.error("Audio probe failed for %s: %s",
-                             video_url, probe.stderr[-4000:])
+                logger.error("Audio probe failed (see structured diagnostics)")
                 return [], 0.0
         probe_data = json.loads(probe.stdout or "{}")
     except subprocess.TimeoutExpired:
+        _operation_failure("BOLT_EXTRACTION_AUDIO_PROBE_TIMEOUT", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_EXC_01", expected=False)
         _bolt_diag.event("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_ERR_04", "error")
-        logger.error("Audio probe timed out for %s", video_url)
+        logger.error("Audio probe timed out (see structured diagnostics)")
         return [], 0.0
     except Exception:
+        _operation_failure("BOLT_EXTRACTION_AUDIO_PROBE_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_EXC_02", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_ERR_05")
-        logger.exception("Audio probe failed for %s", video_url)
+        logger.error("Audio probe failed (see structured diagnostics)")
         return [], 0.0
 
     audio_streams = probe_data.get("streams", [])
     if not audio_streams:
         _bolt_diag.event("BOLT_PY_PY_CURL_PROBE_AUDIO_FROM_URL_ERR_06", "warning")
-        logger.warning("No audio streams found for %s", video_url)
+        logger.warning("No audio streams found (see structured diagnostics)")
         return [], 0.0
     try:
         total_duration = float(probe_data.get("format", {}).get("duration") or 0)
@@ -561,6 +619,7 @@ def probe_audio_from_url(video_url, headers=None, controller=None, convert_hq=Fa
             "codec_args": codec_args,
             "filename": f"audio-track-{candidate_lang}{extension}",
         })
+    _operation_end("BOLT_EXTRACTION_AUDIO_PROBE_COMPLETED", diag_started, "info", item_count=len(tracks))
     return tracks, total_duration
 
 def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=None,
@@ -576,6 +635,7 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
     Otherwise, all audio streams are probed and extracted.
     """
     _bolt_diag.trace("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_CALL_01")
+    diag_started = _operation_start("BOLT_EXTRACTION_AUDIO_FFMPEG_STARTED")
     if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE:
         _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_ERR_01", "error")
         logger.error("Audio extraction unavailable: ffmpeg/ffprobe missing")
@@ -652,21 +712,16 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
                  "-i", video_url, "-map", f"0:a:{stream_idx}", "-vn", *codec_args,
                  "-progress", "pipe:1", "-nostats", audio_path],
             ]
-            logger.info(
-                "Manual extraction track %s/%s (stream 0:a:%s): %s codec=%s lang=%s",
-                pos + 1, total_tracks, stream_idx, video_url, codec, lang
-            )
+            logger.info("Manual extraction track")
             process = None
             final_return_code = 1
             final_diagnostic = ""
             for attempt_no, cmd in enumerate(cmd_attempts, 1):
                 try:
                     if attempt_no > 1:
+                        _operation_end("BOLT_EXTRACTION_AUDIO_FFMPEG_RETRY", diag_started, "warning", attempt=attempt_no)
                         _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_ERR_02", "warning")
-                        logger.warning(
-                            "Retrying FFmpeg track %s/%s using non-seekable HTTP streaming",
-                            pos + 1, total_tracks
-                        )
+                        logger.warning("Retrying FFmpeg track (see structured diagnostics)")
                         try:
                             if os.path.exists(audio_path):
                                 os.remove(audio_path)
@@ -741,6 +796,7 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
                                 except subprocess.TimeoutExpired:
                                     _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_EXC_05", expected=False)
                                     process.kill(); process.wait(timeout=5)
+                                _operation_end("BOLT_EXTRACTION_AUDIO_FFMPEG_TIMEOUT", diag_started, "error", attempt=attempt_no)
                                 raise RuntimeError(f"Audio extraction timed out on track {pos+1}")
                     finally:
                         selector.close()
@@ -750,17 +806,16 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
                     stderr_capture.close()
                     if final_return_code == 0 and os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
                         break
+                    _operation_end("BOLT_EXTRACTION_AUDIO_FFMPEG_PROCESS_FAILED", diag_started, "error", attempt=attempt_no, exit_code=final_return_code)
                     _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_ERR_03", "error")
-                    logger.error(
-                        "ffmpeg failed for track %s attempt %s: rc=%s\nFFmpeg diagnostic:\n%s",
-                        pos + 1, attempt_no, final_return_code, final_diagnostic or "(no diagnostic)"
-                    )
+                    logger.error("ffmpeg failed for track (see structured diagnostics)")
                 except Exception as exc:
+                    _operation_failure("BOLT_EXTRACTION_AUDIO_FFMPEG_FAILED", diag_started, attempt=attempt_no)
                     _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_EXC_06", expected=False)
                     final_return_code = 1
                     final_diagnostic = str(exc)
                     _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_ERR_04")
-                    logger.exception("FFmpeg attempt %s failed for track %s", attempt_no, pos + 1)
+                    logger.error("FFmpeg attempt (see structured diagnostics)")
                 finally:
                     if controller:
                         controller.process = None
@@ -783,12 +838,18 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
                 completed_estimated += max(int(total_duration * estimated_bitrate / 8), 1)
             else:
                 _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_ERR_05", "error")
-                logger.error("ffmpeg reported success but output is missing: %s", audio_path)
+                logger.error("ffmpeg reported success but output is missing (see structured diagnostics)")
+        missed_tracks = max(0, total_tracks - len(extracted_files))
+        _operation_end("BOLT_EXTRACTION_AUDIO_FFMPEG_PARTIAL" if missed_tracks
+                       else "BOLT_EXTRACTION_AUDIO_FFMPEG_COMPLETED", diag_started,
+                       "warning" if missed_tracks else "info",
+                       item_count=len(extracted_files), failed_count=missed_tracks)
         return extracted_files
     except Exception:
+        _operation_failure("BOLT_EXTRACTION_AUDIO_FFMPEG_JOB_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_EXC_09", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_AUDIO_FROM_URL_ERR_06")
-        logger.exception("Stream Extraction Error for %s", video_url)
+        logger.error("Stream Extraction Error (see structured diagnostics)")
         return []
 
 # ============================================================================
@@ -797,10 +858,8 @@ def extract_audio_from_url(video_url, socketio=None, download_id=None, headers=N
 
 def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, allow_select=True):
     _bolt_diag.trace("BOLT_PY_PY_CURL_EXTRACTION_TASK_CALL_01")
-    logger.info(
-        "extraction_task started: download_id=%s file_id=%s filename=%s allow_select=%s",
-        download_id, file_id, filename, allow_select
-    )
+    diag_started = _operation_start("BOLT_EXTRACTION_AUDIO_JOB_STARTED")
+    logger.info("extraction_task started: download_id")
     controller = DownloadController(download_id, f"drive://{file_id}", mode="extract")
     controller.file_id = file_id
     controller.source_filename = filename
@@ -826,6 +885,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
             socketio.emit("download_progress", controller.last_status)
         service = get_gdrive_service()
         if not service:
+            _operation_end("BOLT_EXTRACTION_AUDIO_DRIVE_UNAVAILABLE", diag_started, "warning")
             emit_error("Google Drive authentication/service unavailable")
             return
         try:
@@ -835,16 +895,19 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
         except Exception as e:
             _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACTION_TASK_EXC_01", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACTION_TASK_ERR_01")
-            logger.exception("extraction_task: failed to get parent for %s", file_id)
+            logger.error("extraction_task: failed to get parent (see structured diagnostics)")
+            _operation_end("BOLT_EXTRACTION_AUDIO_SOURCE_LOOKUP_FAILED", diag_started, "warning")
             emit_error(f"Unable to read source file: {e}")
             return
         if not folder_id:
+            _operation_end("BOLT_EXTRACTION_AUDIO_PARENT_MISSING", diag_started, "warning")
             emit_error("Parent folder not found")
             return
         if controller.is_cancelled:
             return
         creds = get_credentials()
         if not creds:
+            _operation_end("BOLT_EXTRACTION_AUDIO_AUTH_UNAVAILABLE", diag_started, "warning")
             emit_error("Google Drive authentication failed")
             return
         source_url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
@@ -858,6 +921,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
         if controller.is_cancelled:
             return
         if not tracks:
+            _operation_end("BOLT_EXTRACTION_AUDIO_NO_AUDIO_STREAMS", diag_started, "warning")
             emit_error("No audio streams found in this video. Check curl_bp.log for the FFprobe diagnostic.")
             return
 
@@ -892,6 +956,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
                 if controller.is_cancelled:
                     return
                 if time.time() > wait_deadline:
+                    _operation_end("BOLT_EXTRACTION_AUDIO_SELECTION_TIMEOUT", diag_started, "warning")
                     emit_error("Audio track selection timed out.")
                     return
                 controller.selection_event.wait(timeout=1.0)
@@ -902,6 +967,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
             chosen_indices = controller.selected_audio_indices or set()
             selected_tracks = [t for t in tracks if t["index"] in chosen_indices]
             if not selected_tracks:
+                _operation_end("BOLT_EXTRACTION_AUDIO_NO_SELECTION", diag_started, "warning")
                 emit_error("No audio tracks selected.")
                 return
 
@@ -923,6 +989,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
 
             creds = get_credentials()
             if not creds:
+                _operation_end("BOLT_EXTRACTION_AUDIO_AUTH_UNAVAILABLE", diag_started, "warning")
                 emit_error("Google Drive authentication failed")
                 return
             source_headers["Authorization"] = f"Bearer {creds.token}"
@@ -937,7 +1004,8 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
         if socketio:
             socketio.emit("download_progress", starting_status)
 
-        logger.info("Starting direct Drive stream extraction for %s (%s track(s))", file_id, len(selected_tracks))
+        _operation_end("BOLT_EXTRACTION_AUDIO_PROCESS_STARTED", diag_started, "info", item_count=len(selected_tracks))
+        logger.info("Starting direct Drive stream extraction")
         extraction_output_dir = os.path.join(DOWNLOAD_DIR, f"extract_{download_id}")
         os.makedirs(extraction_output_dir, exist_ok=True)
         extracted_paths = extract_audio_from_url(
@@ -948,6 +1016,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
         if controller.is_cancelled:
             return
         if not extracted_paths:
+            _operation_end("BOLT_EXTRACTION_AUDIO_NO_OUTPUT", diag_started, "warning")
             emit_error("No audio track could be extracted from this video. Check curl_bp.log for the FFmpeg diagnostic.")
             return
         successful_uploads = 0
@@ -957,7 +1026,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
                 return
             if not os.path.exists(audio_path) or os.path.getsize(audio_path) <= 0:
                 _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACTION_TASK_ERR_02", "warning")
-                logger.warning("Skipping missing/empty output: %s", audio_path)
+                logger.warning("Skipping missing/empty output (see structured diagnostics)")
                 continue
             original_a_name = os.path.basename(audio_path)
             a_size = os.path.getsize(audio_path)
@@ -1004,6 +1073,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
                 "parent_video_id": file_id
             })
         if successful_uploads == 0:
+            _operation_end("BOLT_EXTRACTION_AUDIO_NO_UPLOADS", diag_started, "warning")
             emit_error("Audio was extracted but no track could be uploaded")
             return
         for entry in download_history:
@@ -1026,13 +1096,21 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
                 "file_id": file_id, "mode": "extract"
             })
             socketio.emit("library_update")
-        logger.info("extraction_task completed successfully for %s", file_id)
+        missed_uploads = max(0, len(selected_tracks) - successful_uploads)
+        _operation_end("BOLT_EXTRACTION_AUDIO_JOB_PARTIAL" if missed_uploads
+                       else "BOLT_EXTRACTION_AUDIO_JOB_COMPLETED", diag_started,
+                       "warning" if missed_uploads else "info",
+                       item_count=successful_uploads, failed_count=missed_uploads)
+        logger.info("extraction_task completed successfully")
     except Exception as e:
+        _operation_failure("BOLT_EXTRACTION_AUDIO_JOB_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACTION_TASK_EXC_02", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACTION_TASK_ERR_03")
-        logger.exception("extraction_task failed for %s", file_id)
+        logger.error("extraction_task failed (see structured diagnostics)")
         emit_error(e)
     finally:
+        if controller.is_cancelled:
+            _operation_end("BOLT_EXTRACTION_AUDIO_JOB_CANCELLED", diag_started)
         try:
             extraction_output_dir = locals().get("extraction_output_dir")
             if extraction_output_dir and os.path.isdir(extraction_output_dir):
@@ -1040,7 +1118,7 @@ def extraction_task(download_id, file_id, filename, socketio, convert_hq=False, 
         except Exception:
             _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACTION_TASK_EXC_03", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACTION_TASK_ERR_04")
-            logger.exception("Extraction output cleanup failed for %s", file_id)
+            logger.error("Extraction output cleanup failed (see structured diagnostics)")
         active_downloads.pop(download_id, None)
 
 # ============================================================================
@@ -1059,8 +1137,12 @@ def format_bytes_val(size):
     return f"{size:.2f} {power_labels[n]}B"
 def upload_file_to_drive(filepath, filename, download_id, progress_callback=None, parent_id=None, force_new_folder=False):
     _bolt_diag.trace("BOLT_PY_PY_CURL_UPLOAD_FILE_TO_DRIVE_CALL_01")
+    diag_started = _operation_start("BOLT_TRANSFER_UPLOAD_STARTED")
+    transferred = 0
+    upload_total = 0
     service = get_gdrive_service()
     if not service:
+        _operation_end("BOLT_TRANSFER_UPLOAD_UNAVAILABLE", diag_started, "error")
         _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_FILE_TO_DRIVE_ERR_01", "error")
         logger.error("upload_file_to_drive: service unavailable")
         return None
@@ -1085,43 +1167,53 @@ def upload_file_to_drive(filepath, filename, download_id, progress_callback=None
             else:
                 guessed_mime = 'application/octet-stream'
         media = MediaFileUpload(filepath, mimetype=guessed_mime, resumable=True, chunksize=2*1024*1024)
+        try:
+            upload_total = media.size()
+        except (AttributeError, OSError, TypeError):
+            pass
         drive_req = service.files().create(body=file_metadata, media_body=media, fields='id, name, size, mimeType, webViewLink')
         response = None
         while response is None:
             if download_id in active_downloads and active_downloads[download_id].is_cancelled:
-                logger.info(f"upload_file_to_drive: cancelled during upload of {filename}")
+                _operation_end("BOLT_TRANSFER_UPLOAD_CANCELLED", diag_started, "info", bytes_transferred=transferred, total_bytes=upload_total)
+                logger.info("upload_file_to_drive: cancelled during upload")
                 return None
             status, response = drive_req.next_chunk()
+            if status:
+                transferred = getattr(status, "resumable_progress", transferred)
             if status and progress_callback:
                 progress_callback(status)
         try:
             service.permissions().create(fileId=response.get('id'), body={'type': 'anyone', 'role': 'reader'}).execute()
         except:
+            _operation_end("BOLT_DRIVE_UPLOAD_PERMISSION_FAILED", diag_started, "warning")
             _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_FILE_TO_DRIVE_EXC_01", expected=False)
             pass
         response['folder_id'] = parent_id
-        logger.info(f"upload_file_to_drive: uploaded {filename} (id={response.get('id')}) to folder {parent_id}")
+        logger.info("upload_file_to_drive: uploaded")
+        _operation_end("BOLT_TRANSFER_UPLOAD_COMPLETED", diag_started, "info", bytes_transferred=upload_total, total_bytes=upload_total)
         return response
     except Exception as e:
+        _operation_failure("BOLT_TRANSFER_UPLOAD_FAILED", diag_started, bytes_transferred=transferred, total_bytes=upload_total)
         _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_FILE_TO_DRIVE_EXC_02", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_FILE_TO_DRIVE_ERR_02")
-        logger.exception(f"upload_file_to_drive failed for {filename}")
+        logger.error("upload_file_to_drive failed (see structured diagnostics)")
         return None
 def delete_drive_file(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_DELETE_DRIVE_FILE_CALL_01")
     service = get_gdrive_service()
     if not service:
         _bolt_diag.event("BOLT_PY_PY_CURL_DELETE_DRIVE_FILE_ERR_01", "error")
-        logger.error(f"delete_drive_file: service unavailable for {file_id}")
+        logger.error("delete_drive_file: service unavailable (see structured diagnostics)")
         return False
     try:
         service.files().delete(fileId=file_id).execute()
-        logger.info(f"delete_drive_file: deleted {file_id}")
+        logger.info("delete_drive_file: deleted")
         return True
     except Exception:
         _bolt_diag.exception("BOLT_PY_PY_CURL_DELETE_DRIVE_FILE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_DELETE_DRIVE_FILE_ERR_02")
-        logger.exception(f"delete_drive_file failed for {file_id}")
+        logger.error("delete_drive_file failed (see structured diagnostics)")
         return False
 
 # ============================================================================
@@ -1275,7 +1367,7 @@ def fetch_info():
     _bolt_diag.trace("BOLT_PY_PY_CURL_FETCH_INFO_CALL_01")
     data = request.get_json()
     url = data.get('url')
-    logger.info(f"youtube/fetch_info: url={url}")
+    logger.info("youtube/fetch_info")
     try:
         with yt_dlp.YoutubeDL(get_ydl_opts()) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -1291,7 +1383,7 @@ def fetch_info():
                     if v_size > 0:
                         total_mb = round((v_size + audio_size) / (1024 * 1024), 2)
                         available.append({"res": res, "size": f"{total_mb} MB"})
-            logger.info(f"youtube/fetch_info success: {info.get('title')}")
+            logger.info("youtube/fetch_info success")
             return jsonify({
                 'success': True,
                 'title': info.get("title"),
@@ -1302,7 +1394,7 @@ def fetch_info():
     except Exception as e:
         _bolt_diag.exception("BOLT_PY_PY_CURL_FETCH_INFO_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_FETCH_INFO_ERR_01")
-        logger.exception(f"youtube/fetch_info failed for {url}")
+        logger.error("youtube/fetch_info failed (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_FETCH_INFO_RESPONSE_01", "warning")
         return jsonify({'success': False, 'error': str(e)})
 @curl_bp.route('/youtube/download_and_upload', methods=['POST'])
@@ -1316,22 +1408,27 @@ def youtube_download_task():
         logger.warning("youtube_download_task: missing url or resolution")
         return jsonify(success=False, error="Invalid request")
     download_id = f"yt_{int(time.time())}"
-    logger.info(f"youtube_download_task: download_id={download_id}, url={url}, res={res}")
+    logger.info("youtube_download_task: download_id")
     active_downloads[download_id] = DownloadController(download_id, url)
     def task():
         _bolt_diag.trace("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_CALL_01")
+        diag_started = _operation_start("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_STARTED")
         filepath = None
         try:
             ydl_opts = get_ydl_opts(is_download=True, res_id=VIDEO_FORMATS[res])
-            if active_downloads[download_id].is_cancelled: return
+            if active_downloads[download_id].is_cancelled:
+                _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_CANCELLED", diag_started)
+                return
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 filepath = ydl.prepare_filename(info)
                 filename = os.path.basename(filepath)
             total_size = os.path.getsize(filepath)
             if active_downloads[download_id].is_cancelled:
+                _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_CANCELLED", diag_started, "info", bytes_transferred=total_size)
                 if os.path.exists(filepath): os.remove(filepath)
                 return
+            _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_COMPLETED", diag_started, "info", bytes_transferred=total_size, total_bytes=total_size)
             if socketio_instance:
                 socketio_instance.emit("download_progress", {
                     "download_id": download_id, "filename": filename, "mode": "direct", "phase": "uploading",
@@ -1382,17 +1479,20 @@ def youtube_download_task():
                 if socketio_instance:
                     socketio_instance.emit('library_update')
                     socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
-                logger.info(f"youtube_download_task completed: {filename}")
+                _operation_end("BOLT_TRANSFER_YOUTUBE_JOB_COMPLETED", diag_started, "info", bytes_transferred=total_size)
+                logger.info("youtube_download_task completed")
             else:
+                 _operation_end("BOLT_TRANSFER_YOUTUBE_UPLOAD_FAILED", diag_started, "error")
                  if socketio_instance:
                     socketio_instance.emit("download_error", {"download_id": download_id, "error": "Upload cancelled or failed"})
                  _bolt_diag.event("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_ERR_01", "error")
-                 logger.error(f"youtube_download_task upload failed for {filename}")
+                 logger.error("youtube_download_task upload failed (see structured diagnostics)")
             active_downloads.pop(download_id, None)
         except Exception as e:
+            _operation_failure("BOLT_TRANSFER_YOUTUBE_JOB_FAILED", diag_started)
             _bolt_diag.exception("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_EXC_01", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_ERR_02")
-            logger.exception(f"youtube_download_task error for {download_id}")
+            logger.error("youtube_download_task error (see structured diagnostics)")
             if filepath and os.path.exists(filepath): os.remove(filepath)
             if socketio_instance:
                 socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
@@ -1409,7 +1509,7 @@ def detect_filename_route():
     _bolt_diag.trace("BOLT_PY_PY_CURL_DETECT_FILENAME_ROUTE_CALL_01")
     data = request.get_json()
     url = data.get('url', '')
-    logger.info(f"detect_filename called with url={url}")
+    logger.info("detect_filename called with")
     try:
         if not url:
             _bolt_diag.event("BOLT_PY_PY_CURL_DETECT_FILENAME_ROUTE_ERR_01", "warning")
@@ -1424,18 +1524,18 @@ def detect_filename_route():
             meta = get_file_metadata(gid)
             name = meta.get('name')
             if name and name != "Unknown":
-                logger.info(f"detect_filename: extracted from Drive: {name}")
+                logger.info("detect_filename: extracted from Drive")
                 return jsonify({'success': True, 'filename': name})
         head = requests.head(url, timeout=5, allow_redirects=True)
         name = extract_filename_from_headers(head.headers)
         if not name:
             name = extract_filename_from_url(url)
-        logger.info(f"detect_filename: final filename = {name}")
+        logger.info("detect_filename: final filename")
         return jsonify({'success': True, 'filename': name})
     except Exception as e:
         _bolt_diag.exception("BOLT_PY_PY_CURL_DETECT_FILENAME_ROUTE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_DETECT_FILENAME_ROUTE_ERR_02")
-        logger.exception("detect_filename failed unexpectedly")
+        logger.error("detect_filename failed unexpectedly (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_DETECT_FILENAME_ROUTE_RESPONSE_02", "warning")
         return jsonify({'success': False, 'error': str(e)})
 def get_or_create_downloads_folder():
@@ -1454,12 +1554,12 @@ def get_or_create_downloads_folder():
                 'mimeType': 'application/vnd.google-apps.folder'
             }
             folder = service.files().create(body=folder_metadata, fields='id').execute()
-            logger.info(f"Created downloads folder: {folder.get('id')}")
+            logger.info("Created downloads folder")
             return folder.get('id')
     except Exception as e:
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_OR_CREATE_DOWNLOADS_FOLDER_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_OR_CREATE_DOWNLOADS_FOLDER_ERR_01")
-        logger.exception("Error managing downloads folder")
+        logger.error("Error managing downloads folder (see structured diagnostics)")
         return None
 def update_audio_tags_in_history(video_file_id, audio_langs_list):
     _bolt_diag.trace("BOLT_PY_PY_CURL_UPDATE_AUDIO_TAGS_IN_HISTORY_CALL_01")
@@ -1484,6 +1584,7 @@ def update_audio_tags_in_history(video_file_id, audio_langs_list):
 def list_files_route():
     _bolt_diag.trace("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_CALL_01")
     global download_history
+    diag_started = _operation_start("BOLT_DRIVE_LIBRARY_LIST_STARTED")
     page = request.args.get('page', 1, type=int)
     sort_order = request.args.get('sort', 'default')
     is_locked_param = request.args.get('locked', 'true').lower() == 'true'
@@ -1491,15 +1592,18 @@ def list_files_route():
     load_history_from_drive()
     service = get_gdrive_service()
     if not service:
+        _operation_end("BOLT_DRIVE_LIBRARY_LIST_UNAVAILABLE", diag_started, "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_01", "error")
         logger.error("list_files: service unavailable")
         return jsonify({'files': [], 'total_pages': 0})
     root_folder_id = get_or_create_downloads_folder()
     if not root_folder_id:
+        _operation_end("BOLT_DRIVE_LIBRARY_ROOT_MISSING", diag_started, "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_02", "error")
         logger.error("list_files: root folder not found")
         return jsonify({'files': [], 'total_pages': 0})
     locked_folders = get_locked_folders() if is_locked_param else []
+    api_pages = 0
     try:
         all_items = []
         folders_to_query = [root_folder_id]
@@ -1516,6 +1620,7 @@ def list_files_route():
                     pageToken=page_token,
                     pageSize=1000
                 ).execute()
+                api_pages += 1
                 items = results.get('files', [])
                 all_items.extend(items)
                 new_folders = [item['id'] for item in items if item.get('mimeType') == 'application/vnd.google-apps.folder']
@@ -1526,9 +1631,10 @@ def list_files_route():
         item_map = {item['id']: item for item in all_items}
         history_map = {h['gdrive_id']: h for h in download_history}
     except Exception as e:
+        _operation_failure("BOLT_DRIVE_LIBRARY_LIST_FAILED", diag_started, page_count=api_pages)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_LIST_FILES_ROUTE_ERR_03")
-        logger.exception("list_files API error")
+        logger.error("list_files API error (see structured diagnostics)")
         return jsonify({'files': [], 'total_pages': 0})
     def natural_sort_key(value):
         """Sort names alphabetically while keeping numbered seasons/episodes in numeric order.
@@ -1609,6 +1715,7 @@ def list_files_route():
     total_pages = (total_items + items_per_page - 1) // items_per_page if total_items > 0 else 1
     if page < 1: page = 1
     if page > total_pages: page = total_pages
+    _operation_end("BOLT_DRIVE_LIBRARY_LIST_COMPLETED", diag_started, "info", item_count=len(visible_files), page_count=api_pages)
     logger.info(f"list_files: fetched all items={len(visible_files)}, pages={total_pages}")
     return jsonify({
         'files': visible_files,
@@ -1675,7 +1782,7 @@ def delete_file_route():
             except Exception as e:
                 _bolt_diag.exception("BOLT_PY_PY_CURL_DELETE_FILE_ROUTE_EXC_02", expected=False)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_DELETE_FILE_ROUTE_ERR_03")
-                logger.exception("Folder cleanup check failed")
+                logger.error("Folder cleanup check failed (see structured diagnostics)")
         sync_history_to_drive()
         try:
             filename = target_file.get('name', '') if target_file else ''
@@ -1693,11 +1800,11 @@ def delete_file_route():
         except Exception as e:
             _bolt_diag.exception("BOLT_PY_PY_CURL_DELETE_FILE_ROUTE_EXC_03", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_DELETE_FILE_ROUTE_ERR_04")
-            logger.exception("Local cleanup error")
-        logger.info(f"delete_file: deleted {file_id}")
+            logger.error("Local cleanup error (see structured diagnostics)")
+        logger.info("delete_file: deleted")
         return jsonify({'success': True})
     _bolt_diag.event("BOLT_PY_PY_CURL_DELETE_FILE_ROUTE_ERR_05", "error")
-    logger.error(f"delete_file: Drive deletion failed for {file_id}")
+    logger.error("delete_file: Drive deletion failed (see structured diagnostics)")
     _bolt_diag.event("BOLT_PY_PY_CURL_DELETE_FILE_ROUTE_RESPONSE_03", "warning")
     return jsonify({'success': False, 'error': 'Drive deletion failed'})
 @curl_bp.route("/subtitle_sync/<video_file_id>", methods=["GET"])
@@ -1716,7 +1823,7 @@ def get_subtitle_sync(video_file_id):
     except Exception as e:
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_SUBTITLE_SYNC_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_SUBTITLE_SYNC_ERR_01")
-        logger.exception("get_subtitle_sync failed for %s", video_file_id)
+        logger.error("get_subtitle_sync failed (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_GET_SUBTITLE_SYNC_RESPONSE_01", "warning")
         return jsonify({'success': False, 'offset': 0.0, 'error': str(e)}), 500
 @curl_bp.route("/subtitle_sync/<video_file_id>", methods=["POST"])
@@ -1740,12 +1847,12 @@ def save_subtitle_sync(video_file_id):
     if not saved:
         _bolt_diag.event("BOLT_PY_PY_CURL_SAVE_SUBTITLE_SYNC_RESPONSE_03", "warning")
         return jsonify({'success': False, 'error': 'Could not persist subtitle sync'}), 500
-    logger.info("Saved subtitle sync: video=%s offset=%ss", video_file_id, offset)
+    logger.info("Saved subtitle sync: video")
     return jsonify({'success': True, 'offset': offset})
 @curl_bp.route("/upload_sub/<video_file_id>", methods=["POST"])
 def upload_sub(video_file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_UPLOAD_SUB_CALL_01")
-    logger.info(f"upload_sub for video_file_id={video_file_id}")
+    logger.info("upload_sub for video_file_id")
     if 'file' not in request.files:
         _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_ERR_01", "warning")
         logger.warning("upload_sub: no file")
@@ -1761,20 +1868,22 @@ def upload_sub(video_file_id):
     try:
         drive_file = upload_file_to_drive(save_path, filename, "sub_upload", parent_id=parent_id)
         if os.path.exists(save_path): os.remove(save_path)
-        logger.info(f"upload_sub: uploaded {filename} (id={drive_file.get('id')})")
+        logger.info("upload_sub: uploaded")
         return jsonify({'success': True, 'name': filename, 'file_id': drive_file.get('id')})
     except Exception as e:
         _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_SUB_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_SUB_ERR_02")
-        logger.exception(f"upload_sub failed for {filename}")
+        logger.error("upload_sub failed (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_RESPONSE_02", "warning")
         return jsonify({'success': False, 'error': str(e)})
 @curl_bp.route("/get_subs/<file_id>", methods=["GET"])
 def get_subs(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_SUBS_CALL_01")
-    logger.info(f"get_subs for file_id={file_id}")
+    diag_started = _operation_start("BOLT_DRIVE_SUBTITLE_LIST_STARTED")
+    logger.info("get_subs")
     service = get_gdrive_service()
     if not service:
+        _operation_end("BOLT_DRIVE_SUBTITLE_LIST_UNAVAILABLE", diag_started, "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_GET_SUBS_ERR_01", "error")
         logger.error("get_subs: service unavailable")
         return jsonify([])
@@ -1782,6 +1891,7 @@ def get_subs(file_id):
         file_meta = service.files().get(fileId=file_id, fields='parents').execute()
         parents = file_meta.get('parents', [])
         if not parents:
+            _operation_end("BOLT_DRIVE_SUBTITLE_LIST_COMPLETED", diag_started, "info", item_count=0)
             return jsonify([])
         parent_id = parents[0]
         results = service.files().list(
@@ -1795,12 +1905,14 @@ def get_subs(file_id):
             name = f.get('name', '').lower()
             if name.endswith(sub_exts) or "text/vtt" in f.get('mimeType', ''):
                 sub_tracks.append({"name": f['name'], "id": f['id']})
+        _operation_end("BOLT_DRIVE_SUBTITLE_LIST_COMPLETED", diag_started, "info", item_count=len(sub_tracks))
         logger.info(f"get_subs: found {len(sub_tracks)} subtitles")
         return jsonify(sub_tracks)
     except Exception as e:
+        _operation_failure("BOLT_DRIVE_SUBTITLE_LIST_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_SUBS_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_SUBS_ERR_02")
-        logger.exception(f"get_subs error for {file_id}")
+        logger.error("get_subs error (see structured diagnostics)")
         return jsonify([])
 @curl_bp.route("/upload_sub_url", methods=["POST"])
 def upload_sub_url():
@@ -1808,7 +1920,7 @@ def upload_sub_url():
     data = request.get_json()
     url = data.get('url')
     video_file_id = data.get('video_file_id')
-    logger.info(f"upload_sub_url: url={url}, video_file_id={video_file_id}")
+    logger.info("upload_sub_url")
     if not url or not video_file_id:
         _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_URL_ERR_01", "warning")
         logger.warning("upload_sub_url: missing data")
@@ -1833,7 +1945,7 @@ def upload_sub_url():
         drive_file = upload_file_to_drive(save_path, filename, "sub_url_upload", parent_id=parent_id)
         if os.path.exists(save_path): os.remove(save_path)
         if drive_file:
-            logger.info(f"upload_sub_url: uploaded {filename} (id={drive_file.get('id')})")
+            logger.info("upload_sub_url: uploaded")
             return jsonify({'success': True, 'name': filename, 'file_id': drive_file.get('id')})
         else:
             _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_URL_ERR_03", "error")
@@ -1843,13 +1955,14 @@ def upload_sub_url():
     except Exception as e:
         _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_SUB_URL_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_SUB_URL_ERR_04")
-        logger.exception(f"upload_sub_url error for {url}")
+        logger.error("upload_sub_url error (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_URL_RESPONSE_04", "warning")
         return jsonify({'success': False, 'error': str(e)})
 @curl_bp.route("/get_folder_audio/<file_id>", methods=["GET"])
 def get_folder_audio(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_FOLDER_AUDIO_CALL_01")
-    logger.info(f"get_folder_audio for file_id={file_id}")
+    diag_started = _operation_start("BOLT_DRIVE_AUDIO_LIST_STARTED")
+    logger.info("get_folder_audio")
     target_entry = next((f for f in download_history if f.get('gdrive_id') == file_id), None)
     if target_entry:
         folder_id = target_entry.get('folder_id') or target_entry.get('gdrive_id')
@@ -1861,10 +1974,12 @@ def get_folder_audio(file_id):
                 meta = service.files().get(fileId=file_id, fields="parents").execute()
                 folder_id = meta.get("parents", [file_id])[0]
             except Exception:
+                _operation_failure("BOLT_DRIVE_AUDIO_PARENT_LOOKUP_FAILED", diag_started)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_GET_FOLDER_AUDIO_EXC_01", expected=False)
                 folder_id = file_id
         else:
             folder_id = file_id
+    list_failed = False
     audio_tracks = []
     service = get_gdrive_service()
     if service:
@@ -1882,9 +1997,16 @@ def get_folder_audio(file_id):
                         "source": "drive"
                     })
         except Exception as e:
+            list_failed = True
+            _operation_failure("BOLT_DRIVE_AUDIO_LIST_FAILED", diag_started)
             _bolt_diag.exception("BOLT_PY_PY_CURL_GET_FOLDER_AUDIO_EXC_02", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_GET_FOLDER_AUDIO_ERR_01")
-            logger.exception("Drive audio fetch error")
+            logger.error("Drive audio fetch error (see structured diagnostics)")
+    else:
+        list_failed = True
+        _operation_end("BOLT_DRIVE_AUDIO_LIST_UNAVAILABLE", diag_started, "warning")
+    if not list_failed:
+        _operation_end("BOLT_DRIVE_AUDIO_LIST_COMPLETED", diag_started, item_count=len(audio_tracks))
     logger.info(f"get_folder_audio: found {len(audio_tracks)} audio tracks")
     return jsonify(audio_tracks)
 @curl_bp.route("/delete_subtitle", methods=["POST"])
@@ -1892,7 +2014,7 @@ def delete_subtitle_route():
     _bolt_diag.trace("BOLT_PY_PY_CURL_DELETE_SUBTITLE_ROUTE_CALL_01")
     data = request.get_json(silent=True) or {}
     file_id = data.get('file_id')
-    logger.info(f"delete_subtitle_route: file_id={file_id}")
+    logger.info("delete_subtitle_route")
     if not file_id:
         _bolt_diag.event("BOLT_PY_PY_CURL_DELETE_SUBTITLE_ROUTE_ERR_01", "warning")
         logger.warning("delete_subtitle: no file_id")
@@ -1900,17 +2022,17 @@ def delete_subtitle_route():
         return jsonify({'success': False, 'error': 'No File ID provided'}), 400
     success = delete_drive_file(file_id)
     if success:
-        logger.info(f"delete_subtitle: deleted {file_id}")
+        logger.info("delete_subtitle: deleted")
         return jsonify({'success': True})
     else:
         _bolt_diag.event("BOLT_PY_PY_CURL_DELETE_SUBTITLE_ROUTE_ERR_02", "error")
-        logger.error(f"delete_subtitle: failed to delete {file_id}")
+        logger.error("delete_subtitle: failed to delete (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_DELETE_SUBTITLE_ROUTE_RESPONSE_02", "warning")
         return jsonify({'success': False, 'error': 'Drive deletion failed'})
 @curl_bp.route("/video_meta/<file_id>", methods=["GET"])
 def get_video_meta(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_VIDEO_META_CALL_01")
-    logger.info(f"get_video_meta for {file_id}")
+    logger.info("get_video_meta")
     creds = get_credentials()
     if not creds:
         _bolt_diag.event("BOLT_PY_PY_CURL_GET_VIDEO_META_ERR_01", "error")
@@ -1928,7 +2050,7 @@ def get_video_meta(file_id):
     except Exception as e:
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_VIDEO_META_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_VIDEO_META_ERR_02")
-        logger.exception(f"get_video_meta error for {file_id}")
+        logger.error("get_video_meta error (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_GET_VIDEO_META_RESPONSE_02", "warning")
         return jsonify({'width': 0, 'height': 0, 'error': str(e)})
 @curl_bp.route('/download_drive/<file_id>')
@@ -1939,7 +2061,7 @@ def get_video_meta(file_id):
 
 def download_drive(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_DOWNLOAD_DRIVE_CALL_01")
-    logger.info(f"download_drive: file_id={file_id}")
+    logger.info("download_drive")
     return _stream_drive_response(file_id, as_attachment=True)
 @curl_bp.route("/stream_drive/<file_id>", methods=["GET", "HEAD"])
 def stream_drive(file_id):
@@ -1985,26 +2107,28 @@ def _refresh_auth_headers():
     except Exception:
         _bolt_diag.exception("BOLT_PY_PY_CURL_REFRESH_AUTH_HEADERS_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_REFRESH_AUTH_HEADERS_ERR_01")
-        logger.exception("stream_drive token refresh failed")
+        logger.error("stream_drive token refresh failed (see structured diagnostics)")
     return None
 def _open_upstream(file_id, headers, cfg=None):
     _bolt_diag.trace("BOLT_PY_PY_CURL_OPEN_UPSTREAM_CALL_01")
+    diag_started = time.monotonic()
+    _bolt_diag.event("BOLT_DRIVE_UPSTREAM_CONNECT_STARTED", "debug")
     cfg = cfg or get_stream_config()
     try:
-        return _stream_session.get(
+        response = _stream_session.get(
             _drive_media_url(file_id),
             headers=headers,
             stream=True,
             timeout=(cfg["connect_timeout"], cfg["read_timeout"]),
         )
+        _operation_end("BOLT_DRIVE_UPSTREAM_CONNECTED", diag_started,
+                       "warning" if response.status_code >= 400 else "debug", status=response.status_code)
+        return response
     except requests.RequestException as e:
+        _operation_failure("BOLT_DRIVE_UPSTREAM_CONNECT_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_OPEN_UPSTREAM_EXC_01", expected=False)
         _bolt_diag.event("BOLT_PY_PY_CURL_OPEN_UPSTREAM_ERR_01", "error")
-        logger.error(
-            "stream_drive upstream connect failed for %s: %s",
-            file_id,
-            e
-        )
+        logger.error("stream_drive upstream connect failed (see structured diagnostics)")
         return None
 def _parse_range_header(range_header):
     _bolt_diag.trace("BOLT_PY_PY_CURL_PARSE_RANGE_HEADER_CALL_01")
@@ -2024,6 +2148,7 @@ def _open_initial_upstream(file_id, base_fwd, build_fwd, cfg):
     while True:
         upstream = _open_upstream(file_id, build_fwd(), cfg)
         if upstream is not None and upstream.status_code == 401 and not refreshed_once:
+            _bolt_diag.event("BOLT_DRIVE_UPSTREAM_AUTH_REFRESH", "warning", status=401)
             upstream.close(); refreshed_once = True
             refreshed = _refresh_auth_headers()
             if not refreshed:
@@ -2034,9 +2159,13 @@ def _open_initial_upstream(file_id, base_fwd, build_fwd, cfg):
         if upstream is None or upstream.status_code in RETRYABLE_UPSTREAM_STATUS:
             attempts += 1
             if attempts < min(cfg["max_retries"], 3):
+                _bolt_diag.event("BOLT_DRIVE_UPSTREAM_RETRY", "warning", attempt=attempts, status=upstream.status_code if upstream is not None else 0)
                 if upstream is not None: upstream.close()
                 time.sleep(min(0.5 * attempts, 2.0))
                 continue
+        if upstream is None or upstream.status_code in RETRYABLE_UPSTREAM_STATUS:
+            _bolt_diag.event("BOLT_DRIVE_UPSTREAM_RETRIES_EXHAUSTED", "error", attempt=attempts,
+                             status=upstream.status_code if upstream is not None else 0)
         return upstream, None
 def _srt_response(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_SRT_RESPONSE_CALL_01")
@@ -2069,10 +2198,7 @@ def _srt_response(file_id):
     except Exception:
         _bolt_diag.exception("BOLT_PY_PY_CURL_SRT_RESPONSE_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_SRT_RESPONSE_ERR_01")
-        logger.exception(
-            "stream_drive subtitle conversion failed for %s",
-            file_id
-        )
+        logger.error("stream_drive subtitle conversion failed (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_SRT_RESPONSE_RESPONSE_03", "warning")
         return Response("Subtitle conversion failed", status=500)
 def _parse_content_range(value):
@@ -2110,6 +2236,7 @@ def _finish_reader(q, stop_event):
 def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial, cfg, on_complete=None):
     _bolt_diag.trace("BOLT_PY_PY_CURL_RESUMABLE_READER_CALL_01")
     upstream = initial
+    reader_started = time.monotonic()
     offset = start
     attempts = 0
     chunk_size = cfg["chunk_size"]
@@ -2127,11 +2254,12 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial,
                     attempts += 1
                     if attempts >= max_retries:
                         _bolt_diag.event("BOLT_PY_PY_CURL_RESUMABLE_READER_ERR_01", "error")
-                        logger.error("stream_drive resume connect failed for %s at %d", file_id, offset)
+                        logger.error("stream_drive resume connect failed (see structured diagnostics)")
                         return
                     stop_event.wait(min(0.5 * attempts, 3.0))
                     continue
                 if upstream.status_code == 401:
+                    _bolt_diag.event("BOLT_DRIVE_STREAM_REAUTH", "warning", status=401, attempt=attempts+1, offset_bytes=offset)
                     upstream.close(); upstream = None
                     refreshed = _refresh_auth_headers()
                     if refreshed:
@@ -2141,8 +2269,9 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial,
                         return
                     continue
                 if upstream.status_code not in (200, 206):
+                    _bolt_diag.event("BOLT_DRIVE_STREAM_RESUME_HTTP_FAILED", "warning", status=upstream.status_code, attempt=attempts+1, offset_bytes=offset)
                     _bolt_diag.event("BOLT_PY_PY_CURL_RESUMABLE_READER_ERR_02", "error")
-                    logger.error("stream_drive resume status %s for %s", upstream.status_code, file_id)
+                    logger.error("stream_drive resume status (see structured diagnostics)")
                     upstream.close(); upstream = None
                     attempts += 1
                     if attempts >= max_retries:
@@ -2156,6 +2285,7 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial,
                     if parsed:
                         got = parsed[0]
                         if got > offset:
+                            _bolt_diag.event("BOLT_DRIVE_STREAM_RESUME_RANGE_GAP", "warning", offset_bytes=offset, attempt=attempts+1)
                             upstream.close(); upstream = None
                             attempts += 1
                             if attempts >= max_retries:
@@ -2189,24 +2319,34 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial,
                 upstream.close(); upstream = None
                 attempts += 1
                 if attempts >= max_retries:
+                    _bolt_diag.event("BOLT_DRIVE_STREAM_UPSTREAM_EOF", "error", offset_bytes=offset, attempt=attempts)
                     _bolt_diag.event("BOLT_PY_PY_CURL_RESUMABLE_READER_ERR_03", "error")
-                    logger.error("stream_drive early EOF for %s at %d", file_id, offset)
+                    logger.error("stream_drive early EOF (see structured diagnostics)")
                     return
                 stop_event.wait(min(0.5 * attempts, 3.0))
             except Exception:
                 _bolt_diag.exception("BOLT_PY_PY_CURL_RESUMABLE_READER_EXC_01", expected=False)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_RESUMABLE_READER_ERR_04")
-                logger.exception("stream_drive mid-stream error for %s at offset %d, reconnecting", file_id, offset)
+                logger.error("stream_drive mid-stream error (see structured diagnostics)")
                 try: upstream.close()
                 except Exception: _bolt_diag.exception("BOLT_PY_PY_CURL_RESUMABLE_READER_EXC_02", expected=False); pass
                 upstream = None
                 attempts = 1 if served_chunks >= retry_chunks else attempts + 1
                 if attempts >= max_retries:
+                    _bolt_diag.event("BOLT_DRIVE_STREAM_RETRIES_EXHAUSTED", "error", offset_bytes=offset, attempt=attempts)
                     _bolt_diag.event("BOLT_PY_PY_CURL_RESUMABLE_READER_ERR_05", "error")
-                    logger.error("stream_drive giving up for %s at offset %d", file_id, offset)
+                    logger.error("stream_drive giving up (see structured diagnostics)")
                     return
                 stop_event.wait(min(0.5 * attempts, 3.0))
     finally:
+        if offset < end and not stop_event.is_set():
+            code, level = "BOLT_DRIVE_UPSTREAM_BODY_INCOMPLETE", "warning"
+        elif stop_event.is_set():
+            code, level = "BOLT_DRIVE_UPSTREAM_BODY_STOPPED", "debug"
+        else:
+            code, level = "BOLT_DRIVE_UPSTREAM_BODY_READ", "debug"
+        _bolt_diag.event(code, level, duration_ms=(time.monotonic() - reader_started) * 1000,
+                         bytes_transferred=offset-start, total_bytes=end-start, offset_bytes=offset)
         try:
             if upstream is not None: upstream.close()
         except Exception: _bolt_diag.exception("BOLT_PY_PY_CURL_RESUMABLE_READER_EXC_03", expected=False); pass
@@ -2218,8 +2358,12 @@ def _resumable_reader(file_id, base_headers, start, end, q, stop_event, initial,
         _finish_reader(q, stop_event)
 
 
-def _prefetch_generator(file_id, base_headers, start, end, initial, cfg):
+def _prefetch_generator(file_id, base_headers, start, end, initial, cfg, diag_event=None):
     _bolt_diag.trace("BOLT_PY_PY_CURL_PREFETCH_GENERATOR_CALL_01")
+    diag_event = diag_event or _bolt_diag.event
+    diag_started = time.monotonic()
+    bytes_sent = 0
+    body_ended = False
     q = queue.Queue(maxsize=cfg["prefetch_queue_size"])
     stop_event = threading.Event()
     threading.Thread(
@@ -2231,9 +2375,19 @@ def _prefetch_generator(file_id, base_headers, start, end, initial, cfg):
         while True:
             item = q.get()
             if item is None:
+                body_ended = True
                 return
+            bytes_sent += len(item)
             yield item
     finally:
+        if bytes_sent >= end-start:
+            code, level = "BOLT_DRIVE_STREAM_BODY_COMPLETED", "info"
+        elif body_ended:
+            code, level = "BOLT_DRIVE_STREAM_BODY_INCOMPLETE", "warning"
+        else:
+            code, level = "BOLT_DRIVE_STREAM_BODY_CONSUMER_CLOSED", "debug"
+        diag_event(code, level, duration_ms=(time.monotonic() - diag_started) * 1000,
+                   bytes_transferred=bytes_sent, total_bytes=end-start)
         stop_event.set()
         while True:
             try: q.get_nowait()
@@ -2391,17 +2545,23 @@ def _release_drive_reader(reader, reusable):
         _evict_drive_readers_locked(reader.file_id)
 
 
-def _drive_reader_generator(reader, length):
+def _drive_reader_generator(reader, length, diag_event=None):
     _bolt_diag.trace("BOLT_PY_PY_CURL_DRIVE_READER_GENERATOR_CALL_01")
+    diag_event = diag_event or _bolt_diag.event
+    diag_started = time.monotonic()
+    bytes_sent = 0
+    body_ended = False
     released = False
     try:
         remaining = length
         while remaining > 0:
             chunk = reader.read(remaining)
             if not chunk:
+                body_ended = True
                 _bolt_diag.event("BOLT_PY_PY_CURL_DRIVE_READER_GENERATOR_ERR_01", "warning")
-                logger.warning("stream_drive reader ended early for %s at %d", reader.file_id, reader.pos)
+                logger.warning("stream_drive reader ended early (see structured diagnostics)")
                 return
+            bytes_sent += len(chunk)
             remaining -= len(chunk)
             if remaining == 0:
                 # Release before the final yield so the browser's next segment request finds it ready.
@@ -2409,6 +2569,14 @@ def _drive_reader_generator(reader, length):
                 released = True
             yield chunk
     finally:
+        if bytes_sent >= length:
+            code, level = "BOLT_DRIVE_STREAM_BODY_COMPLETED", "info"
+        elif body_ended:
+            code, level = "BOLT_DRIVE_STREAM_BODY_INCOMPLETE", "warning"
+        else:
+            code, level = "BOLT_DRIVE_STREAM_BODY_CONSUMER_CLOSED", "debug"
+        diag_event(code, level, duration_ms=(time.monotonic() - diag_started) * 1000,
+                   bytes_transferred=bytes_sent, total_bytes=length)
         if not released:
             _release_drive_reader(reader, reusable=False)
 
@@ -2428,7 +2596,8 @@ def _drive_reader_response(reader, start, req_end, cfg):
     }
     if reader.etag:
         headers["ETag"] = reader.etag
-    return Response(_drive_reader_generator(reader, length), status=206, headers=headers)
+    return Response(_drive_reader_generator(reader, length, _bolt_diag.bind_request(_bolt_diag.event)),
+                    status=206, headers=headers)
 
 
 def _stream_drive_response(file_id, as_attachment=False):
@@ -2452,11 +2621,12 @@ def _stream_drive_response(file_id, as_attachment=False):
         if warm is not None:
             if not if_range or if_range == warm.etag:
                 _bolt_diag.event("BOLT_PY_STREAM_WARM_BUFFER", "debug", offset_bytes=req_range[0])
-                logger.debug("stream_drive warm segment for %s at %d", file_id, req_range[0])
+                logger.debug("stream_drive warm segment")
                 return _drive_reader_response(warm, req_range[0], req_range[1], cfg)
             _release_drive_reader(warm, reusable=True)
     auth = _stream_auth_headers()
     if not auth:
+        _bolt_diag.event("BOLT_DRIVE_STREAM_AUTH_UNAVAILABLE", "warning")
         _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_RESPONSE_01", "warning")
         return Response("Drive authentication unavailable", status=503)
     base_fwd = {"Authorization": auth["Authorization"], "Accept-Encoding": "identity"}
@@ -2478,8 +2648,9 @@ def _stream_drive_response(file_id, as_attachment=False):
         upstream.close(); _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_RESPONSE_03", "warning"); return Response("File not found", status=404)
     if upstream.status_code not in (200, 206, 416):
         code = upstream.status_code; upstream.close()
+        _bolt_diag.event("BOLT_DRIVE_STREAM_UPSTREAM_HTTP_FAILED", "error", status=code)
         _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_ERR_01", "error")
-        logger.error("stream_drive upstream status %s for %s", code, file_id)
+        logger.error("stream_drive upstream status (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_RESPONSE_04", "warning")
         return Response("Drive error", status=502)
     ctype = (upstream.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -2502,6 +2673,7 @@ def _stream_drive_response(file_id, as_attachment=False):
         ascii_name = raw_name.encode("ascii", "ignore").decode("ascii").replace('"', "")
         resp_headers["Content-Disposition"] = f'attachment; filename="{ascii_name}"'
     if upstream.status_code == 416:
+        _bolt_diag.event("BOLT_DRIVE_STREAM_RANGE_UNSATISFIABLE", "warning", status=416, offset_bytes=req_range[0] if req_range else 0)
         upstream.close(); _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_RESPONSE_05", "warning"); return Response(status=416, headers=resp_headers)
     status_code = upstream.status_code
     start, end = 0, 0
@@ -2523,15 +2695,36 @@ def _stream_drive_response(file_id, as_attachment=False):
             if status_code == 206 and start: end = total
             else: start, end = 0, total
     if end <= start:
+        diag_event = _bolt_diag.bind_request(_bolt_diag.event)
         def simple_passthrough():
             _bolt_diag.trace("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_SIMPLE_PASSTHROUGH_CALL_01")
+            diag_started = time.monotonic()
+            bytes_sent = 0
+            body_ended = False
+            failed = False
             try:
                 for chunk in upstream.iter_content(chunk_size=cfg["chunk_size"]):
-                    if chunk: yield chunk
-            except Exception: _bolt_diag.exception("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_SIMPLE_PASSTHROUGH_EXC_01", expected=False); _bolt_diag.exception("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_SIMPLE_PASSTHROUGH_ERR_01"); logger.exception("stream_drive mid-stream error for %s", file_id)
-            finally: upstream.close()
+                    if chunk:
+                        bytes_sent += len(chunk)
+                        yield chunk
+                body_ended = True
+            except Exception as exc:
+                failed = True
+                diag_event("BOLT_DRIVE_STREAM_BODY_FAILED", "error", error=exc,
+                           duration_ms=(time.monotonic() - diag_started) * 1000, bytes_transferred=bytes_sent)
+                _bolt_diag.exception("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_SIMPLE_PASSTHROUGH_EXC_01", expected=False)
+                _bolt_diag.exception("BOLT_PY_PY_CURL_STREAM_DRIVE_RESPONSE_SIMPLE_PASSTHROUGH_ERR_01")
+            finally:
+                if not failed:
+                    diag_event("BOLT_DRIVE_STREAM_BODY_COMPLETED" if body_ended
+                               else "BOLT_DRIVE_STREAM_BODY_CONSUMER_CLOSED",
+                               "info" if body_ended else "debug",
+                               duration_ms=(time.monotonic() - diag_started) * 1000, bytes_transferred=bytes_sent)
+                upstream.close()
         return Response(stream_with_context(simple_passthrough()), status=status_code, headers=resp_headers)
-    return Response(stream_with_context(_prefetch_generator(file_id, base_fwd, start, end, upstream, cfg)), status=status_code, headers=resp_headers)
+    return Response(stream_with_context(_prefetch_generator(
+        file_id, base_fwd, start, end, upstream, cfg, _bolt_diag.bind_request(_bolt_diag.event))),
+        status=status_code, headers=resp_headers)
 
 @curl_bp.route('/stream/<filename>')
 
@@ -2542,10 +2735,10 @@ def _stream_drive_response(file_id, as_attachment=False):
 def stream_file(filename):
     _bolt_diag.trace("BOLT_PY_PY_CURL_STREAM_FILE_CALL_01")
     file_path = os.path.join(DOWNLOAD_DIR, filename)
-    logger.info(f"stream_file: {filename}")
+    logger.info("stream_file")
     if not os.path.exists(file_path):
         _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_FILE_ERR_01", "warning")
-        logger.warning(f"stream_file: {filename} not found")
+        logger.warning("stream_file (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_FILE_RESPONSE_01", "warning")
         return "File not found", 404
     return send_file(os.path.abspath(file_path), mimetype=mimetypes.guess_type(file_path)[0] or "application/octet-stream", conditional=True)
@@ -2555,10 +2748,10 @@ def stream_local_audio(folder_id, filename):
     safe_folder = folder_id.replace('..', '')
     safe_filename = filename.replace('..', '')
     file_path = os.path.join(DOWNLOAD_DIR, safe_folder, safe_filename)
-    logger.info(f"stream_local_audio: {safe_folder}/{safe_filename}")
+    logger.info("stream_local_audio")
     if not os.path.exists(file_path):
         _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_LOCAL_AUDIO_ERR_01", "warning")
-        logger.warning(f"stream_local_audio: not found {file_path}")
+        logger.warning("stream_local_audio: not found (see structured diagnostics)")
         _bolt_diag.event("BOLT_PY_PY_CURL_STREAM_LOCAL_AUDIO_RESPONSE_01", "warning")
         return "Not found", 404
     return send_file(os.path.abspath(file_path), mimetype=mimetypes.guess_type(file_path)[0] or "audio/mpeg", conditional=True)
@@ -2656,14 +2849,13 @@ def _get_root_extraction_queue(root_folder_id):
     return queue
 def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_event):
     _bolt_diag.trace("BOLT_PY_PY_CURL_AUTO_EXTRACTION_WORKER_CALL_01")
-    logger.info(
-        "Auto extraction started: root=%s name=%s",
-        root_folder_id, root_folder_name
-    )
+    diag_started = _operation_start("BOLT_EXTRACTION_AUTO_JOB_STARTED")
+    logger.info("Auto extraction started: root")
     try:
         queue = _get_root_extraction_queue(root_folder_id)
         total = len(queue)
-        logger.info("Auto extraction queue for %s contains %s video(s)", root_folder_name, total)
+        _operation_end("BOLT_EXTRACTION_AUTO_QUEUE_READY", diag_started, "info", item_count=total)
+        logger.info("Auto extraction queue")
         for index, item in enumerate(queue, start=1):
             if stop_event.is_set():
                 logger.info("Auto extraction stopped before item %s/%s", index, total)
@@ -2685,10 +2877,7 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
                 _bolt_diag.exception("BOLT_PY_PY_CURL_AUTO_EXTRACTION_WORKER_EXC_01", expected=False)
                 already_done = item.get("has_audio", False)
             if already_done:
-                logger.info(
-                    "Auto extraction skip %s (%s/%s): audio already exists",
-                    item["filename"], index, total
-                )
+                logger.info("Auto extraction skip")
                 continue
             if socketio_instance:
                 socketio_instance.emit("auto_extraction_progress", {
@@ -2717,10 +2906,13 @@ def _auto_extraction_worker(root_folder_id, root_folder_name, convert_hq, stop_e
                 "filename": "",
                 "status": "stopped" if stop_event.is_set() else "complete"
             })
+        _operation_end("BOLT_EXTRACTION_AUTO_JOB_STOPPED" if stop_event.is_set()
+                       else "BOLT_EXTRACTION_AUTO_QUEUE_DRAINED", diag_started, item_count=total)
     except Exception as e:
+        _operation_failure("BOLT_EXTRACTION_AUTO_JOB_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_AUTO_EXTRACTION_WORKER_EXC_02", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_AUTO_EXTRACTION_WORKER_ERR_01")
-        logger.exception("Auto extraction worker failed for root %s", root_folder_id)
+        logger.error("Auto extraction worker failed for root (see structured diagnostics)")
         if socketio_instance:
             socketio_instance.emit("auto_extraction_progress", {
                 "root_folder_id": root_folder_id,
@@ -2782,7 +2974,7 @@ def extract_audio_manual():
     file_id = data.get('file_id')
     filename = data.get('filename')
     convert_hq = data.get('convert_hq', False)
-    logger.info(f"extract_audio_manual: file_id={file_id}, filename={filename}, convert_hq={convert_hq}")
+    logger.info("extract_audio_manual")
     if not file_id or not filename:
         _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACT_AUDIO_MANUAL_ERR_01", "warning")
         logger.warning("extract_audio_manual: missing parameters")
@@ -2796,10 +2988,7 @@ def extract_audio_manual():
                 and not getattr(existing_controller, "is_cancelled", False)
             ):
                 _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACT_AUDIO_MANUAL_ERR_02", "warning")
-                logger.warning(
-                    "extract_audio_manual: already running file_id=%s download_id=%s",
-                    file_id, existing_id
-                )
+                logger.warning("extract_audio_manual: already running (see structured diagnostics)")
                 return jsonify({
                     'success': True,
                     'already_running': True,
@@ -2881,6 +3070,7 @@ def _normalize_subtitle_lang(raw_lang, raw_title, sub_idx):
 
 def probe_subtitles_from_url(video_url, headers=None, controller=None, source_size=0):
     _bolt_diag.trace("BOLT_PY_PY_CURL_PROBE_SUBTITLES_FROM_URL_CALL_01")
+    diag_started = _operation_start("BOLT_EXTRACTION_SUBTITLE_PROBE_STARTED")
     if not FFMPEG_AVAILABLE or not FFPROBE_AVAILABLE:
         _bolt_diag.event("BOLT_PY_PY_CURL_PROBE_SUBTITLES_FROM_URL_ERR_01", "error")
         logger.error("Subtitle probe unavailable: ffmpeg/ffprobe missing")
@@ -2931,8 +3121,9 @@ def probe_subtitles_from_url(video_url, headers=None, controller=None, source_si
             ]
             probe = subprocess.run(probe_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=90)
             if probe.returncode != 0:
+                _operation_end("BOLT_EXTRACTION_SUBTITLE_PROBE_PROCESS_FAILED", diag_started, "error", exit_code=probe.returncode, attempt=2)
                 _bolt_diag.event("BOLT_PY_PY_CURL_PROBE_SUBTITLES_FROM_URL_ERR_02", "error")
-                logger.error("Subtitle probe failed for %s: %s", video_url, probe.stderr[-4000:])
+                logger.error("Subtitle probe failed (see structured diagnostics)")
                 return [], 0.0, 0
         probe_data = json.loads(probe.stdout or "{}")
         sub_streams = probe_data.get("streams", [])
@@ -2987,17 +3178,20 @@ def probe_subtitles_from_url(video_url, headers=None, controller=None, source_si
                 "codec": codec.upper(),
                 "filename": f"{candidate.upper()}.srt"
             })
+        _operation_end("BOLT_EXTRACTION_SUBTITLE_PROBE_COMPLETED", diag_started, "info", item_count=len(tracks))
         return tracks, total_duration, video_size_bytes
     except Exception:
+        _operation_failure("BOLT_EXTRACTION_SUBTITLE_PROBE_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_PROBE_SUBTITLES_FROM_URL_EXC_05", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_PROBE_SUBTITLES_FROM_URL_ERR_03")
-        logger.exception("probe_subtitles_from_url failed for %s", video_url)
+        logger.error("probe_subtitles_from_url failed (see structured diagnostics)")
         return [], 0.0, 0
 
 def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, video_size_bytes=0,
                                socketio=None, download_id=None, headers=None,
                                controller=None, output_dir=None):
     _bolt_diag.trace("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_CALL_01")
+    diag_started = _operation_start("BOLT_EXTRACTION_SUBTITLE_FFMPEG_STARTED")
     if not FFMPEG_AVAILABLE or not selected_tracks:
         return []
     target_dir = output_dir if output_dir else DOWNLOAD_DIR
@@ -3144,6 +3338,7 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
                             except subprocess.TimeoutExpired:
                                 _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_EXC_05", expected=False)
                                 process.kill(); process.wait(timeout=5)
+                            _operation_end("BOLT_EXTRACTION_SUBTITLE_FFMPEG_TIMEOUT", diag_started, "error", attempt=attempt_no)
                             raise RuntimeError("Subtitle extraction timed out")
                 finally:
                     selector.close()
@@ -3152,12 +3347,14 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
                     break
                 stderr_capture.seek(0)
                 diag = stderr_capture.read().decode("utf-8", errors="replace")[-8000:].strip()
+                _operation_end("BOLT_EXTRACTION_SUBTITLE_FFMPEG_PROCESS_FAILED", diag_started, "error", attempt=attempt_no, exit_code=final_return_code)
                 _bolt_diag.event("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_ERR_01", "error")
-                logger.error("Subtitle ffmpeg attempt %s failed (rc=%s): %s", attempt_no, final_return_code, diag)
+                logger.error("Subtitle ffmpeg attempt (see structured diagnostics)")
             except Exception:
+                _operation_failure("BOLT_EXTRACTION_SUBTITLE_FFMPEG_FAILED", diag_started, attempt=attempt_no)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_EXC_06", expected=False)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_ERR_02")
-                logger.exception("Subtitle ffmpeg attempt %s failed", attempt_no)
+                logger.error("Subtitle ffmpeg attempt (see structured diagnostics)")
             finally:
                 if controller:
                     controller.process = None
@@ -3165,16 +3362,24 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
                     try: stderr_capture.close()
                     except Exception: _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_EXC_07", expected=False); pass
 
-        return [p for p in output_paths if os.path.exists(p) and os.path.getsize(p) > 0]
+        extracted_paths = [p for p in output_paths if os.path.exists(p) and os.path.getsize(p) > 0]
+        missed_tracks = max(0, len(selected_tracks) - len(extracted_paths))
+        _operation_end("BOLT_EXTRACTION_SUBTITLE_FFMPEG_PARTIAL" if missed_tracks
+                       else "BOLT_EXTRACTION_SUBTITLE_FFMPEG_COMPLETED", diag_started,
+                       "warning" if missed_tracks else "info",
+                       item_count=len(extracted_paths), failed_count=missed_tracks)
+        return extracted_paths
     except Exception:
+        _operation_failure("BOLT_EXTRACTION_SUBTITLE_FFMPEG_JOB_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_EXC_08", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_ERR_03")
-        logger.exception("extract_subtitles_from_url failed for %s", video_url)
+        logger.error("extract_subtitles_from_url failed (see structured diagnostics)")
         return []
 
 def subtitle_extraction_task(download_id, file_id, filename, socketio):
     _bolt_diag.trace("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_CALL_01")
-    logger.info("subtitle_extraction_task started: download_id=%s file_id=%s filename=%s", download_id, file_id, filename)
+    diag_started = _operation_start("BOLT_EXTRACTION_SUBTITLE_JOB_STARTED")
+    logger.info("subtitle_extraction_task started: download_id")
     controller = DownloadController(download_id, f"drive://{file_id}", mode="extract_sub")
     controller.file_id = file_id
     controller.source_filename = filename
@@ -3203,6 +3408,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
             socketio.emit("download_progress", controller.last_status)
         service = get_gdrive_service()
         if not service:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_DRIVE_UNAVAILABLE", diag_started, "warning")
             emit_error("Google Drive service unavailable")
             return
         file_meta = service.files().get(fileId=file_id, fields="parents,name,size").execute()
@@ -3210,12 +3416,14 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
         folder_id = parents[0] if parents else None
         source_size = int(file_meta.get("size") or 0)
         if not folder_id:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_PARENT_MISSING", diag_started, "warning")
             emit_error("Parent folder not found")
             return
         if controller.is_cancelled:
             return
         creds = get_credentials()
         if not creds:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_AUTH_UNAVAILABLE", diag_started, "warning")
             emit_error("Google Drive authentication failed")
             return
         source_url = f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
@@ -3229,6 +3437,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
         if controller.is_cancelled:
             return
         if not tracks:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_NO_TEXT_STREAMS", diag_started, "warning")
             emit_error("No text subtitles found in this video (or subtitles are image-based PGS/VobSub).")
             return
 
@@ -3250,6 +3459,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
             if controller.is_cancelled:
                 return
             if time.time() > wait_deadline:
+                _operation_end("BOLT_EXTRACTION_SUBTITLE_SELECTION_TIMEOUT", diag_started, "warning")
                 emit_error("Subtitle selection timed out.")
                 return
             controller.selection_event.wait(timeout=1.0)
@@ -3260,6 +3470,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
         chosen_indices = controller.selected_sub_indices or set()
         selected_tracks = [t for t in tracks if t["index"] in chosen_indices]
         if not selected_tracks:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_NO_SELECTION", diag_started, "warning")
             emit_error("No subtitles selected.")
             return
 
@@ -3281,6 +3492,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
 
         creds = get_credentials()
         if not creds:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_AUTH_UNAVAILABLE", diag_started, "warning")
             emit_error("Google Drive authentication failed")
             return
         source_headers["Authorization"] = f"Bearer {creds.token}"
@@ -3308,11 +3520,13 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
         if controller.is_cancelled:
             return
         if not extracted_paths:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_NO_OUTPUT", diag_started, "warning")
             emit_error("Failed to extract selected subtitles.")
             return
 
         upload_service = get_gdrive_service()
         if not upload_service:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_UPLOAD_UNAVAILABLE", diag_started, "warning")
             emit_error("Google Drive service unavailable during upload")
             return
 
@@ -3328,7 +3542,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
         except Exception:
             _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_EXC_01", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_ERR_01")
-            logger.exception("Failed checking existing subtitles in folder %s", folder_id)
+            logger.error("Failed checking existing subtitles in folder (see structured diagnostics)")
 
         uploaded_count = 0
         total_subs = len(extracted_paths)
@@ -3365,11 +3579,11 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
                         fields="id, name, size, mimeType, webViewLink"
                     ).execute()
                     res["folder_id"] = folder_id
-                    logger.info("Updated existing subtitle %s (id=%s) in folder %s", sub_name, existing_id, folder_id)
+                    logger.info("Updated existing subtitle")
                 except Exception:
                     _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_EXC_02", expected=False)
                     _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_ERR_02")
-                    logger.exception("Updating existing subtitle %s failed; creating new file", sub_name)
+                    logger.error("Updating existing subtitle (see structured diagnostics)")
                     res = None
 
             if not res:
@@ -3388,6 +3602,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
                     })
 
         if uploaded_count == 0:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_NO_UPLOADS", diag_started, "warning")
             emit_error("Subtitles were extracted but could not be uploaded.")
             return
 
@@ -3399,13 +3614,21 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
                 "file_id": file_id, "mode": "extract_sub"
             })
             socketio.emit("library_update")
-        logger.info("subtitle_extraction_task completed for %s (%s file(s))", file_id, uploaded_count)
+        missed_uploads = max(0, len(selected_tracks) - uploaded_count)
+        _operation_end("BOLT_EXTRACTION_SUBTITLE_JOB_PARTIAL" if missed_uploads
+                       else "BOLT_EXTRACTION_SUBTITLE_JOB_COMPLETED", diag_started,
+                       "warning" if missed_uploads else "info",
+                       item_count=uploaded_count, failed_count=missed_uploads)
+        logger.info("subtitle_extraction_task completed")
     except Exception as e:
+        _operation_failure("BOLT_EXTRACTION_SUBTITLE_JOB_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_EXC_03", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_ERR_03")
-        logger.exception("subtitle_extraction_task failed for %s", file_id)
+        logger.error("subtitle_extraction_task failed (see structured diagnostics)")
         emit_error(e)
     finally:
+        if controller.is_cancelled:
+            _operation_end("BOLT_EXTRACTION_SUBTITLE_JOB_CANCELLED", diag_started)
         if extraction_output_dir and os.path.isdir(extraction_output_dir):
             shutil.rmtree(extraction_output_dir, ignore_errors=True)
         active_downloads.pop(download_id, None)
@@ -3459,7 +3682,8 @@ def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio
     Returns a list of all non-ZIP file paths (flat).
     """
     _bolt_diag.trace("BOLT_PY_PY_CURL_EXTRACT_ALL_ZIPS_CALL_01")
-    logger.info(f"extract_all_zips: starting extraction of {zip_path} into {extract_root}")
+    diag_started = _operation_start("BOLT_EXTRACTION_ZIP_UNPACK_STARTED")
+    logger.info("extract_all_zips: starting extraction")
     all_files = []
     title = display_name or os.path.splitext(os.path.basename(zip_path))[0]
     start_time = time.time()
@@ -3510,7 +3734,7 @@ def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio
     def extract_one(current_zip_path, current_root):
         _bolt_diag.trace("BOLT_PY_PY_CURL_EXTRACT_ALL_ZIPS_EXTRACT_ONE_CALL_01")
         nonlocal all_files, extracted_bytes, total_unzip_bytes
-        logger.info(f"extract_one: extracting {current_zip_path} into {current_root}")
+        logger.info("extract_one: extracting")
         nested_zips = []
         with zipfile.ZipFile(current_zip_path, 'r') as zf:
             infos = [info for info in zf.infolist() if not info.is_dir()]
@@ -3542,7 +3766,7 @@ def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio
         for nz in nested_zips:
             if controller and controller.is_cancelled:
                 return
-            logger.info(f"extract_one: found nested ZIP: {nz}")
+            logger.info("extract_one: found nested ZIP")
             nested_root = os.path.join(
                 os.path.dirname(nz),
                 f"_extracted_{os.path.splitext(os.path.basename(nz))[0]}"
@@ -3552,8 +3776,10 @@ def extract_all_zips(zip_path: str, extract_root: str, controller=None, socketio
 
     extract_one(zip_path, extract_root)
     if controller and controller.is_cancelled:
+        _operation_end("BOLT_EXTRACTION_ZIP_UNPACK_CANCELLED", diag_started, "info", bytes_transferred=extracted_bytes)
         return []
     emit_unzip_progress(force=True)
+    _operation_end("BOLT_EXTRACTION_ZIP_UNPACK_COMPLETED", diag_started, "info", bytes_transferred=extracted_bytes, item_count=len(all_files))
     logger.info(f"extract_all_zips: finished, found {len(all_files)} non-ZIP files")
     return all_files
 
@@ -3592,11 +3818,13 @@ def ensure_drive_folder(service, root_parent_id: str, relative_folder_path: str,
 
 def zip_extraction_url_task(controller, socketio=None):
     _bolt_diag.trace("BOLT_PY_PY_CURL_ZIP_EXTRACTION_URL_TASK_CALL_01")
+    diag_started = _operation_start("BOLT_EXTRACTION_ZIP_JOB_STARTED")
+    zip_phase = "download"
     download_id = controller.download_id
     url = controller.url
     current_run_id = controller.active_run_id
     controller.mode = 'zip'
-    logger.info(f"ZIP extraction started: download_id={download_id}, url={url}")
+    logger.info("ZIP extraction started: download_id")
     zip_path = None
     extract_root = None
     try:
@@ -3625,9 +3853,9 @@ def zip_extraction_url_task(controller, socketio=None):
             name_part = name_part[:150]
         filename = name_part + ext_part
         controller.final_filename = filename
-        logger.info(f"ZIP: final filename = {filename}")
+        logger.info("ZIP: final filename")
         main_folder_name = safe_zip_name(name_part)
-        logger.info(f"ZIP: main folder name = {main_folder_name}")
+        logger.info("ZIP: main folder")
         zip_path = os.path.join(DOWNLOAD_DIR, filename)
         controller.local_filepath = zip_path
         extract_root = os.path.join(DOWNLOAD_DIR, f'extracted_{download_id}')
@@ -3650,10 +3878,15 @@ def zip_extraction_url_task(controller, socketio=None):
         controller.last_status = init_dl_status
         if socketio:
             socketio.emit('download_progress', init_dl_status)
-        logger.info(f"ZIP: downloading from {url} (resume_byte_pos={resume_byte_pos})")
+        logger.info("ZIP: downloading")
+        _bolt_diag.event("BOLT_TRANSFER_ZIP_DOWNLOAD_STARTED", "info", offset_bytes=resume_byte_pos)
         with controller.session.get(url, headers=dl_headers, stream=True, timeout=30) as r:
+            _operation_end("BOLT_TRANSFER_ZIP_HTTP_RESPONSE", diag_started, "debug", status=r.status_code, offset_bytes=resume_byte_pos)
             r.raise_for_status()
             file_mode = 'ab' if r.status_code == 206 else 'wb'
+            if resume_byte_pos > 0 and r.status_code != 206:
+                _bolt_diag.event("BOLT_TRANSFER_ZIP_RESUME_RESET", "warning", status=r.status_code,
+                                 offset_bytes=resume_byte_pos)
             if r.status_code != 206:
                 resume_byte_pos = 0
             total_size = int(r.headers.get('content-length', 0)) + resume_byte_pos
@@ -3663,9 +3896,11 @@ def zip_extraction_url_task(controller, socketio=None):
             with open(zip_path, file_mode, buffering=1024 * 1024) as f:
                 for chunk in r.iter_content(chunk_size=1024 * 1024):
                     if controller.is_cancelled:
+                        _operation_end("BOLT_TRANSFER_ZIP_DOWNLOAD_CANCELLED", diag_started, "info", bytes_transferred=downloaded, total_bytes=total_size)
                         logger.info("ZIP: download cancelled by user")
                         return
                     if controller.is_paused or controller.active_run_id != current_run_id:
+                        _operation_end("BOLT_TRANSFER_ZIP_DOWNLOAD_INTERRUPTED", diag_started, "info", bytes_transferred=downloaded, total_bytes=total_size)
                         return
                     if not chunk:
                         continue
@@ -3693,10 +3928,14 @@ def zip_extraction_url_task(controller, socketio=None):
         logger.info(f"ZIP: download finished. size={downloaded}")
         if controller.is_cancelled or controller.is_paused or controller.active_run_id != current_run_id:
             return
+        _operation_end("BOLT_TRANSFER_ZIP_DOWNLOAD_COMPLETED", diag_started, "info", bytes_transferred=downloaded, total_bytes=total_size)
         if not os.path.exists(zip_path) or os.path.getsize(zip_path) == 0:
+            _operation_end("BOLT_EXTRACTION_ZIP_INPUT_EMPTY", diag_started, "error")
             raise Exception('Downloaded ZIP file not found or empty')
         if not zipfile.is_zipfile(zip_path):
+            _operation_end("BOLT_EXTRACTION_ZIP_INPUT_INVALID", diag_started, "error")
             raise Exception('Downloaded file is not a valid ZIP archive')
+        zip_phase = "extract"
         unzip_init_status = {
             'download_id': download_id,
             'filename': main_folder_name,
@@ -3735,21 +3974,21 @@ def zip_extraction_url_task(controller, socketio=None):
             groups[basename].append(path)
             if path.lower().endswith(video_exts):
                 video_basenames.add(basename)
-        logger.info(f"ZIP: found {len(video_basenames)} video basenames: {video_basenames}")
+        logger.info("ZIP: found")
         service = get_gdrive_service()
         if not service:
             raise Exception('Google Drive service unavailable')
         root_parent_id = get_or_create_downloads_folder()
         if not root_parent_id:
             raise Exception('Could not get/create root downloads folder')
-        logger.info(f"ZIP: root folder ID = {root_parent_id}")
+        logger.info("ZIP: root folder ID")
         main_folder_meta = {
             'name': main_folder_name,
             'mimeType': 'application/vnd.google-apps.folder',
             'parents': [root_parent_id]
         }
         main_folder_id = service.files().create(body=main_folder_meta, fields='id').execute()['id']
-        logger.info(f"ZIP: created main folder {main_folder_name} (id={main_folder_id})")
+        logger.info("ZIP: created main folder")
         upload_plan = []
         if len(video_basenames) <= 1:
             upload_plan.append((main_folder_id, extracted_paths))
@@ -3762,7 +4001,7 @@ def zip_extraction_url_task(controller, socketio=None):
                     'parents': [main_folder_id]
                 }
                 subfolder_id = service.files().create(body=subfolder_meta, fields='id').execute()['id']
-                logger.info(f"ZIP: created subfolder for '{vbase}' (id={subfolder_id})")
+                logger.info("ZIP: created subfolder for '")
                 upload_plan.append((subfolder_id, groups[vbase]))
             non_video_groups = [g for g in groups if g not in video_basenames]
             if non_video_groups:
@@ -3773,6 +4012,9 @@ def zip_extraction_url_task(controller, socketio=None):
                 logger.info(f"ZIP: {len(remaining_files)} non-video files to main folder")
         uploaded_items = []
         total_upload_size = sum(os.path.getsize(p) for p in extracted_paths)
+        zip_phase = "upload"
+        _bolt_diag.event("BOLT_TRANSFER_ZIP_UPLOAD_STARTED",
+                         total_bytes=total_upload_size, item_count=len(extracted_paths))
         uploaded_done = 0
         upload_start_time = time.time()
         last_upload_emit = 0
@@ -3783,7 +4025,7 @@ def zip_extraction_url_task(controller, socketio=None):
                     break
                 file_name = os.path.basename(local_file)
                 file_size = os.path.getsize(local_file)
-                logger.debug(f"ZIP: uploading {file_name} to {target_folder_id}")
+                logger.debug("ZIP: uploading")
                 def upload_callback(status):
                     _bolt_diag.trace("BOLT_PY_PY_CURL_ZIP_EXTRACTION_URL_TASK_UPLOAD_CALLBACK_CALL_01")
                     nonlocal last_upload_emit
@@ -3817,7 +4059,7 @@ def zip_extraction_url_task(controller, socketio=None):
                     force_new_folder=False
                 )
                 if drive_res:
-                    logger.debug(f"ZIP: uploaded {file_name} -> Drive ID: {drive_res.get('id')}")
+                    logger.debug("ZIP: uploaded")
                     uploaded_items.append({
                         'name': file_name,
                         'size': file_size,
@@ -3832,7 +4074,7 @@ def zip_extraction_url_task(controller, socketio=None):
                     })
                 else:
                     _bolt_diag.event("BOLT_PY_PY_CURL_ZIP_EXTRACTION_URL_TASK_ERR_01", "error")
-                    logger.error(f"ZIP: upload failed for {file_name}")
+                    logger.error("ZIP: upload failed (see structured diagnostics)")
                 uploaded_done += file_size
         if controller.is_cancelled:
             logger.info("ZIP: upload cancelled; exiting")
@@ -3850,7 +4092,7 @@ def zip_extraction_url_task(controller, socketio=None):
             'audio_langs': [],
             'source': 'zip'
         })
-        logger.info(f"ZIP: added main folder to history: {main_folder_name}")
+        logger.info("ZIP: added main folder to history")
         download_history.extend(uploaded_items)
         sync_history_to_drive()
         logger.info(f"ZIP: history updated with {len(uploaded_items)} files")
@@ -3860,26 +4102,42 @@ def zip_extraction_url_task(controller, socketio=None):
                 'download_id': download_id,
                 'filename': main_folder_name
             })
-        logger.info(f"ZIP extraction completed successfully for {download_id}")
+        missed_uploads = max(0, len(extracted_paths) - len(uploaded_items))
+        _operation_end("BOLT_TRANSFER_ZIP_UPLOAD_PARTIAL" if missed_uploads
+                       else "BOLT_EXTRACTION_ZIP_JOB_COMPLETED",
+                       diag_started, "warning" if missed_uploads else "info",
+                       item_count=len(uploaded_items), failed_count=missed_uploads)
+        logger.info("ZIP extraction completed successfully")
     except zipfile.BadZipFile as e:
+        _operation_failure("BOLT_EXTRACTION_ZIP_INVALID_ARCHIVE", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_ZIP_EXTRACTION_URL_TASK_EXC_02", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_ZIP_EXTRACTION_URL_TASK_ERR_02")
-        logger.exception("ZIP: BadZipFile exception")
+        logger.error("ZIP: BadZipFile exception (see structured diagnostics)")
         if socketio and not getattr(controller, 'is_cancelled', False):
             socketio.emit('download_error', {
                 'download_id': download_id,
                 'error': 'Invalid ZIP file'
             })
     except Exception as e:
+        failure_code = {
+            "download": "BOLT_TRANSFER_ZIP_DOWNLOAD_FAILED",
+            "extract": "BOLT_EXTRACTION_ZIP_UNPACK_FAILED",
+            "upload": "BOLT_TRANSFER_ZIP_UPLOAD_FAILED",
+        }[zip_phase]
+        _operation_failure(failure_code, diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_ZIP_EXTRACTION_URL_TASK_EXC_03", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_ZIP_EXTRACTION_URL_TASK_ERR_03")
-        logger.exception(f"ZIP: general exception for {download_id}")
+        logger.error("ZIP: general exception (see structured diagnostics)")
         if socketio and not getattr(controller, 'is_cancelled', False):
             socketio.emit('download_error', {
                 'download_id': download_id,
                 'error': str(e)
             })
     finally:
+        if controller.is_cancelled:
+            _operation_end("BOLT_EXTRACTION_ZIP_JOB_CANCELLED", diag_started)
+        elif controller.is_paused or controller.active_run_id != current_run_id:
+            _operation_end("BOLT_EXTRACTION_ZIP_JOB_INTERRUPTED", diag_started)
         if not getattr(controller, 'is_paused', False):
             if zip_path and os.path.exists(zip_path):
                 try: os.remove(zip_path)
@@ -4017,6 +4275,7 @@ def _parse_aria2_torrent_files(info_output, root_name=""):
 
 def torrent_download_task(download_id, magnet_url, socketio):
     _bolt_diag.trace("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_CALL_01")
+    diag_started = _operation_start("BOLT_TRANSFER_TORRENT_JOB_STARTED")
     def _fmt_bytes(size):
         _bolt_diag.trace("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_FMT_BYTES_CALL_01")
         if not size: return "0 B"
@@ -4030,6 +4289,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
         return f"{val:.2f} {power_labels[n]}B" if n > 0 else f"{int(val)} B"
 
     if not ARIA2_AVAILABLE:
+        _operation_end("BOLT_TRANSFER_TORRENT_TOOL_UNAVAILABLE", diag_started, "error")
         _bolt_diag.event("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_01", "error")
         logger.error("torrent_download_task: aria2c not installed")
         if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Aria2 not installed"})
@@ -4037,8 +4297,9 @@ def torrent_download_task(download_id, magnet_url, socketio):
         return
     controller = active_downloads.get(download_id)
     if not controller:
+        _operation_end("BOLT_TRANSFER_TORRENT_CONTROLLER_MISSING", diag_started, "error")
         _bolt_diag.event("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_02", "error")
-        logger.error(f"torrent_download_task: controller not found for {download_id}")
+        logger.error("torrent_download_task: controller not found (see structured diagnostics)")
         return
 
     task_meta_dir = os.path.join(DOWNLOAD_DIR, f".meta_{download_id}")
@@ -4054,10 +4315,11 @@ def torrent_download_task(download_id, magnet_url, socketio):
     if not hasattr(controller, "available_torrent_files"):
         controller.available_torrent_files = []
 
+    transfer_phase = "metadata"
     try:
         magnet_url = magnet_url.strip().strip("'").strip('"')
         initial_title = detected_filename or _extract_magnet_display_name(magnet_url)
-        logger.info(f"torrent_download_task: starting for {magnet_url} (resuming={is_resuming})")
+        logger.info("torrent_download_task: starting")
 
         torrent_file_path = None
         if is_resuming and os.path.isdir(task_meta_dir):
@@ -4066,6 +4328,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 torrent_file_path = existing_torrents[0]
 
         if not torrent_file_path:
+            _bolt_diag.event("BOLT_TRANSFER_TORRENT_METADATA_STARTED", "info")
             probe_status = {
                 "download_id": download_id,
                 "filename": initial_title,
@@ -4101,6 +4364,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         tf.write(r_tor.content)
                     torrent_file_path = dl_tor_path
                 except Exception:
+                    _operation_end("BOLT_TRANSFER_TORRENT_METADATA_HTTP_FAILED", diag_started, "warning")
                     _bolt_diag.exception("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_EXC_01", expected=False)
                     _bolt_diag.event("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_03", "warning")
                     logger.warning("Direct .torrent HTTP fetch failed; falling back to aria2c metadata fetch")
@@ -4129,6 +4393,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
                         except subprocess.TimeoutExpired:
                             _bolt_diag.exception("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_EXC_03", expected=False)
                             meta_proc.kill(); meta_proc.wait(timeout=5)
+                        _operation_end("BOLT_TRANSFER_TORRENT_METADATA_TIMEOUT", diag_started, "error")
                         _bolt_diag.event("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_04", "error")
                         logger.error("torrent_download_task: metadata fetch timeout")
                         if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Timeout fetching metadata."})
@@ -4175,12 +4440,15 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 controller.torrent_txt_path = txt_path
                 with open(txt_path, "w", encoding="utf-8") as f:
                     f.write(f"Name: {detected_filename}\nSize: {detected_size_str}\nBytes: {total_size_bytes}\nAdded: {datetime.now()}\n{'-'*50}\n{info_output}")
-                logger.info(f"torrent_download_task: metadata saved for {detected_filename} ({len(torrent_files)} file(s))")
+                _operation_end("BOLT_TRANSFER_TORRENT_METADATA_READY", diag_started, "info", item_count=len(torrent_files), total_bytes=total_size_bytes)
+                logger.info("torrent_download_task: metadata saved")
             except Exception as e:
+                _operation_failure("BOLT_TRANSFER_TORRENT_METADATA_FAILED", diag_started)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_EXC_05", expected=False)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_05")
-                logger.exception("torrent_download_task: metadata parsing error")
+                logger.error("torrent_download_task: metadata parsing error (see structured diagnostics)")
         else:
+            _operation_end("BOLT_TRANSFER_TORRENT_METADATA_MISSING", diag_started, "error")
             _bolt_diag.event("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_06", "error")
             logger.error("torrent_download_task: no torrent file found")
             if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Could not retrieve torrent metadata."})
@@ -4221,6 +4489,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 if controller.is_cancelled:
                     return
                 if time.time() > wait_deadline:
+                    _operation_end("BOLT_TRANSFER_TORRENT_CONFIRM_TIMEOUT", diag_started, "warning")
                     if socketio:
                         socketio.emit("download_error", {"download_id": download_id, "error": "Torrent file selection timed out."})
                     return
@@ -4232,6 +4501,7 @@ def torrent_download_task(download_id, magnet_url, socketio):
             chosen_indices = controller.selected_torrent_indices or set()
             selected_files = [f_item for f_item in torrent_files if f_item["index"] in chosen_indices]
             if not selected_files:
+                _operation_end("BOLT_TRANSFER_TORRENT_NO_SELECTION", diag_started, "warning")
                 if socketio:
                     socketio.emit("download_error", {"download_id": download_id, "error": "No torrent files selected."})
                 return
@@ -4278,9 +4548,13 @@ def torrent_download_task(download_id, magnet_url, socketio):
             cmd_download.append(f"--select-file={idx_csv}")
         cmd_download.append(source_arg)
 
+        transfer_phase = "download"
+        torrent_download_started = time.monotonic()
+        _bolt_diag.event("BOLT_TRANSFER_TORRENT_DOWNLOAD_STARTED",
+                         item_count=len(selected_files), total_bytes=selected_total_bytes)
         process = subprocess.Popen(cmd_download, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         controller.process = process
-        logger.info(f"torrent_download_task: download started for {detected_filename} ({len(selected_files)}/{len(torrent_files) or 1} file(s))")
+        logger.info("torrent_download_task: download started")
         for line in process.stdout:
             if controller.is_cancelled:
                 process.terminate()
@@ -4338,6 +4612,9 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     _bolt_diag.exception("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_EXC_09", expected=False)
                     pass
         process.wait()
+        if process.returncode != 0 and not controller.is_paused and not controller.is_cancelled:
+            _operation_end("BOLT_TRANSFER_TORRENT_ARIA2_FAILED", torrent_download_started, "error",
+                           exit_code=process.returncode, total_bytes=selected_total_bytes)
         controller.process = None
 
         if controller.is_paused:
@@ -4359,8 +4636,9 @@ def torrent_download_task(download_id, magnet_url, socketio):
         final_path = os.path.join(DOWNLOAD_DIR, detected_filename)
         display_title = os.path.splitext(detected_filename)[0]
         if not os.path.exists(final_path):
+            _operation_end("BOLT_TRANSFER_TORRENT_OUTPUT_MISSING", diag_started, "error")
             _bolt_diag.event("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_07", "error")
-            logger.error(f"torrent_download_task: downloaded file missing {final_path}")
+            logger.error("torrent_download_task: downloaded file missing (see structured diagnostics)")
             if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "File missing after download"})
             active_downloads.pop(download_id, None)
             return
@@ -4404,9 +4682,17 @@ def torrent_download_task(download_id, magnet_url, socketio):
             }
             main_folder = service.files().create(body=folder_metadata, fields='id').execute()
             main_torrent_folder_id = main_folder.get('id')
-            logger.info(f"torrent_download_task: created torrent folder {detected_filename} (id={main_torrent_folder_id})")
+            logger.info("torrent_download_task: created torrent folder")
         else:
             actual_upload_size = os.path.getsize(final_path)
+        _operation_end("BOLT_TRANSFER_TORRENT_DOWNLOAD_COMPLETED" if process.returncode == 0
+                       else "BOLT_TRANSFER_TORRENT_OUTPUT_AFTER_FAILED_DOWNLOAD",
+                       torrent_download_started, "info" if process.returncode == 0 else "warning",
+                       bytes_transferred=actual_upload_size, total_bytes=selected_total_bytes,
+                       exit_code=process.returncode)
+        transfer_phase = "upload"
+        _bolt_diag.event("BOLT_TRANSFER_TORRENT_UPLOAD_STARTED", total_bytes=actual_upload_size,
+                         item_count=len(file_list) if is_folder else 1)
 
         if socketio: socketio.emit("download_progress", {
             "download_id": download_id, "filename": display_title, "phase": "uploading", "mode": "torrent",
@@ -4509,14 +4795,21 @@ def torrent_download_task(download_id, magnet_url, socketio):
                     }
                     download_history.append(new_entry)
                     sync_history_to_drive()
-                    logger.info(f"torrent_download_task: uploaded single file {detected_filename}")
+                    logger.info("torrent_download_task: uploaded single file")
+            expected_uploads = len(file_list) if is_folder else 1
+            completed_uploads = len(uploaded_items) if is_folder else int(bool(drive_main_item))
+            missed_uploads = max(0, expected_uploads - completed_uploads)
+            _operation_end("BOLT_TRANSFER_TORRENT_UPLOAD_PARTIAL" if missed_uploads
+                           else "BOLT_TRANSFER_TORRENT_UPLOAD_COMPLETED",
+                           diag_started, "warning" if missed_uploads else "info",
+                           item_count=completed_uploads, failed_count=missed_uploads)
             if os.path.exists(final_path):
                 if os.path.isdir(final_path): shutil.rmtree(final_path)
                 else: os.remove(final_path)
             if socketio:
                 socketio.emit('library_update')
                 socketio.emit("download_complete", {"download_id": download_id, "filename": display_title})
-            logger.info(f"torrent_download_task: completed {download_id}")
+            logger.info("torrent_download_task: completed")
         else:
             if socketio: socketio.emit("download_error", {"download_id": download_id, "error": "Upload failed or cancelled"})
             if os.path.exists(final_path):
@@ -4524,13 +4817,24 @@ def torrent_download_task(download_id, magnet_url, socketio):
                 else: os.remove(final_path)
         active_downloads.pop(download_id, None)
     except Exception as e:
+        # Stable phase-specific failures; the caught exception is recorded by type.
+        failure_code = {
+            "metadata": "BOLT_TRANSFER_TORRENT_METADATA_FAILED",
+            "download": "BOLT_TRANSFER_TORRENT_DOWNLOAD_FAILED",
+            "upload": "BOLT_TRANSFER_TORRENT_UPLOAD_FAILED",
+        }[transfer_phase]
+        _operation_failure(failure_code, diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_EXC_11", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_TORRENT_DOWNLOAD_TASK_ERR_08")
-        logger.exception(f"torrent_download_task: error for {download_id}")
+        logger.error("torrent_download_task: error (see structured diagnostics)")
         if socketio: socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
         shutil.rmtree(task_meta_dir, ignore_errors=True)
         active_downloads.pop(download_id, None)
     finally:
+        if controller.is_cancelled:
+            _operation_end("BOLT_TRANSFER_TORRENT_JOB_CANCELLED", diag_started)
+        elif controller.is_paused:
+            _operation_end("BOLT_TRANSFER_TORRENT_JOB_PAUSED", diag_started)
         if not getattr(controller, "is_paused", False):
             if txt_path and os.path.exists(txt_path):
                 try: os.remove(txt_path)
@@ -4612,6 +4916,7 @@ def probe_direct_url(controller):
 
 def direct_download_task(controller, socketio):
     _bolt_diag.trace("BOLT_PY_PY_CURL_DIRECT_DOWNLOAD_TASK_CALL_01")
+    diag_started = _operation_start("BOLT_TRANSFER_DIRECT_PREPARE_STARTED")
     download_id = controller.download_id
     if not hasattr(controller, "selection_event") or controller.selection_event is None:
         controller.selection_event = threading.Event()
@@ -4641,14 +4946,17 @@ def direct_download_task(controller, socketio):
             socketio.emit("download_progress", probe_status)
 
         if controller.is_cancelled:
+            _operation_end("BOLT_TRANSFER_DIRECT_PREPARE_CANCELLED", diag_started, "info")
             active_downloads.pop(download_id, None)
             return
 
         file_info = probe_direct_url(controller)
         if controller.is_cancelled:
+            _operation_end("BOLT_TRANSFER_DIRECT_PREPARE_CANCELLED", diag_started, "info")
             active_downloads.pop(download_id, None)
             return
 
+        _operation_end("BOLT_TRANSFER_DIRECT_PROBE_COMPLETED", diag_started, "info", total_bytes=file_info["size_bytes"])
         controller.final_filename = file_info["name"]
         controller.probed_size = file_info["size_bytes"]
         default_extract_zip = bool(getattr(controller, "initial_extract_zip", False))
@@ -4673,9 +4981,11 @@ def direct_download_task(controller, socketio):
         wait_deadline = time.time() + 900
         while not controller.selection_event.is_set():
             if controller.is_cancelled:
+                _operation_end("BOLT_TRANSFER_DIRECT_PREPARE_CANCELLED", diag_started, "info")
                 active_downloads.pop(download_id, None)
                 return
             if time.time() > wait_deadline:
+                _operation_end("BOLT_TRANSFER_DIRECT_CONFIRM_TIMEOUT", diag_started, "warning")
                 if socketio:
                     socketio.emit("download_error", {"download_id": download_id, "error": "Download confirmation timed out."})
                 active_downloads.pop(download_id, None)
@@ -4683,9 +4993,11 @@ def direct_download_task(controller, socketio):
             controller.selection_event.wait(timeout=1.0)
 
         if controller.is_cancelled:
+            _operation_end("BOLT_TRANSFER_DIRECT_PREPARE_CANCELLED", diag_started, "info")
             active_downloads.pop(download_id, None)
             return
 
+        _operation_end("BOLT_TRANSFER_DIRECT_CONFIRMED", diag_started, "info")
         controller.direct_selection_confirmed = True
         use_zip = bool(getattr(controller, "extract_zip", False))
         if use_zip:
@@ -4695,19 +5007,22 @@ def direct_download_task(controller, socketio):
             controller.mode = "direct"
             download_with_smart_filename(controller, socketio)
     except Exception as e:
+        _operation_failure("BOLT_TRANSFER_DIRECT_PREPARE_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_DIRECT_DOWNLOAD_TASK_EXC_01", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_DIRECT_DOWNLOAD_TASK_ERR_01")
-        logger.exception("direct_download_task failed for %s", download_id)
+        logger.error("direct_download_task failed (see structured diagnostics)")
         if socketio and not controller.is_cancelled:
             socketio.emit("download_error", {"download_id": download_id, "error": str(e)})
         active_downloads.pop(download_id, None)
 
 def download_with_smart_filename(controller, socketio_instance):
     _bolt_diag.trace("BOLT_PY_PY_CURL_DOWNLOAD_WITH_SMART_FILENAME_CALL_01")
+    diag_started = _operation_start("BOLT_TRANSFER_DIRECT_DOWNLOAD_STARTED")
+    downloaded = total_size = 0
     download_id = controller.download_id
     url = controller.url
     current_run_id = controller.active_run_id
-    logger.info(f"download_with_smart_filename: id={download_id}, url={url}")
+    logger.info("download_with_smart_filename")
     try:
         gid = extract_gdrive_id(url)
         if gid:
@@ -4728,7 +5043,9 @@ def download_with_smart_filename(controller, socketio_instance):
         filename = controller.final_filename
         filepath = os.path.join(DOWNLOAD_DIR, filename)
         controller.local_filepath = filepath
-        if controller.is_cancelled: return
+        if controller.is_cancelled:
+            _operation_end("BOLT_TRANSFER_DIRECT_DOWNLOAD_CANCELLED", diag_started)
+            return
         resume_byte_pos = os.path.getsize(filepath) if os.path.exists(filepath) else 0
         init_dl_status = {
             "download_id": download_id, "filename": filename, "mode": "direct", "phase": "downloading",
@@ -4740,8 +5057,12 @@ def download_with_smart_filename(controller, socketio_instance):
         headers = {}
         if resume_byte_pos > 0: headers["Range"] = f"bytes={resume_byte_pos}-"
         with controller.session.get(url, headers=headers, stream=True, timeout=20) as response:
+            _operation_end("BOLT_TRANSFER_DIRECT_HTTP_RESPONSE", diag_started, "debug", status=response.status_code, offset_bytes=resume_byte_pos)
             response.raise_for_status()
             file_mode = "ab" if response.status_code == 206 else "wb"
+            if resume_byte_pos > 0 and response.status_code != 206:
+                _bolt_diag.event("BOLT_TRANSFER_DIRECT_RESUME_RESET", "warning", status=response.status_code,
+                                 offset_bytes=resume_byte_pos)
             if response.status_code != 206: resume_byte_pos = 0
             total_size = int(response.headers.get('content-length', 0)) + resume_byte_pos
             downloaded = resume_byte_pos
@@ -4750,7 +5071,10 @@ def download_with_smart_filename(controller, socketio_instance):
                 last_emit = 0
                 for chunk in response.iter_content(chunk_size=1024*1024):
                     if controller.is_cancelled: break
-                    if controller.is_paused or controller.active_run_id != current_run_id: return
+                    if controller.is_paused or controller.active_run_id != current_run_id:
+                        _operation_end("BOLT_TRANSFER_DIRECT_DOWNLOAD_INTERRUPTED", diag_started,
+                                       bytes_transferred=downloaded, total_bytes=total_size)
+                        return
                     if chunk:
                         f.write(chunk)
                         downloaded += len(chunk)
@@ -4768,9 +5092,18 @@ def download_with_smart_filename(controller, socketio_instance):
                             if socketio_instance: socketio_instance.emit("download_progress", status)
                             last_emit = now
         if controller.is_cancelled:
+            _operation_end("BOLT_TRANSFER_DIRECT_DOWNLOAD_CANCELLED", diag_started, "info", bytes_transferred=downloaded, total_bytes=total_size)
             if os.path.exists(filepath): os.remove(filepath)
             active_downloads.pop(download_id, None)
             return
+        if not controller.is_paused and controller.active_run_id == current_run_id:
+            _operation_end("BOLT_TRANSFER_DIRECT_DOWNLOAD_INCOMPLETE" if total_size and downloaded < total_size
+                           else "BOLT_TRANSFER_DIRECT_DOWNLOAD_COMPLETED",
+                           diag_started, "warning" if total_size and downloaded < total_size else "info",
+                           bytes_transferred=downloaded, total_bytes=total_size)
+        else:
+            _operation_end("BOLT_TRANSFER_DIRECT_DOWNLOAD_INTERRUPTED", diag_started,
+                           bytes_transferred=downloaded, total_bytes=total_size)
         if not controller.is_paused and controller.active_run_id == current_run_id:
             if socketio_instance:
                 socketio_instance.emit("download_progress", {
@@ -4797,6 +5130,7 @@ def download_with_smart_filename(controller, socketio_instance):
                     if socketio_instance: socketio_instance.emit("download_progress", status_payload)
                     last_upload_emit = now
             try:
+                _bolt_diag.event("BOLT_TRANSFER_DIRECT_UPLOAD_STARTED", "info", total_bytes=total_size)
                 drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback, force_new_folder=True)
                 if drive_file:
                     parent_folder_id = drive_file.get('folder_id')
@@ -4819,21 +5153,24 @@ def download_with_smart_filename(controller, socketio_instance):
                     if socketio_instance:
                         socketio_instance.emit('library_update')
                         socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
-                    logger.info(f"download_with_smart_filename: completed {filename}")
+                    _operation_end("BOLT_TRANSFER_DIRECT_JOB_COMPLETED", diag_started, "info", bytes_transferred=downloaded, total_bytes=total_size)
+                    logger.info("download_with_smart_filename: completed")
                 else:
                     raise Exception("Upload failed or cancelled.")
                 active_downloads.pop(download_id, None)
             except Exception as e:
+                _operation_failure("BOLT_TRANSFER_DIRECT_UPLOAD_FAILED", diag_started)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_DOWNLOAD_WITH_SMART_FILENAME_EXC_02", expected=False)
                 _bolt_diag.exception("BOLT_PY_PY_CURL_DOWNLOAD_WITH_SMART_FILENAME_ERR_01")
-                logger.exception(f"download_with_smart_filename: upload error for {download_id}")
+                logger.error("download_with_smart_filename: upload error (see structured diagnostics)")
                 if socketio_instance:
                     socketio_instance.emit("download_error", {"download_id": download_id, "error": f"Error: {str(e)}"})
                 if os.path.exists(filepath): os.remove(filepath)
     except Exception as e:
+        _operation_failure("BOLT_TRANSFER_DIRECT_DOWNLOAD_FAILED", diag_started, bytes_transferred=downloaded, total_bytes=total_size)
         _bolt_diag.exception("BOLT_PY_PY_CURL_DOWNLOAD_WITH_SMART_FILENAME_EXC_03", expected=False)
         _bolt_diag.exception("BOLT_PY_PY_CURL_DOWNLOAD_WITH_SMART_FILENAME_ERR_02")
-        logger.exception(f"download_with_smart_filename: error for {download_id}")
+        logger.error("download_with_smart_filename: error (see structured diagnostics)")
         if not controller.is_paused and not controller.is_cancelled:
             if socketio_instance:
                 socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
@@ -4852,7 +5189,7 @@ def background_system_stats(socketio):
         except:
             _bolt_diag.exception("BOLT_PY_PY_CURL_BACKGROUND_SYSTEM_STATS_EXC_01", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_BACKGROUND_SYSTEM_STATS_ERR_01")
-            logger.exception("background_system_stats error")
+            logger.error("background_system_stats error (see structured diagnostics)")
             time.sleep(5)
 def register_socket_events(socketio):
     _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_CALL_01")
@@ -4862,11 +5199,11 @@ def register_socket_events(socketio):
     @socketio.on('connect')
     def handle_connect():
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CONNECT_CALL_01")
-        logger.info(f"Socket connected: {request.sid}")
+        logger.info("Socket connected")
     @socketio.on('request_active_downloads')
     def handle_request_active_downloads():
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_REQUEST_ACTIVE_DOWNLOADS_CALL_01")
-        logger.info(f"request_active_downloads from {request.sid}")
+        logger.info("request_active_downloads")
         if active_downloads:
             for did, c in active_downloads.items():
                 if not c.is_cancelled:
@@ -4895,7 +5232,7 @@ def register_socket_events(socketio):
         url = data.get('url', '').strip()
         mode = data.get('mode', 'direct')
         extract_zip = bool(data.get('extract_zip', False))
-        logger.info(f"start_download: id={did}, mode={mode}, url={url}, extract_zip={extract_zip}")
+        logger.info("start_download")
         if url.lower().startswith('magnet:') or url.lower().endswith('.torrent'):
             mode = 'torrent'
         else:
@@ -4911,7 +5248,7 @@ def register_socket_events(socketio):
     def handle_pause(data):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_PAUSE_CALL_01")
         did = data.get('download_id')
-        logger.info(f"pause_download: {did}")
+        logger.info("pause_download")
         if did in active_downloads:
             active_downloads[did].is_paused = True
             emit('download_paused', {'download_id': did, 'silent': False})
@@ -4919,7 +5256,7 @@ def register_socket_events(socketio):
     def handle_resume(data):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_RESUME_CALL_01")
         did = data.get('download_id')
-        logger.info(f"resume_download: {did}")
+        logger.info("resume_download")
         if did in active_downloads:
             c = active_downloads[did]
             c.is_paused = False
@@ -4934,7 +5271,7 @@ def register_socket_events(socketio):
     def handle_cancel(data):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CANCEL_CALL_01")
         did = data.get('download_id')
-        logger.info(f"cancel_download: {did}")
+        logger.info("cancel_download")
         if did in active_downloads:
             c = active_downloads[did]
             was_paused = bool(getattr(c, 'is_paused', False))
@@ -4960,7 +5297,7 @@ def register_socket_events(socketio):
                 except Exception:
                     _bolt_diag.exception("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CANCEL_EXC_01", expected=False)
                     _bolt_diag.exception("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CANCEL_ERR_01")
-                    logger.exception("Cleanup error for cancelled paused torrent %s", did)
+                    logger.error("Cleanup error for cancelled paused torrent (see structured diagnostics)")
                 active_downloads.pop(did, None)
             elif was_paused and getattr(c, 'mode', None) in ('direct', 'zip'):
                 try:
@@ -4973,7 +5310,7 @@ def register_socket_events(socketio):
                 except Exception:
                     _bolt_diag.exception("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CANCEL_EXC_02", expected=False)
                     _bolt_diag.exception("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CANCEL_ERR_02")
-                    logger.exception("Cleanup error for cancelled paused direct/zip %s", did)
+                    logger.error("Cleanup error for cancelled paused direct/zip (see structured diagnostics)")
                 active_downloads.pop(did, None)
     @socketio.on('confirm_direct_download')
     def handle_confirm_direct_download(data):
@@ -4981,7 +5318,7 @@ def register_socket_events(socketio):
         did = data.get('download_id')
         extract_zip = bool(data.get('extract_zip', False))
         custom_name = (data.get('custom_filename') or '').strip()
-        logger.info(f"confirm_direct_download: {did}, extract_zip={extract_zip}, custom_name={custom_name}")
+        logger.info("confirm_direct_download")
         c = active_downloads.get(did)
         if c and getattr(c, 'mode', None) in ('direct', 'zip'):
             c.extract_zip = extract_zip
@@ -4997,7 +5334,7 @@ def register_socket_events(socketio):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CONFIRM_SUB_EXTRACTION_CALL_01")
         did = data.get('download_id')
         selected = data.get('selected_indices') or []
-        logger.info(f"confirm_sub_extraction: {did}, selected={selected}")
+        logger.info("confirm_sub_extraction")
         c = active_downloads.get(did)
         if c and getattr(c, 'mode', None) == 'extract_sub':
             valid_indices = set()
@@ -5016,7 +5353,7 @@ def register_socket_events(socketio):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CONFIRM_AUDIO_EXTRACTION_CALL_01")
         did = data.get('download_id')
         selected = data.get('selected_indices') or []
-        logger.info(f"confirm_audio_extraction: {did}, selected={selected}")
+        logger.info("confirm_audio_extraction")
         c = active_downloads.get(did)
         if c and getattr(c, 'mode', None) == 'extract':
             valid_indices = set()
@@ -5035,7 +5372,7 @@ def register_socket_events(socketio):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CONFIRM_TORRENT_DOWNLOAD_CALL_01")
         did = data.get('download_id')
         selected = data.get('selected_indices') or []
-        logger.info(f"confirm_torrent_download: {did}, selected={selected}")
+        logger.info("confirm_torrent_download")
         c = active_downloads.get(did)
         if c and getattr(c, 'mode', None) == 'torrent':
             valid_indices = set()
@@ -5106,7 +5443,7 @@ def save_stream_settings_route():
         except Exception as e:
             _bolt_diag.exception("BOLT_PY_PY_CURL_SAVE_STREAM_SETTINGS_ROUTE_EXC_01", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_SAVE_STREAM_SETTINGS_ROUTE_ERR_01")
-            logger.exception("Failed saving stream_settings.json")
+            logger.error("Failed saving stream_settings.json (see structured diagnostics)")
             _bolt_diag.event("BOLT_PY_PY_CURL_SAVE_STREAM_SETTINGS_ROUTE_RESPONSE_01", "warning")
             return jsonify({'success': False, 'error': str(e)}), 500
     return jsonify({'success': True, 'settings': updated})

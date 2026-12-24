@@ -181,7 +181,7 @@ function pauseDownload(id) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOA
         btnText: 'Pause',
         btnClass: 'btn-warning',
         iconClass: 'bi-pause-circle text-warning'
-    }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_PAUSEDOWNLOAD_SHOWCONFIRM_CALL_01"); socket.emit('pause_download', {download_id: id}); });
+    }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_PAUSEDOWNLOAD_SHOWCONFIRM_CALL_01"); globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_PAUSE_REQUESTED', 'info'); socket.emit('pause_download', {download_id: id}); });
 }
 
 function resumeDownload(id) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_RESUMEDOWNLOAD_CALL_01"); 
@@ -199,6 +199,7 @@ function resumeDownload(id) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLO
             statusText.innerHTML = '<span class="text-primary fs-5"><i class="bi bi-arrow-down-circle bi-download-anim"></i></span>';
         }
     }
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_RESUME_REQUESTED', 'info');
     socket.emit('resume_download', {download_id: id}); 
 }
 
@@ -239,6 +240,9 @@ function cancelDownload(id) {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLO
         btnClass: 'btn-danger',
         iconClass: 'bi-x-circle text-danger'
     }, () => {;globalThis.BoltDiag?.trace("BOLT_JS_SOCKETS_DOWNLOAD_CONTROL_CANCELDOWNLOAD_SHOWCONFIRM_CALL_01");
+        if (typeof recordTransferObservation === 'function') {
+            recordTransferObservation({download_id: id}, 'CANCEL_REQUESTED');
+        }
         cancelledIds.add(id);
 
         if (id.startsWith('ext_') || id.startsWith('auto_ext_')) {

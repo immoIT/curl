@@ -17,6 +17,7 @@ if(document.getElementById('downloadForm')) {
         if(!url) return showToast('Please enter a URL', 'danger');
         
         showActiveDownloads();
+        globalThis.BoltDiag?.event(extractZip ? 'BOLT_TRANSFER_UI_DIRECT_ZIP_REQUESTED' : 'BOLT_TRANSFER_UI_DIRECT_REQUESTED', 'info');
         
         socket.emit('start_download', {
             url: url,

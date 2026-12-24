@@ -218,6 +218,7 @@ function confirmSubExtraction(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS_
         }
     }
 
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_SUBTITLE_SELECTION_CONFIRMED', 'info');
     socket.emit('confirm_sub_extraction', {
         download_id: downloadId,
         selected_indices: selectedIndices
@@ -345,6 +346,7 @@ function confirmAudioExtraction(downloadId) {;globalThis.BoltDiag?.trace("BOLT_J
         }
     }
 
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_AUDIO_SELECTION_CONFIRMED', 'info');
     socket.emit('confirm_audio_extraction', {
         download_id: downloadId,
         selected_indices: selectedIndices
@@ -484,6 +486,7 @@ function confirmTorrentDownload(downloadId) {;globalThis.BoltDiag?.trace("BOLT_J
         }
     }
 
+    globalThis.BoltDiag?.event('BOLT_TRANSFER_UI_TORRENT_SELECTION_CONFIRMED', 'info');
     socket.emit('confirm_torrent_download', {
         download_id: downloadId,
         selected_indices: selectedIndices
@@ -613,6 +616,7 @@ function confirmDirectDownload(downloadId) {;globalThis.BoltDiag?.trace("BOLT_JS
         }
     }
 
+    globalThis.BoltDiag?.event(extractZip ? 'BOLT_TRANSFER_UI_DIRECT_ZIP_CONFIRMED' : 'BOLT_TRANSFER_UI_DIRECT_CONFIRMED', 'info');
     socket.emit('confirm_direct_download', {
         download_id: downloadId,
         extract_zip: extractZip,
