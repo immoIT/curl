@@ -22,7 +22,7 @@ function mock(){
       const body=JSON.parse(init.body);
       if(u.pathname.endsWith('/answerCallbackQuery')){acks.push(body.callback_query_id);return Response.json({ok:true});}
       if(u.pathname.endsWith('/sendMessage')){
-          if(body.text==="Bolt Server"){menus.push(body);return Response.json({ok:true,result:{message_id:55}});}
+          if(body.text.startsWith("Bolt Server Control Panel")){menus.push(body);return Response.json({ok:true,result:{message_id:54+menus.length}});}
           welcomes.push(body);return Response.json({ok:true,result:{message_id:80+welcomes.length}});
       }
       if(u.pathname.endsWith('/deleteMessage')){deletes.push(body.message_id);return Response.json({ok:true,result:true});}
@@ -54,7 +54,12 @@ function mock(){
  };
  const state=storage(),controller=new BoltController({storage:state},env);
  return {state,controller,runs,dispatches,cancels,notices,acks,welcomes,menus,deletes,welcomeEdits,health(c){healthCode=c},unknown(v){unknown=v},loseDispatch(){failDispatch=true},
-    async command(n,t){if(t==="Start Server"||t==="Stop Server") await controller.fetch(request(callback(n+100000,t==="Start Server"?"Start Menu":"Stop Menu")));return controller.fetch(request(BUTTON[t]?callback(n,t):msg(n,t)))},session(){return state.get("session")}};
+    async command(n,t){
+      const panel=await state.get("panel_id")||55;
+      const cb=(id,label)=>{const update=callback(id,label); update.callback_query.message.message_id=panel;return update;};
+      if(t==="Start Server"||t==="Stop Server") await controller.fetch(request(cb(n+100000,t==="Start Server"?"Start Menu":"Stop Menu")));
+      return controller.fetch(request(BUTTON[t]?cb(n,t):msg(n,t)))
+    },session(){return state.get("session")}};
 }
 test('webhook secret and private admin binding',async()=>{
  assert.equal(adminMessage(callback(1,"Start Server"),env),"startserver");
@@ -217,26 +222,27 @@ test('forged callback and typed action never dispatch',async()=>{
  assert.equal(m.acks.length,0);
 });
 
-test('welcome is temporary, and callbacks update the single persistent menu',async()=>{
+test('each start publishes a fresh menu; only the previous bot panel is retired',async()=>{
  const m=mock();
  assert.equal(await (await m.command(400,"hello")).text(),"OK");
  assert.equal(m.welcomes.length,0);
  await m.command(401,"/start");
  await m.command(402,"/start");
  assert.equal(m.welcomes.length,2);
- assert.equal(m.menus.length,1);
- assert.equal(m.welcomeEdits.length,1);
+ assert.equal(m.menus.length,2);
+ assert.equal(m.welcomeEdits.length,0);
+ assert.deepEqual(m.deletes,[55]);
  const action=await (await m.command(403,"Server Status")).json();
  assert.equal(action.method,"editMessageReplyMarkup");
- assert.equal(action.message_id,55);
+ assert.equal(action.message_id,56);
  assert.equal("text" in action,false);
  assert(action.reply_markup.inline_keyboard[0][0].disabled);
  assert.equal(m.welcomes.length,2);
- assert.equal(m.menus.length,1);
+ assert.equal(m.menus.length,2);
 });
 test('an old panel cannot change server state and its buttons are removed',async()=>{
  const m=mock();await m.state.put("panel_id",77);
- const action=await (await m.command(404,"Start Server")).json();
+ const action=await (await m.controller.fetch(request(callback(404,"Start Server")))).json();
  assert.equal(action.method,"editMessageReplyMarkup");
  assert.deepEqual(action.reply_markup.inline_keyboard,[]);
  assert.equal(m.dispatches.length,0);
@@ -297,12 +303,12 @@ test('cleanup retains other start messages until their own deadlines and never d
  const m=mock();await m.command(710,"/start");await m.command(711,"/start");
  const q=await m.state.get("cleanup_messages");
  q[0].due=Date.now()-1;q[1].due=Date.now()-1;
- q.push({id:55,due:Date.now()-1,retries:0});
+ q.push({id:56,due:Date.now()-1,retries:0});
  await m.state.put("cleanup_messages",q);
  await m.controller.alarm();
- assert.deepEqual(m.deletes,[10710,81]);
+ assert.deepEqual(m.deletes,[55,10710,81]);
  assert.deepEqual((await m.state.get("cleanup_messages")).map(x=>x.id),[10711,82]);
- assert.equal(await m.state.get("panel_id"),55);
+ assert.equal(await m.state.get("panel_id"),56);
 });
 test('main menu remains uncluttered during monitor refresh',async()=>{
  const m=mock();await m.command(800,"Start Server");await m.command(801,"Back");
@@ -314,4 +320,14 @@ test('synthetic deployment callbacks cannot change state',async()=>{
  const m=mock();await m.command(900,"Start Menu");
  await m.controller.fetch(request(callback(-901,"Start Server")));
  assert.equal(m.dispatches.length,0);
+});
+
+test('cleared chat does not depend on editing a hidden panel',async()=>{
+ const m=mock();await m.state.put("panel_id",999);
+ await m.command(1000,"/start");
+ assert.equal(m.menus.length,1);
+ assert.equal(await m.state.get("panel_id"),55);
+ assert.deepEqual(m.deletes,[999]);
+ assert.equal(m.welcomeEdits.length,0);
+ assert.equal(m.menus[0].reply_markup.inline_keyboard.every(row=>row.length===2),true);
 });
