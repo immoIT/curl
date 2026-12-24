@@ -8,6 +8,14 @@ on:
         description: "Email allowed to open the preview (or set PREVIEW_EMAIL in repository variables)"
         required: false
         type: string
+      library_mode:
+        description: "Use the production Drive library in read-only QA mode or an empty test library"
+        required: true
+        default: "production-read-only"
+        type: choice
+        options:
+          - "production-read-only"
+          - "test-empty"
       preview_minutes:
         description: "Preview duration in minutes; total job is capped at 300"
         required: true
@@ -34,6 +42,7 @@ jobs:
     env:
       PREVIEW_EMAIL: ${{ inputs.allowed_email || vars.PREVIEW_EMAIL }}
       PREVIEW_MINUTES: ${{ inputs.preview_minutes }}
+      LIBRARY_MODE: ${{ inputs.library_mode }}
 
     steps:
       - name: Validate preview configuration
@@ -44,6 +53,15 @@ jobs:
             echo "::error::Enter a valid individual email address in allowed_email or set PREVIEW_EMAIL."
             exit 1
           fi
+          case "$LIBRARY_MODE" in
+            production-read-only)
+              if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+                echo "::error::Production library QA requires the trusted main branch."
+                exit 1
+              fi ;;
+            test-empty) ;;
+            *) echo "::error::Unsupported library mode"; exit 1 ;;
+          esac
           case "$PREVIEW_MINUTES" in
             15|30|60|120|300) ;;
             *) echo "::error::Unsupported preview duration"; exit 1 ;;
@@ -75,19 +93,52 @@ jobs:
           rm -f token.json client_secrets.json clint_secrets.json cookies.txt
           docker build -t bolt-preview .
 
+      - name: Prepare production Drive credentials for read-only QA
+        if: inputs.library_mode == 'production-read-only'
+        shell: bash
+        env:
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$GOOGLE_TOKEN_JSON" ]]; then
+            echo "::error::GOOGLE_TOKEN_JSON is missing. Configure the existing repository secret."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/bolt-drive"
+          printf '%s' "$GOOGLE_TOKEN_JSON" > "$RUNNER_TEMP/bolt-drive/token.json"
+          python3 - "$RUNNER_TEMP/bolt-drive/token.json" <<'PYTHON'
+          import json, sys
+          try:
+              data = json.load(open(sys.argv[1]))
+              assert all(data.get(k) for k in ("refresh_token", "client_id", "client_secret"))
+          except Exception:
+              raise SystemExit("::error::GOOGLE_TOKEN_JSON is not a valid authorized-user credential.")
+          print("Drive credentials present; no credential values printed.")
+          PYTHON
+
       - name: Start Bolt Server and Cloudflare URL
         shell: bash
         run: |
           set -euo pipefail
           cleanup() {
             docker rm -f curl_container >/dev/null 2>&1 || true
+            sudo rm -rf -- "$RUNNER_TEMP/bolt-drive"
           }
           trap cleanup EXIT
 
+          drive_args=()
+          if [[ "$LIBRARY_MODE" == "production-read-only" ]]; then
+            drive_args=(
+              -e BOLT_PREVIEW_READ_ONLY=1
+              -e BOLT_TOKEN_PATH=/run/bolt-drive/token.json
+              --mount "type=bind,source=$RUNNER_TEMP/bolt-drive,target=/run/bolt-drive"
+            )
+          fi
           docker run -d --name curl_container \
             -p 127.0.0.1:5000:5000 \
             -e SECRET_KEY="$(openssl rand -hex 32)" \
-            bolt-preview
+            "${drive_args[@]}" bolt-preview
 
           ready=false
           for attempt in $(seq 1 30); do
@@ -101,6 +152,13 @@ jobs:
             echo "::error::Bolt Server did not become ready."
             docker logs --tail 100 curl_container
             exit 1
+          fi
+
+          if [[ "$LIBRARY_MODE" == "production-read-only" ]]; then
+            # Validate real library access before exposing the preview.
+            # Do not print the response body or file names/IDs.
+            curl -fsS --max-time 120 "http://127.0.0.1:5000/list_files?page=1" |
+              python3 -c 'import json,sys; d=json.load(sys.stdin); n=len(d.get("files",[])); p=d.get("total_pages",0); print("Drive library verified: {} items returned, {} pages".format(n,p)); sys.exit(0 if n>0 else 1)'
           fi
 
           echo "Open the HTTPS URL printed below in the live Actions log."
@@ -122,4 +180,6 @@ jobs:
       - name: Stop QA server
         if: always()
         shell: bash
-        run: docker rm -f curl_container >/dev/null 2>&1 || true
+        run: |
+          docker rm -f curl_container >/dev/null 2>&1 || true
+          sudo rm -rf -- "$RUNNER_TEMP/bolt-drive"
