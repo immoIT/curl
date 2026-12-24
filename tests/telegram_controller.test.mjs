@@ -156,3 +156,24 @@ test('persistent 2x2 buttons; slash commands cannot execute',async()=>{
  assert.equal(adminMessage(msg(109,"/stopserver"),env),"help");
  assert.equal(adminMessage(msg(110,"/status"),env),"help");
 });
+
+test('Telegram responses only contain the public server URL, not GitHub Actions run URLs',async()=>{
+ const m=mock();
+ const start=await (await m.command(201,"Start Server")).json();
+ assert.doesNotMatch(start.text,/github\.com\/.*\/actions\/runs\//);
+ m.runs[0].status="in_progress";
+ const status=await (await m.command(202,"Server Status")).json();
+ assert.match(status.text,/Actions: in_progress/);
+ assert.doesNotMatch(status.text,/github\.com\/.*\/actions\/runs\//);
+ const link=await (await m.command(203,"Server Link")).json();
+ assert.equal(link.text,"https://tg.bsr-builds.workers.dev");
+ await m.controller.alarm();
+ assert(m.notices.every(text=>!text.includes("github.com/")));
+});
+
+test('Server Link does not require GitHub access',async()=>{
+ const m=mock();
+ globalThis.fetch=async()=>{throw new Error("Network unavailable")};
+ const link=await (await m.command(204,"Server Link")).json();
+ assert.equal(link.text,"https://tg.bsr-builds.workers.dev");
+});

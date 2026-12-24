@@ -28,12 +28,11 @@ const MENU = Object.freeze({
     one_time_keyboard:false,
     input_field_placeholder:"Choose a server action"
 });
-const HELP = "BOLT SERVER CONTROL\n\nStart Server: start a new 5-hour QA session.\nStop Server: stop the current run and disable recovery.\nServer Status: check health, run status and remaining time.\nServer Link: get the Worker and Actions links.\n\nOne automatic recovery per session; no restart after expiry.";
+const HELP = "BOLT SERVER CONTROL\n\nStart Server: start a new 5-hour QA session.\nStop Server: stop the current run and disable recovery.\nServer Status: check health, run status and remaining time.\nServer Link: get the server URL.\n\nOne automatic recovery per session; no restart after expiry.";
 
 class GitHubError extends Error {
     constructor(status) { super("GitHub API HTTP " + status); this.status = status; }
 }
-const runLink = id => "https://github.com/" + REPO + "/actions/runs/" + id;
 const safeId = x => Number.isSafeInteger(x) && x > 0;
 function eqSecret(a, b) {
     if (!a || !b || a.length !== b.length) return false;
@@ -209,7 +208,7 @@ export class BoltController {
         }
         const active=await activeRuns(this.env);
         if (active.length) {
-            await this.reply("A Bolt Server run is already active. Use Stop Server first if you want to replace it.\n"+runLink(active[0].id));
+            await this.reply("A Bolt Server run is already active. Use Stop Server first if you want to replace it.");
             return;
         }
         const now=Date.now();
@@ -240,7 +239,7 @@ export class BoltController {
             if (safeId(result?.workflow_run_id)) s.runId=result.workflow_run_id;
             await this.save(s);
             await this.reply((recovery?"Recovery requested (one retry).":"Bolt Server run requested.")+
-                "\nExpires: "+exactExpiry(s)+"\n"+WORKER+(s.runId?"\n"+runLink(s.runId):""));
+                "\nExpires: "+exactExpiry(s)+"\n"+WORKER);
         } catch (e) {
             if (e instanceof GitHubError && e.status>=400 && e.status<500 && ![408,429].includes(e.status)) {
                 await this.finish(s,"GitHub rejected the run (HTTP "+e.status+"). Use Server Status or check the Actions token.");
@@ -284,14 +283,12 @@ export class BoltController {
             (errors?"Could not cancel the active Bolt run. Use /status.":"No active Bolt Server run. Auto-recovery disabled."));
     }
     async status(linksOnly) {
-        const [runs,h]=await Promise.all([listRuns(this.env),linksOnly?Promise.resolve(null):health()]);
+        if (linksOnly) { await this.reply(WORKER); return; }
+        const [runs,h]=await Promise.all([listRuns(this.env),health()]);
         const latest=runs.find(r=>ACTIVE.has(r.status)) || runs[0];
-        let out=WORKER+(latest&&safeId(latest.id)?"\n"+runLink(latest.id):"");
-        if (!linksOnly) {
-            const s=await this.storage.get("session");
-            out="Worker: "+h+"\nActions: "+(latest?latest.status+(latest.conclusion?"/"+latest.conclusion:""):"no run")+
-                (s&&!s.ended?"\nRemaining: "+remaining(s)+"\nExpires: "+exactExpiry(s)+"\nRecovery: "+(s.attempts>1?"used":"available"):"")+"\n"+out;
-        }
+        const s=await this.storage.get("session");
+        const out="Worker: "+h+"\nActions: "+(latest?latest.status+(latest.conclusion?"/"+latest.conclusion:""):"no run")+
+                (s&&!s.ended?"\nRemaining: "+remaining(s)+"\nExpires: "+exactExpiry(s)+"\nRecovery: "+(s.attempts>1?"used":"available"):"")+"\n"+WORKER;
         await this.reply(out);
     }
     async alarm() {
@@ -334,7 +331,7 @@ export class BoltController {
                         await this.dispatch(s,true);
                         return;
                     }
-                    await this.finish(s,"Bolt run ended: "+(r.conclusion||"completed")+". No more automatic recovery.\n"+runLink(r.id));
+                    await this.finish(s,"Bolt run ended: "+(r.conclusion||"completed")+". No more automatic recovery.");
                     return;
                 }
                 if (s.recoveryPending) {
@@ -344,7 +341,7 @@ export class BoltController {
                 if (r.status==="in_progress") {
                     const h=await health();
                     if (h==="online") {
-                        if (!s.onlineSeen) await this.reply("Bolt Worker online.\n"+WORKER+"\n"+runLink(r.id));
+                        if (!s.onlineSeen) await this.reply("Bolt Worker online.\n"+WORKER);
                         s.onlineSeen=true;
                         s.badCount=0;
                     } else if (h==="offline" && s.onlineSeen) {
