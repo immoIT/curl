@@ -4,6 +4,14 @@ name: Bolt Server
 on:
   workflow_dispatch:
     inputs:
+      url_mode:
+        description: "Named Cloudflare Worker tg (stable URL) or direct Quick Tunnel"
+        type: choice
+        required: true
+        default: "worker-tg"
+        options:
+          - "worker-tg"
+          - "quick-tunnel"
       access_mode:
         description: "Public no-login exposes the server to anyone with the URL; email OTP is optional"
         type: choice
@@ -49,6 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
+      URL_MODE: ${{ inputs.url_mode }}
       ACCESS_MODE: ${{ inputs.access_mode }}
       PREVIEW_EMAIL: ${{ inputs.allowed_email || vars.PREVIEW_EMAIL }}
       PREVIEW_MINUTES: ${{ inputs.preview_minutes }}
@@ -59,6 +68,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "BOLT_QA_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+          case "$URL_MODE" in
+            worker-tg)
+              if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+                echo "::error::tg Worker deployment requires trusted main."
+                exit 1
+              fi
+              if [[ "$ACCESS_MODE" != "public-no-login" ]]; then
+                echo "::error::tg Worker mode is public; select quick-tunnel for email OTP."
+                exit 1
+              fi ;;
+            quick-tunnel) ;;
+            *) echo "::error::Unsupported URL mode"; exit 1 ;;
+          esac
           case "$ACCESS_MODE" in
             public-no-login)
               echo "::warning::Anyone with the Cloudflare URL can use the server. Production full-access allows real Drive file changes and deletion." ;;
@@ -137,9 +160,13 @@ jobs:
 
       - name: Start Bolt Server and Cloudflare URL
         shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ inputs.url_mode == 'worker-tg' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           cleanup() {
+            docker rm -f bolt-worker-gate >/dev/null 2>&1 || true
             docker rm -f curl_container >/dev/null 2>&1 || true
             sudo rm -rf -- "$RUNNER_TEMP/bolt-drive"
           }
@@ -188,6 +215,11 @@ jobs:
           curl -fsS --max-time 15 "http://127.0.0.1:5000/socket.io/?EIO=4&transport=polling" |
             python3 -c 'import sys,json; s=sys.stdin.read(); assert s.startswith("0") and json.loads(s[1:]).get("sid"); print("Socket.IO handshake verified")'
 
+          if [[ "$URL_MODE" == "worker-tg" ]]; then
+            bash scripts/bolt-worker-session.sh
+            exit $?
+          fi
+
           tunnel_args=(--url http://127.0.0.1:5000)
           if [[ "$ACCESS_MODE" == "email-otp" ]]; then
             tunnel_args+=(--allowed-mail "$PREVIEW_EMAIL")
@@ -212,5 +244,6 @@ jobs:
         if: always()
         shell: bash
         run: |
+          docker rm -f bolt-worker-gate >/dev/null 2>&1 || true
           docker rm -f curl_container >/dev/null 2>&1 || true
-          sudo rm -rf -- "$RUNNER_TEMP/bolt-drive"
+          sudo rm -rf -- "$RUNNER_TEMP/bolt-drive" "$RUNNER_TEMP/bolt-worker-session"
