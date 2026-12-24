@@ -1,5 +1,6 @@
 # Manual developer QA preview. Existing production deployment stays in ci.yml.
 name: Bolt Server
+run-name: "${{ inputs.controller_session_id != '' && format('Bolt Server QA {0}', inputs.controller_session_id) || 'Bolt Server' }}"
 
 on:
   workflow_dispatch:
@@ -33,6 +34,14 @@ on:
           - "production-read-only"
           - "production-full-access"
           - "test-empty"
+      controller_session_id:
+        description: "Telegram controller correlation ID (leave blank for manual runs)"
+        required: false
+        type: string
+      session_deadline_epoch:
+        description: "Telegram controller absolute session deadline (leave blank for manual runs)"
+        required: false
+        type: string
       preview_minutes:
         description: "Preview duration in minutes; total job is capped at 300"
         required: true
@@ -62,6 +71,8 @@ jobs:
       PREVIEW_EMAIL: ${{ inputs.allowed_email || vars.PREVIEW_EMAIL }}
       PREVIEW_MINUTES: ${{ inputs.preview_minutes }}
       LIBRARY_MODE: ${{ inputs.library_mode }}
+      BOLT_CONTROLLER_SESSION_ID: ${{ inputs.controller_session_id }}
+      BOLT_SESSION_DEADLINE_EPOCH: ${{ inputs.session_deadline_epoch }}
 
     steps:
       - name: Validate preview configuration
@@ -69,6 +80,18 @@ jobs:
         run: |
           set -euo pipefail
           echo "BOLT_QA_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+          if [[ -n "$BOLT_CONTROLLER_SESSION_ID" || -n "$BOLT_SESSION_DEADLINE_EPOCH" ]]; then
+            if [[ ! "$BOLT_CONTROLLER_SESSION_ID" =~ ^[a-f0-9]{32}-[12]$ || ! "$BOLT_SESSION_DEADLINE_EPOCH" =~ ^[1-9][0-9]{9}$ ]]; then
+              echo "::error::Invalid controller session inputs"; exit 1
+            fi
+            now="$(date +%s)"
+            if (( BOLT_SESSION_DEADLINE_EPOCH <= now + 60 || BOLT_SESSION_DEADLINE_EPOCH > now + 18000 )); then
+              echo "::error::Controller session has expired or exceeds five hours"; exit 1
+            fi
+            if [[ "$URL_MODE" != worker-tg || "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "::error::Controller session requires tg Worker on trusted main"; exit 1
+            fi
+          fi
           case "$URL_MODE" in
             worker-tg)
               if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
