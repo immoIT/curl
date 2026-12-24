@@ -1,0 +1,16 @@
+name = "tg-control"
+main = "controller.mjs"
+compatibility_date = "2026-09-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+BOLT_CONTROLLER_OWNER = "immoIT/curl:telegram-controller"
+
+[[durable_objects.bindings]]
+name = "CONTROLLER"
+class_name = "BoltController"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BoltController"]
