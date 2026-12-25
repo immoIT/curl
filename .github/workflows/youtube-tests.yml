@@ -20,3 +20,5 @@ jobs:
         run: |
           python3 -m py_compile youtube_support.py py/curl.py
           python3 -m unittest discover -s tests -p test_youtube_support.py -v
+      - name: Verify isolated OAuth metadata client
+        run: node --test tests/youtube_metadata.test.cjs

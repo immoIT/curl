@@ -134,5 +134,23 @@ class YoutubeRouteContractTests(unittest.TestCase):
         self.assertFalse(self.ns["youtube_download_task"]()["success"])
 
 
+class YoutubeMetadataViewTests(unittest.TestCase):
+    def test_metadata_view_is_isolated_and_no_store(self):
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "py" / "curl.py").read_text())
+        route = next(node for node in tree.body if getattr(node, "name", None) == "youtube_metadata_view")
+        route.decorator_list = []
+        render = Mock(return_value="metadata page")
+        response = SimpleNamespace(headers={})
+        namespace = {"Response": Mock(return_value=response), "render_template": render,
+                     "os": SimpleNamespace(environ={"BOLT_YOUTUBE_OAUTH_CLIENT_ID":"public-client-id"})}
+        exec(compile(ast.Module(body=[route],type_ignores=[]),"metadata_view","exec"),namespace)
+        self.assertIs(namespace["youtube_metadata_view"](),response)
+        render.assert_called_once_with("youtube_metadata.html",client_id="public-client-id")
+        self.assertEqual(response.headers["Cache-Control"],"no-store")
+        self.assertEqual(response.headers["Referrer-Policy"],"no-referrer")
+        self.assertIn("frame-ancestors 'none'",response.headers["Content-Security-Policy"])
+        self.assertIn("https://youtube.googleapis.com",response.headers["Content-Security-Policy"])
+
+
 if __name__ == "__main__":
     unittest.main()

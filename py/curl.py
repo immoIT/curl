@@ -1361,6 +1361,21 @@ def youtube_view():
     _bolt_diag.trace("BOLT_PY_PY_CURL_YOUTUBE_VIEW_CALL_01")
     logger.info("GET /youtube")
     return render_template('curl.html', active_view='youtube')
+@curl_bp.route("/youtube/metadata", methods=["GET"])
+def youtube_metadata_view():
+    response = Response(render_template("youtube_metadata.html",
+        client_id=os.environ.get("BOLT_YOUTUBE_OAUTH_CLIENT_ID", "")), mimetype="text/html")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; "
+        "style-src 'self' https://accounts.google.com/gsi/style; "
+        "connect-src https://accounts.google.com/gsi/ https://youtube.googleapis.com; "
+        "frame-src https://accounts.google.com/gsi/; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+    )
+    return response
+
 @curl_bp.route("/torrent", methods=["GET"])
 def torrent_view():
     _bolt_diag.trace("BOLT_PY_PY_CURL_TORRENT_VIEW_CALL_01")
