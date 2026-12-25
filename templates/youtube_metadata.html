@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bolt | Private YouTube metadata</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='youtube_metadata.css') }}">
+  <script src="https://accounts.google.com/gsi/client" defer></script>
+  <script src="{{ url_for('static', filename='youtube_metadata.js') }}" defer></script>
+</head>
+<body>
+<main>
+  <a href="/youtube">Back to Bolt</a>
+  <h1>Private YouTube metadata</h1>
+  <p>Sign in using your own Google account to retrieve video details. Your temporary read-only access token stays in this browser; Bolt does not receive or save it.</p>
+  <p>This uses the official YouTube Data API. It does not provide downloadable media, audio, or format sizes.</p>
+  <label for="client-id">OAuth web client ID</label>
+  <input id="client-id" value="{{ client_id }}" autocomplete="off" spellcheck="false" placeholder="Client ID ending in .apps.googleusercontent.com">
+  <p class="muted">Use a dedicated Google Cloud OAuth test project and add your account as its only test user. Never enter a password, client secret, or cookie.</p>
+  <div class="actions">
+    <button id="connect">Connect Google</button>
+    <button id="disconnect" disabled>Disconnect</button>
+  </div>
+  <p id="status" role="status" aria-live="polite">Not connected.</p>
+  <form id="details-form">
+    <label for="video-url">YouTube video URL or ID</label>
+    <input id="video-url" autocomplete="off" placeholder="https://www.youtube.com/watch?v=..." required>
+    <button id="fetch" type="submit" disabled>Fetch details</button>
+  </form>
+  <section id="details" hidden>
+    <h2 id="title"></h2>
+    <p id="channel"></p>
+    <p id="duration"></p>
+    <a id="original" target="_blank" rel="noopener noreferrer">Open on YouTube</a>
+  </section>
+  <p>For your own uploads, download through <a href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube Studio</a> and use an authorized file import into Bolt.</p>
+</main>
+</body>
+</html>
