@@ -1,4 +1,5 @@
-FROM python:3.11.9-slim
+FROM node:22-bookworm-slim AS youtube-runtime
+FROM python:3.11.9-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -12,10 +13,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=youtube-runtime /usr/local/bin/node /usr/local/bin/node
+RUN node --version
+
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -c "from importlib.metadata import version; print('yt-dlp', version('yt-dlp')); print('yt-dlp-ejs', version('yt-dlp-ejs'))"
 
 COPY . .
 RUN mkdir -p /app/downloads /app/data

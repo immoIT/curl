@@ -5,7 +5,7 @@ gunicorn
 python-socketio
 python-engineio
 psutil
-yt-dlp
+yt-dlp[default]
 google-api-python-client
 google-auth
 google-auth-httplib2
