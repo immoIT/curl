@@ -6,15 +6,22 @@ from urllib.parse import parse_qs, urlparse
 
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 _RESOLUTION = re.compile(r"([1-9][0-9]{1,3})p\Z")
-_MEDIA_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".ts"}
+_MEDIA_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".ts", ".m4a", ".mp3", ".opus", ".ogg", ".wav", ".flac"}
 
 
 def normalize_youtube_url(value):
     if not isinstance(value, str):
         raise ValueError("Enter a valid YouTube video URL.")
-    parsed = urlparse(value.strip())
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+    value = value.strip()
+    if not value or len(value) > 4096 or any(ord(ch) < 32 for ch in value):
+        raise ValueError("Enter a valid YouTube video URL.")
+    try:
+        parsed = urlparse(value)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Enter a valid YouTube video URL.") from None
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password or port is not None:
         raise ValueError("Enter a valid YouTube video URL.")
     segments = parsed.path.strip("/").split("/")
     if host in ("youtu.be", "www.youtu.be") and len(segments) == 1:
@@ -41,7 +48,19 @@ def resolution_height(resolution):
     return height
 
 
+AUDIO_ONLY = "Audio Only"
+
+
+def validate_quality(resolution):
+    if resolution == AUDIO_ONLY:
+        return resolution
+    resolution_height(resolution)
+    return resolution
+
+
 def format_selector(resolution):
+    if resolution == AUDIO_ONLY:
+        return "ba[ext=m4a]/ba/b"
     height = resolution_height(resolution)
     return (f"bv[height={height}][ext=mp4]+ba[ext=m4a]/"
             f"b[height={height}][ext=mp4]/"
@@ -102,6 +121,18 @@ def available_formats(info):
         size_label = (("~" if any(approx for _, approx in sizes) else "") +
                       f"{total / (1024 * 1024):.2f} MB") if all(size for size, _ in sizes) else "Unknown size"
         result.append({"res": f"{height}p", "size": size_label})
+    if audios or any(has_audio(f) and has_video(f) for f in formats):
+        # Combined streams can be converted to audio; do not label the combined
+        # file size as audio size. Only estimate from source audio bitrate.
+        chosen = best([f for f in audios if f.get("ext") == "m4a"]) or best(audios)
+        if chosen and chosen.get("ext") == "m4a":
+            size, approx = _size(chosen, duration)
+        else:
+            chosen = chosen or best([f for f in formats if has_audio(f) and has_video(f)])
+            abr = _number(chosen.get("abr"))
+            size, approx = (abr * 1000 * duration / 8, True) if abr and duration else (0, False)
+        label = (("~" if approx else "") + f"{size / (1024 * 1024):.2f} MB") if size else "Unknown size"
+        result.append({"res": AUDIO_ONLY, "size": label})
     return result
 
 
@@ -122,8 +153,9 @@ def public_error(error):
     return ("youtube_error", "YouTube request failed. Check the server diagnostics.")
 
 
-def final_media_file(directory, info):
+def final_media_file(directory, info, audio_only=False):
     root = os.path.realpath(directory)
+    extensions = {".m4a"} if audio_only else _MEDIA_EXTENSIONS - {".m4a", ".mp3", ".opus", ".ogg", ".wav", ".flac"}
     candidates = []
     for path in [info.get("filepath")] + [
             f.get("filepath") for f in (info.get("requested_downloads") or []) if isinstance(f, dict)]:
@@ -131,14 +163,15 @@ def final_media_file(directory, info):
             continue
         real = os.path.realpath(path)
         if (os.path.commonpath([root, real]) == root and os.path.isfile(real)
-                and os.path.splitext(real)[1].lower() in _MEDIA_EXTENSIONS):
+                and os.path.splitext(real)[1].lower() in extensions):
             candidates.append(real)
     files = sorted(set(candidates))
     if len(files) == 1:
         return files[0]
     if not files:
         files = [os.path.join(root, name) for name in os.listdir(root)
-                 if os.path.isfile(os.path.join(root, name)) and os.path.splitext(name)[1].lower() in _MEDIA_EXTENSIONS
+                 if os.path.isfile(os.path.join(root, name)) and not os.path.islink(os.path.join(root, name))
+                 and os.path.splitext(name)[1].lower() in extensions
                  and not re.search(r"\.f[^.]+\.[^.]+$", name)]
     if len(files) != 1:
         raise RuntimeError("Could not identify the completed video output")

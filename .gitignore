@@ -14,3 +14,4 @@ py/__pycache__/
 bolt_diagnostics.log*
 curl_bp.log.*
 __pycache__/
+data/youtube/

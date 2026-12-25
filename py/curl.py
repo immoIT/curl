@@ -1,6 +1,7 @@
 import diagnostics as _bolt_diag
 import preview_guard
 import youtube_support
+import youtube_queue
 # ============================================================================
 # IMPORTS & DEPENDENCIES
 # ============================================================================
@@ -202,6 +203,10 @@ _stream_adapter = HTTPAdapter(pool_connections=20, pool_maxsize=32)
 _stream_session.mount("https://", _stream_adapter)
 
 active_downloads = {}
+_youtube_lock = threading.RLock()
+_youtube_store_instance = None
+_youtube_executor = None
+_youtube_restored = False
 download_history = []
 subtitle_syncs = {}
 subtitle_sync_lock = threading.Lock()
@@ -438,6 +443,9 @@ def get_ydl_opts(is_download=False, resolution=None, output_dir=None, progress_h
             "merge_output_format": "mp4/mkv",
             "outtmpl": os.path.join(output_dir, "%(title).150B [%(id)s].%(ext)s"),
         })
+        if resolution == youtube_support.AUDIO_ONLY:
+            opts.pop("merge_output_format", None)
+            opts["postprocessors"] = [{"key":"FFmpegExtractAudio","preferredcodec":"m4a","preferredquality":"0"}]
         if progress_hook:
             opts["progress_hooks"] = [progress_hook]
     return opts
@@ -1382,7 +1390,7 @@ def fetch_info():
     data = request.get_json(silent=True) or {}
     try:
         url = youtube_support.normalize_youtube_url(data.get("url"))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, AttributeError):
         _operation_end("BOLT_TRANSFER_YOUTUBE_METADATA_INVALID_URL", started, "warning")
         return jsonify(success=False, error="Enter a valid single YouTube video URL.", error_code="invalid_url")
     try:
@@ -1409,19 +1417,140 @@ class YoutubeTransferCancelled(Exception):
     pass
 
 
+def _youtube_store():
+    global _youtube_store_instance
+    with _youtube_lock:
+        if _youtube_store_instance is None:
+            _youtube_store_instance = youtube_queue.YoutubeJobStore(
+                os.environ.get("BOLT_YOUTUBE_QUEUE_PATH", os.path.join("data", "youtube", "jobs.sqlite3")))
+        return _youtube_store_instance
+
+
+def _youtube_status(controller, speed):
+    payload = {"download_id": controller.download_id, "filename": "YouTube video",
+               "mode": "youtube", "phase": "downloading", "percentage": 0,
+               "speed": speed, "eta": "--", "downloaded": 0, "total_size": 0}
+    controller.last_status = payload
+    if socketio_instance:
+        socketio_instance.emit("download_progress", payload)
+
+
+def _youtube_controller(download_id, url, res, paused=False):
+    c = DownloadController(download_id, url, mode="youtube")
+    c.youtube_resolution = res
+    c.youtube_future = None
+    c.is_paused = paused
+    return c
+
+
+def _restore_youtube_queue():
+    global _youtube_restored
+    # No automatic replay across restarts. Pre-upload jobs can be explicitly
+    # resumed; uploading jobs are recorded separately for Drive review.
+    with _youtube_lock:
+        if _youtube_restored:
+            return
+        for job in _youtube_store().recover():
+            try:
+                url = youtube_support.normalize_youtube_url(job["url"])
+                res = youtube_support.validate_quality(job["quality"])
+            except (ValueError, TypeError):
+                _youtube_store().set_state(job["id"], "failed")
+                continue
+            c = _youtube_controller(job["id"], url, res, paused=True)
+            active_downloads[job["id"]] = c
+            _youtube_status(c, "Interrupted - resume to restart")
+        _youtube_restored = True
+
+
+def _submit_youtube_controller(controller):
+    global _youtube_executor
+    with _youtube_lock:
+        if controller.is_cancelled or controller.youtube_future is not None:
+            return
+        if _youtube_executor is None:
+            _youtube_executor = youtube_queue.DownloadPool(max_workers=youtube_queue.worker_limit())
+        _youtube_store().set_state(controller.download_id, "queued")
+        _youtube_status(controller, "Queued")
+        controller.youtube_future = _youtube_executor.submit(_youtube_task(controller))
+
+
+def _pause_youtube_controller(controller):
+    with _youtube_lock:
+        controller.is_paused = True
+        future = controller.youtube_future
+        if future is not None and future.cancel():
+            controller.youtube_future = None
+            _youtube_store().set_state(controller.download_id, "paused")
+            _youtube_status(controller, "Paused (in queue)")
+
+
+def _resume_youtube_controller(controller):
+    with _youtube_lock:
+        if controller.is_cancelled:
+            return
+        controller.is_paused = False
+        if controller.youtube_future is None:
+            _submit_youtube_controller(controller)
+
+
+def _cancel_youtube_controller(controller):
+    with _youtube_lock:
+        controller.is_cancelled = True
+        controller.is_paused = False
+        future = controller.youtube_future
+        if future is None or future.cancel():
+            _youtube_store().set_state(controller.download_id, "cancelled")
+            active_downloads.pop(controller.download_id, None)
+
+
+@curl_bp.route("/youtube/queue", methods=["GET"])
+def youtube_queue_status():
+    # Public status contains no source URLs or auth material.
+    if preview_guard.enabled():
+        return jsonify(success=True, jobs=[], concurrency=youtube_queue.worker_limit())
+    try:
+        return jsonify(success=True, jobs=_youtube_store().public_snapshot(), concurrency=youtube_queue.worker_limit())
+    except Exception:
+        _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_READ_FAILED", expected=False)
+        return jsonify(success=False, error="YouTube queue unavailable."), 503
+
+
 @curl_bp.route('/youtube/download_and_upload', methods=['POST'])
 def youtube_download_task():
     _bolt_diag.trace("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_CALL_01")
     data = request.get_json(silent=True) or {}
-    res = data.get("resolution")
     try:
         url = youtube_support.normalize_youtube_url(data.get("url"))
-        youtube_support.resolution_height(res)
-    except (ValueError, TypeError):
+        res = youtube_support.validate_quality(data.get("resolution"))
+    except (ValueError, TypeError, AttributeError):
         return jsonify(success=False, error="Invalid YouTube URL or resolution.")
     download_id = "yt_" + uuid.uuid4().hex
-    controller = DownloadController(download_id, url, mode="youtube")
-    active_downloads[download_id] = controller
+    with _youtube_lock:
+        try:
+            _youtube_store().add(download_id, url, res)
+        except youtube_queue.QueueFull:
+            return jsonify(success=False, error="YouTube queue is full.", error_code="queue_full")
+        except Exception:
+            _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_CREATE_FAILED", expected=False)
+            return jsonify(success=False, error="YouTube queue unavailable.", error_code="queue_unavailable")
+        controller = _youtube_controller(download_id, url, res)
+        active_downloads[download_id] = controller
+        try:
+            _submit_youtube_controller(controller)
+        except Exception:
+            active_downloads.pop(download_id, None)
+            try:
+                _youtube_store().set_state(download_id, "failed")
+            except Exception:
+                _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_STATE_WRITE_FAILED", expected=False)
+            _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_SUBMIT_FAILED", expected=False)
+            return jsonify(success=False, error="Could not start YouTube job.", error_code="queue_unavailable")
+    return jsonify(success=True, download_id=download_id)
+
+
+def _youtube_task(controller):
+    download_id, url, res = controller.download_id, controller.url, controller.youtube_resolution
 
     def notify_progress(phase, filename, percentage=0, speed="Starting", eta="--", downloaded=0, total_size=0):
         payload = {
@@ -1439,9 +1568,10 @@ def youtube_download_task():
         if controller.is_cancelled:
             raise YoutubeTransferCancelled()
 
-    notify_progress("downloading", "YouTube video", speed="Fetching video")
-
     def task():
+        keep_paused = False
+        outcome = "failed"
+        upload_started = False
         diag_started = _operation_start("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_STARTED")
         job_dir = None
         filename = "YouTube video"
@@ -1468,19 +1598,35 @@ def youtube_download_task():
                 last_emit = now
 
         try:
+            with _youtube_lock:
+                if controller.is_cancelled:
+                    raise YoutubeTransferCancelled()
+                if controller.is_paused:
+                    _youtube_store().set_state(download_id, "paused")
+                    controller.youtube_future = None
+                    keep_paused = True
+                    notify_progress("downloading", "YouTube video", speed="Paused (in queue)")
+                    return
+                _youtube_store().set_state(download_id, "running")
+            notify_progress("downloading", "YouTube video", speed="Fetching video")
             wait_for_resume()
             job_dir = tempfile.mkdtemp(prefix="youtube_", dir=DOWNLOAD_DIR)
             ydl_opts = get_ydl_opts(is_download=True, resolution=res, output_dir=job_dir, progress_hook=progress_hook)
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
             wait_for_resume()
-            filepath = youtube_support.final_media_file(job_dir, info)
+            filepath = youtube_support.final_media_file(job_dir, info, audio_only=(res == youtube_support.AUDIO_ONLY))
             filename = os.path.basename(filepath)
             controller.final_filename = filename
             total_size = os.path.getsize(filepath)
             if total_size <= 0:
                 raise RuntimeError("Empty video output")
             _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_COMPLETED", diag_started, bytes_transferred=total_size, total_bytes=total_size)
+            # Durable write BEFORE upload. A restarted upload must be reviewed rather
+            # than automatically duplicated into the production Drive library.
+            _youtube_store().set_state(download_id, "uploading")
+            upload_started = True
+            outcome = "upload_interrupted"
             notify_progress("uploading", filename, speed="Starting upload", total_size=total_size)
             upload_start_time = time.monotonic()
             last_upload_emit = 0
@@ -1518,9 +1664,11 @@ def youtube_download_task():
             if socketio_instance:
                 socketio_instance.emit("library_update")
                 socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
+            outcome = "completed"
             _operation_end("BOLT_TRANSFER_YOUTUBE_JOB_COMPLETED", diag_started, bytes_transferred=total_size)
         except Exception as e:
             if controller.is_cancelled or isinstance(e, YoutubeTransferCancelled):
+                outcome = "upload_interrupted" if upload_started else "cancelled"
                 _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_CANCELLED", diag_started)
             else:
                 _operation_failure("BOLT_TRANSFER_YOUTUBE_JOB_FAILED", diag_started)
@@ -1528,12 +1676,17 @@ def youtube_download_task():
                 if socketio_instance:
                     socketio_instance.emit("download_error", {"download_id": download_id, "error": message, "error_code": code})
         finally:
-            active_downloads.pop(download_id, None)
+            if not keep_paused:
+                with _youtube_lock:
+                    try:
+                        _youtube_store().set_state(download_id, outcome)
+                    except Exception:
+                        _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_STATE_WRITE_FAILED", expected=False)
+                    active_downloads.pop(download_id, None)
             if job_dir:
                 shutil.rmtree(job_dir, ignore_errors=True)
 
-    threading.Thread(target=task, daemon=True).start()
-    return jsonify(success=True, download_id=download_id)
+    return task
 
 
 @curl_bp.route("/detect_filename", methods=["POST"])
@@ -5245,7 +5398,7 @@ def register_socket_events(socketio):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_REQUEST_ACTIVE_DOWNLOADS_CALL_01")
         logger.info("request_active_downloads")
         if active_downloads:
-            for did, c in active_downloads.items():
+            for did, c in list(active_downloads.items()):
                 if not c.is_cancelled:
                     status = c.last_status
                     if not status:
@@ -5268,6 +5421,10 @@ def register_socket_events(socketio):
     if preview_guard.enabled():
         # Register only connect/read-only status handlers in the QA server.
         return
+    try:
+        _restore_youtube_queue()
+    except Exception:
+        _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_RESTORE_FAILED", expected=False)
     @socketio.on('start_download')
     def handle_start(data):
         _bolt_diag.trace("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_START_CALL_01")
@@ -5293,7 +5450,14 @@ def register_socket_events(socketio):
         did = data.get('download_id')
         logger.info("pause_download")
         if did in active_downloads:
-            active_downloads[did].is_paused = True
+            c = active_downloads[did]
+            if c.mode == 'youtube':
+                try:
+                    _pause_youtube_controller(c)
+                except Exception:
+                    _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_PAUSE_FAILED", expected=False)
+            else:
+                c.is_paused = True
             emit('download_paused', {'download_id': did, 'silent': False})
     @socketio.on('resume_download')
     def handle_resume(data):
@@ -5302,11 +5466,15 @@ def register_socket_events(socketio):
         logger.info("resume_download")
         if did in active_downloads:
             c = active_downloads[did]
+            if c.mode == 'youtube':
+                try:
+                    _resume_youtube_controller(c)
+                except Exception:
+                    _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_RESUME_FAILED", expected=False)
+                    emit("download_error", {"download_id": did, "error": "Could not resume YouTube job."})
+                return
             c.is_paused = False
             c.active_run_id = str(uuid.uuid4())
-            if c.mode == 'youtube':
-                # The existing worker resumes via its pause flag; never start a direct HTTP download.
-                return
             if c.mode == 'torrent':
                 threading.Thread(target=torrent_download_task, args=(did, c.url, socketio), daemon=True).start()
             elif c.mode == 'zip':
@@ -5320,6 +5488,12 @@ def register_socket_events(socketio):
         logger.info("cancel_download")
         if did in active_downloads:
             c = active_downloads[did]
+            if c.mode == 'youtube':
+                try:
+                    _cancel_youtube_controller(c)
+                except Exception:
+                    _bolt_diag.exception("BOLT_YOUTUBE_QUEUE_CANCEL_FAILED", expected=False)
+                return
             was_paused = bool(getattr(c, 'is_paused', False))
             c.is_cancelled = True
             c.is_paused = False
