@@ -1,5 +1,6 @@
 import diagnostics as _bolt_diag
 import preview_guard
+import youtube_support
 # ============================================================================
 # IMPORTS & DEPENDENCIES
 # ============================================================================
@@ -409,31 +410,38 @@ if not os.path.exists(DOWNLOAD_DIR):
     except Exception:
         _bolt_diag.exception("BOLT_PY_PY_CURL_MODULE_EXC_01", expected=False)
         pass
-VIDEO_FORMATS = {"360p": "134", "480p": "135", "720p": "136", "1080p": "137"}
-
-
 # ============================================================================
 # YOUTUBE / YT-DLP CONFIGURATION & FILE METADATA
 # ============================================================================
 
-def get_ydl_opts(is_download=False, res_id=None):
+def get_ydl_opts(is_download=False, resolution=None, output_dir=None, progress_hook=None):
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_YDL_OPTS_CALL_01")
     opts = {
         "quiet": True,
         "no_warnings": True,
-        "source_address": "0.0.0.0",
         "cachedir": False,
-        "headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        "noplaylist": True,
+        "socket_timeout": 15,
+        "retries": 2,
+        "extractor_retries": 1,
     }
+    # Use the packaged, supported runtime when installed. No remote scripts,
+    # browser impersonation, or verification workarounds are configured.
+    node = shutil.which("node")
+    if node:
+        opts["js_runtimes"] = {"node": {"path": node}}
     if os.path.exists(COOKIES_FILE):
-        opts['cookiefile'] = COOKIES_FILE
+        opts["cookiefile"] = COOKIES_FILE
     if is_download:
         opts.update({
-            "format": f"{res_id}+bestaudio/best",
-            "merge_output_format": "mp4",
-            "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title)s - %(format_note)s.%(ext)s"),
+            "format": youtube_support.format_selector(resolution),
+            "merge_output_format": "mp4/mkv",
+            "outtmpl": os.path.join(output_dir, "%(title).150B [%(id)s].%(ext)s"),
         })
+        if progress_hook:
+            opts["progress_hooks"] = [progress_hook]
     return opts
+
 def get_file_metadata(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_FILE_METADATA_CALL_01")
     diag_started = _operation_start("BOLT_DRIVE_METADATA_LOOKUP_STARTED")
@@ -1368,143 +1376,166 @@ def healthz():
 # ============================================================================
 
 @curl_bp.route('/youtube/fetch_info', methods=['POST'])
-
 def fetch_info():
     _bolt_diag.trace("BOLT_PY_PY_CURL_FETCH_INFO_CALL_01")
-    data = request.get_json()
-    url = data.get('url')
-    logger.info("youtube/fetch_info")
+    started = _operation_start("BOLT_TRANSFER_YOUTUBE_METADATA_STARTED")
+    data = request.get_json(silent=True) or {}
+    try:
+        url = youtube_support.normalize_youtube_url(data.get("url"))
+    except (ValueError, TypeError):
+        _operation_end("BOLT_TRANSFER_YOUTUBE_METADATA_INVALID_URL", started, "warning")
+        return jsonify(success=False, error="Enter a valid single YouTube video URL.", error_code="invalid_url")
     try:
         with yt_dlp.YoutubeDL(get_ydl_opts()) as ydl:
             info = ydl.extract_info(url, download=False)
-            duration = info.get("duration", 0)
-            audio_formats = [f for f in info.get("formats", []) if f.get("acodec") != "none" and f.get("abr")]
-            best_audio = max(audio_formats, key=lambda x: x["abr"], default=None)
-            audio_size = (best_audio["abr"] * 1000 * duration) / 8 if best_audio else 0
-            available = []
-            for res, vid_id in VIDEO_FORMATS.items():
-                v_fmt = next((f for f in info.get("formats", []) if f.get("format_id") == vid_id), None)
-                if v_fmt:
-                    v_size = v_fmt.get("filesize") or v_fmt.get("filesize_approx") or 0
-                    if v_size > 0:
-                        total_mb = round((v_size + audio_size) / (1024 * 1024), 2)
-                        available.append({"res": res, "size": f"{total_mb} MB"})
-            logger.info("youtube/fetch_info success")
-            return jsonify({
-                'success': True,
-                'title': info.get("title"),
-                'thumbnail': info.get("thumbnail"),
-                'duration': time.strftime('%H:%M:%S', time.gmtime(duration)),
-                'formats': available
-            })
+        if not info or info.get("_type") == "playlist" or info.get("is_live"):
+            _operation_end("BOLT_TRANSFER_YOUTUBE_METADATA_UNAVAILABLE", started, "warning")
+            return jsonify(success=False, error="Only completed, single videos are supported.", error_code="unsupported_video")
+        formats = youtube_support.available_formats(info)
+        duration = info.get("duration") or 0
+        _operation_end("BOLT_TRANSFER_YOUTUBE_METADATA_COMPLETED", started, item_count=len(formats))
+        if not formats:
+            return jsonify(success=False, error="No playable video formats with audio were returned by YouTube.", error_code="format_unavailable")
+        return jsonify(success=True, title=info.get("title") or "Video",
+                       thumbnail=info.get("thumbnail"), duration=time.strftime("%H:%M:%S", time.gmtime(duration)),
+                       formats=formats)
     except Exception as e:
-        _bolt_diag.exception("BOLT_PY_PY_CURL_FETCH_INFO_EXC_01", expected=False)
-        _bolt_diag.exception("BOLT_PY_PY_CURL_FETCH_INFO_ERR_01")
-        logger.error("youtube/fetch_info failed (see structured diagnostics)")
-        _bolt_diag.event("BOLT_PY_PY_CURL_FETCH_INFO_RESPONSE_01", "warning")
-        return jsonify({'success': False, 'error': str(e)})
+        _operation_failure("BOLT_TRANSFER_YOUTUBE_METADATA_FAILED", started)
+        code, message = youtube_support.public_error(e)
+        return jsonify(success=False, error=message, error_code=code)
+
+
+class YoutubeTransferCancelled(Exception):
+    pass
+
+
 @curl_bp.route('/youtube/download_and_upload', methods=['POST'])
 def youtube_download_task():
     _bolt_diag.trace("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_CALL_01")
-    data = request.get_json()
-    url = data.get('url')
-    res = data.get('resolution')
-    if not url or not res:
-        _bolt_diag.event("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_ERR_01", "warning")
-        logger.warning("youtube_download_task: missing url or resolution")
-        return jsonify(success=False, error="Invalid request")
-    download_id = f"yt_{int(time.time())}"
-    logger.info("youtube_download_task: download_id")
-    active_downloads[download_id] = DownloadController(download_id, url)
+    data = request.get_json(silent=True) or {}
+    res = data.get("resolution")
+    try:
+        url = youtube_support.normalize_youtube_url(data.get("url"))
+        youtube_support.resolution_height(res)
+    except (ValueError, TypeError):
+        return jsonify(success=False, error="Invalid YouTube URL or resolution.")
+    download_id = "yt_" + uuid.uuid4().hex
+    controller = DownloadController(download_id, url, mode="youtube")
+    active_downloads[download_id] = controller
+
+    def notify_progress(phase, filename, percentage=0, speed="Starting", eta="--", downloaded=0, total_size=0):
+        payload = {
+            "download_id": download_id, "filename": filename, "mode": "youtube", "phase": phase,
+            "percentage": max(0, min(100, percentage)), "speed": speed, "eta": eta,
+            "downloaded": downloaded, "total_size": total_size
+        }
+        controller.last_status = payload
+        if socketio_instance:
+            socketio_instance.emit("download_progress", payload)
+
+    def wait_for_resume():
+        while controller.is_paused and not controller.is_cancelled:
+            time.sleep(0.2)
+        if controller.is_cancelled:
+            raise YoutubeTransferCancelled()
+
+    notify_progress("downloading", "YouTube video", speed="Fetching video")
+
     def task():
-        _bolt_diag.trace("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_CALL_01")
         diag_started = _operation_start("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_STARTED")
-        filepath = None
+        job_dir = None
+        filename = "YouTube video"
+        last_emit = 0.0
+
+        def progress_hook(status):
+            nonlocal filename, last_emit
+            wait_for_resume()
+            info = status.get("info_dict") or {}
+            filename = info.get("title") or filename
+            now = time.monotonic()
+            if status.get("status") == "finished":
+                notify_progress("downloading", filename, percentage=100, speed="Processing media")
+            elif status.get("status") == "downloading" and now - last_emit >= 0.5:
+                size = status.get("total_bytes") or status.get("total_bytes_estimate") or 0
+                received = status.get("downloaded_bytes") or 0
+                speed = status.get("speed") or 0
+                eta = status.get("eta")
+                notify_progress("downloading", filename,
+                                percentage=received * 100.0 / size if size else 0,
+                                speed=format_speed(speed) if speed else "Downloading",
+                                eta=format_time(eta) if eta is not None else "--",
+                                downloaded=received, total_size=size)
+                last_emit = now
+
         try:
-            ydl_opts = get_ydl_opts(is_download=True, res_id=VIDEO_FORMATS[res])
-            if active_downloads[download_id].is_cancelled:
-                _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_CANCELLED", diag_started)
-                return
+            wait_for_resume()
+            job_dir = tempfile.mkdtemp(prefix="youtube_", dir=DOWNLOAD_DIR)
+            ydl_opts = get_ydl_opts(is_download=True, resolution=res, output_dir=job_dir, progress_hook=progress_hook)
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
-                filepath = ydl.prepare_filename(info)
-                filename = os.path.basename(filepath)
+            wait_for_resume()
+            filepath = youtube_support.final_media_file(job_dir, info)
+            filename = os.path.basename(filepath)
+            controller.final_filename = filename
             total_size = os.path.getsize(filepath)
-            if active_downloads[download_id].is_cancelled:
-                _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_CANCELLED", diag_started, "info", bytes_transferred=total_size)
-                if os.path.exists(filepath): os.remove(filepath)
-                return
-            _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_COMPLETED", diag_started, "info", bytes_transferred=total_size, total_bytes=total_size)
-            if socketio_instance:
-                socketio_instance.emit("download_progress", {
-                    "download_id": download_id, "filename": filename, "mode": "direct", "phase": "uploading",
-                    "percentage": 0, "speed": "Starting upload...", "eta": "--", "downloaded": 0, "total_size": total_size
-                })
-            upload_start_time = time.time()
+            if total_size <= 0:
+                raise RuntimeError("Empty video output")
+            _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_COMPLETED", diag_started, bytes_transferred=total_size, total_bytes=total_size)
+            notify_progress("uploading", filename, speed="Starting upload", total_size=total_size)
+            upload_start_time = time.monotonic()
             last_upload_emit = 0
+
             def upload_callback(status):
-                _bolt_diag.trace("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_UPLOAD_CALLBACK_CALL_01")
                 nonlocal last_upload_emit
-                now = time.time()
+                wait_for_resume()
+                now = time.monotonic()
                 if now - last_upload_emit >= 0.5:
                     progress_bytes = int(status.progress() * total_size)
-                    elapsed = now - upload_start_time
-                    up_speed = progress_bytes / max(elapsed, 0.1)
-                    status_payload = {
-                        "download_id": download_id,
-                        "filename": filename,
-                        "phase": "uploading",
-                        "percentage": status.progress() * 100,
-                        "speed": format_speed(up_speed),
-                        "eta": format_time((total_size - progress_bytes) / up_speed if up_speed > 0 else 0),
-                        "downloaded": progress_bytes,
-                        "total_size": total_size
-                    }
-                    if socketio_instance:
-                        socketio_instance.emit("download_progress", status_payload)
+                    speed = progress_bytes / max(now - upload_start_time, 0.1)
+                    notify_progress("uploading", filename,
+                                    percentage=status.progress() * 100,
+                                    speed=format_speed(speed),
+                                    eta=format_time((total_size - progress_bytes) / speed if speed > 0 else 0),
+                                    downloaded=progress_bytes, total_size=total_size)
                     last_upload_emit = now
+
             drive_file = upload_file_to_drive(filepath, filename, download_id, progress_callback=upload_callback)
-            if drive_file:
-                global download_history
-                parent_folder_id = drive_file.get('folder_id')
-                new_entry = {
-                    "name": filename,
-                    "size": total_size,
-                    "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                    "gdrive_id": drive_file.get("id"),
-                    "gdrive_link": drive_file.get("webViewLink"),
-                    "folder_id": parent_folder_id,
-                    "is_folder": False,
-                    "storage": "drive",
-                    "has_audio": False,
-                    "audio_langs": []
-                }
-                download_history.append(new_entry)
-                sync_history_to_drive()
-                if os.path.exists(filepath): os.remove(filepath)
+            if not drive_file:
+                if controller.is_cancelled:
+                    raise YoutubeTransferCancelled()
+                _operation_end("BOLT_TRANSFER_YOUTUBE_UPLOAD_FAILED", diag_started, "error")
                 if socketio_instance:
-                    socketio_instance.emit('library_update')
-                    socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
-                _operation_end("BOLT_TRANSFER_YOUTUBE_JOB_COMPLETED", diag_started, "info", bytes_transferred=total_size)
-                logger.info("youtube_download_task completed")
-            else:
-                 _operation_end("BOLT_TRANSFER_YOUTUBE_UPLOAD_FAILED", diag_started, "error")
-                 if socketio_instance:
-                    socketio_instance.emit("download_error", {"download_id": download_id, "error": "Upload cancelled or failed"})
-                 _bolt_diag.event("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_ERR_01", "error")
-                 logger.error("youtube_download_task upload failed (see structured diagnostics)")
-            active_downloads.pop(download_id, None)
-        except Exception as e:
-            _operation_failure("BOLT_TRANSFER_YOUTUBE_JOB_FAILED", diag_started)
-            _bolt_diag.exception("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_EXC_01", expected=False)
-            _bolt_diag.exception("BOLT_PY_PY_CURL_YOUTUBE_DOWNLOAD_TASK_TASK_ERR_02")
-            logger.error("youtube_download_task error (see structured diagnostics)")
-            if filepath and os.path.exists(filepath): os.remove(filepath)
+                    socketio_instance.emit("download_error", {"download_id": download_id, "error": "Google Drive upload failed."})
+                return
+            global download_history
+            download_history.append({
+                "name": filename, "size": total_size, "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "gdrive_id": drive_file.get("id"), "gdrive_link": drive_file.get("webViewLink"),
+                "folder_id": drive_file.get("folder_id"), "is_folder": False, "storage": "drive",
+                "has_audio": False, "audio_langs": []
+            })
+            sync_history_to_drive()
             if socketio_instance:
-                socketio_instance.emit("download_error", {"download_id": download_id, "error": str(e)})
+                socketio_instance.emit("library_update")
+                socketio_instance.emit("download_complete", {"download_id": download_id, "filename": filename})
+            _operation_end("BOLT_TRANSFER_YOUTUBE_JOB_COMPLETED", diag_started, bytes_transferred=total_size)
+        except Exception as e:
+            if controller.is_cancelled or isinstance(e, YoutubeTransferCancelled):
+                _operation_end("BOLT_TRANSFER_YOUTUBE_DOWNLOAD_CANCELLED", diag_started)
+            else:
+                _operation_failure("BOLT_TRANSFER_YOUTUBE_JOB_FAILED", diag_started)
+                code, message = youtube_support.public_error(e)
+                if socketio_instance:
+                    socketio_instance.emit("download_error", {"download_id": download_id, "error": message, "error_code": code})
+        finally:
             active_downloads.pop(download_id, None)
+            if job_dir:
+                shutil.rmtree(job_dir, ignore_errors=True)
+
     threading.Thread(target=task, daemon=True).start()
-    return jsonify(success=True)
+    return jsonify(success=True, download_id=download_id)
+
+
 @curl_bp.route("/detect_filename", methods=["POST"])
 
 # ============================================================================
@@ -5273,6 +5304,9 @@ def register_socket_events(socketio):
             c = active_downloads[did]
             c.is_paused = False
             c.active_run_id = str(uuid.uuid4())
+            if c.mode == 'youtube':
+                # The existing worker resumes via its pause flag; never start a direct HTTP download.
+                return
             if c.mode == 'torrent':
                 threading.Thread(target=torrent_download_task, args=(did, c.url, socketio), daemon=True).start()
             elif c.mode == 'zip':

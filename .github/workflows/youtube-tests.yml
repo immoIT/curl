@@ -1,0 +1,22 @@
+name: YouTube route tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["fix/youtube-format-download"]
+
+permissions:
+  contents: read
+
+jobs:
+  youtube-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify source and mocked YouTube routes
+        run: |
+          python3 -m py_compile youtube_support.py py/curl.py
+          python3 -m unittest discover -s tests -p test_youtube_support.py -v
