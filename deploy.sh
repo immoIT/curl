@@ -185,6 +185,7 @@ sudo docker create \
     -e PORT="$APP_PORT" \
     -e SECRET_KEY="$SECRET_KEY" \
     -p "$APP_PORT:$APP_PORT" \
+    --mount type=volume,source=bolt-youtube-queue,target=/app/data/youtube \
     curl-app
 
 # Resolve the container's working directory (defaults to /app if unset)
