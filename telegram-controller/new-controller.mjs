@@ -5,7 +5,7 @@
 const REPO = "mitv97321-glitch/curl";
 const WORKFLOW = "server.yml";
 const API = "https://api.github.com/repos/" + REPO + "/actions";
-const WORKER = "https://tg-mitv97321.bsr-builds.workers.dev";
+const WORKER = "https://tg-mitv97321.mitv97321.workers.dev";
 const MAX_MS = 5 * 60 * 60 * 1000;
 const INTERVAL = 2 * 60 * 1000;
 const MIN_RECOVERY_MS = 15 * 60 * 1000;

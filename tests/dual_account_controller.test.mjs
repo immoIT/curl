@@ -30,7 +30,7 @@ test('new account dispatch uses only its scoped token and isolated worker; no ol
  globalThis.fetch=async(url,init={})=>{
    const u=new URL(url);
    if(u.hostname==='api.telegram.org')return Response.json({ok:true,result:{message_id:55}});
-   if(u.hostname==='tg-mitv97321.bsr-builds.workers.dev')return Response.json({status:'ok'});
+   if(u.hostname==='tg-mitv97321.mitv97321.workers.dev')return Response.json({status:'ok'});
    assert.equal(u.hostname,'api.github.com');
    assert.ok(u.pathname.startsWith('/repos/mitv97321-glitch/curl/actions/'));
    assert.equal(init.headers.Authorization,'Bearer '+env.BOLT_NEW_GITHUB_TOKEN);
