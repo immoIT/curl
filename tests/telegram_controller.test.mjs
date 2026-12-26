@@ -170,7 +170,8 @@ test('full-width native button rows, no title/subtitle; plain text cannot execut
   [{text:"Start Server",callback_data:"bolt:start",style:"success"}],
   [{text:"Stop Server",callback_data:"bolt:stop",style:"danger"}],
   [{text:"Server Status",callback_data:"bolt:status",style:"primary"}],
-  [{text:"Server Link",callback_data:"bolt:link"}]
+  [{text:"Server Link",callback_data:"bolt:link"}],
+    [{text:"New Account (mitv97321)",callback_data:"bolt2:open",style:"primary"}]
  ]);
  assert.equal("keyboard" in m.menus[0].reply_markup,false);
  assert.equal(adminMessage(msg(111,"Start Server"),env),"ignore");

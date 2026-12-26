@@ -2,6 +2,8 @@
  * Private Telegram controller for a single, explicitly started Bolt QA session.
  * No endless restarts, no production deployment, no arbitrary GitHub commands.
  */
+import newControllerWorker, {BoltController as NewControllerBase} from "./new-controller.mjs";
+
 const REPO = "immoIT/curl";
 const WORKFLOW = "server.yml";
 const API = "https://api.github.com/repos/" + REPO + "/actions";
@@ -30,7 +32,8 @@ const CONTROLS=[
     [button("Start Server","bolt:start","success")],
     [button("Stop Server","bolt:stop","danger")],
     [button("Server Status","bolt:status","primary")],
-    [button("Server Link","bolt:link")]
+    [button("Server Link","bolt:link")],
+    [button("New Account (mitv97321)","bolt2:open","primary")]
 ];
 const BACK=button("Back","bolt:home","primary");
 const MENU={inline_keyboard:CONTROLS};
@@ -173,6 +176,14 @@ export default {
         if (!eqSecret(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET)) { console.warn("BOLT_TG_WEBHOOK_AUTH_FAILED"); return new Response("Forbidden",{status:403}); }
         let update;
         try { update=await request.json(); } catch (_) { return new Response("Bad request",{status:400}); }
+        // Distinct callbacks and commands are handed to the new controller only.
+        // Its own admin/secret checks and durable state are independent.
+        if (path==="/telegram" && (typeof update?.callback_query?.data==="string" && update.callback_query.data.startsWith("bolt2:") ||
+            typeof update?.message?.text==="string" && /^\/newbolt(?:@[A-Za-z0-9_]+)?(?:\s.*)?$/i.test(update.message.text.trim()))) {
+            if (!env.NEW_CONTROLLER || !env.BOLT_NEW_GITHUB_TOKEN) return new Response("New account is not configured",{status:503});
+            return newControllerWorker.fetch(new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify(update)}),
+                {...env,CONTROLLER:env.NEW_CONTROLLER,BOLT_GITHUB_TOKEN:env.BOLT_NEW_GITHUB_TOKEN});
+        }
         if (path==="/panel") {
             if (String(update.admin_id)!==String(env.TELEGRAM_ADMIN_ID) ||
                 !["get","set"].includes(update.action) || (update.action==="set" && !safeId(update.message_id)))
@@ -568,3 +579,8 @@ export class BoltController {
     }
 }
 export {adminMessage,canRecover,eqSecret,health};
+
+// Separate durable-object class/binding, no old session or state migration.
+export class BoltNewController extends NewControllerBase {
+    constructor(state,env) {super(state,{...env,BOLT_GITHUB_TOKEN:env.BOLT_NEW_GITHUB_TOKEN});}
+}

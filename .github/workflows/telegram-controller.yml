@@ -27,6 +27,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
           BOLT_GITHUB_TOKEN: ${{ secrets.BOLT_GITHUB_TOKEN }}
+          BOLT_NEW_GITHUB_TOKEN: ${{ secrets.BOLT_NEW_GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           umask 077

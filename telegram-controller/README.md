@@ -47,3 +47,6 @@ except Exception:
 The bot control itself is private, but the selected tg Worker remains public and full-access as before. Do not share the stable server URL with people who should not access the real Drive library.
 
 Reference: [Telegram Bot API](https://core.telegram.org/bots/api), [GitHub workflow dispatch](https://docs.github.com/en/rest/actions/workflows), [GitHub Actions usage terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features), [Cloudflare Durable Object alarms](https://developers.cloudflare.com/durable-objects/api/alarms/).
+
+## New account control
+The existing bot can open a separate new-account panel via **New Account (mitv97321)** or /newbolt. Each account has separate durable storage, GitHub API token and Worker URL. Configure the original controller repository's encrypted BOLT_NEW_GITHUB_TOKEN with Actions read/write access only to mitv97321-glitch/curl. New-account dispatch uses the isolated library until its own production access is explicitly configured; old controls remain unchanged.

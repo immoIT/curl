@@ -16,6 +16,7 @@ CONTROLLER = "tg-control"
 OWNER = "immoIT/curl:telegram-controller"
 WEBHOOK = "https://tg-control.bsr-builds.workers.dev/telegram"
 GITHUB = "https://api.github.com/repos/immoIT/curl/actions/workflows/server.yml"
+GITHUB_NEW = "https://api.github.com/repos/mitv97321-glitch/curl/actions/workflows/server.yml"
 
 class SetupError(RuntimeError):
     pass
@@ -75,6 +76,7 @@ def prepare(path):
     admin=os.environ.get("TELEGRAM_ADMIN_ID","")
     github=os.environ.get("BOLT_GITHUB_TOKEN","")
     cf=os.environ.get("CLOUDFLARE_API_TOKEN","")
+    github_new=os.environ.get("BOLT_NEW_GITHUB_TOKEN","")
     if not re.fullmatch(r"\d+:[A-Za-z0-9_-]{20,}",bot):
         raise SetupError("TELEGRAM_BOT_TOKEN is missing or invalid")
     if not re.fullmatch(r"[1-9][0-9]{4,19}",admin) or int(admin) > 2**53-1:
@@ -86,6 +88,12 @@ def prepare(path):
                                     "X-GitHub-Api-Version":"2026-03-10","User-Agent":"Bolt-Telegram-Controller"})
     if gh.get("name")!="Bolt Server" or gh.get("state")!="active":
         raise SetupError("GitHub token could not verify the active Bolt Server workflow")
+    if not github_new:
+        raise SetupError("New account repository-scoped BOLT_NEW_GITHUB_TOKEN is required")
+    new_gh=request_json(GITHUB_NEW, headers={"Authorization":"Bearer "+github_new,"Accept":"application/vnd.github+json",
+                                     "X-GitHub-Api-Version":"2026-03-10","User-Agent":"Bolt-Telegram-Controller"})
+    if new_gh.get("name")!="Bolt Server" or new_gh.get("state")!="active":
+        raise SetupError("New account token could not verify the active Bolt Server workflow")
     bot_user=telegram(bot,"getMe")
     if not bot_user.get("is_bot"):
         raise SetupError("Telegram token did not identify a bot")
@@ -94,7 +102,7 @@ def prepare(path):
     check_worker(account,cf)
     secret=secrets.token_urlsafe(32)
     print("::add-mask::"+secret,file=sys.stderr)
-    data={"TELEGRAM_BOT_TOKEN":bot,"TELEGRAM_ADMIN_ID":admin,"BOLT_GITHUB_TOKEN":github,"TELEGRAM_WEBHOOK_SECRET":secret}
+    data={"TELEGRAM_BOT_TOKEN":bot,"TELEGRAM_ADMIN_ID":admin,"BOLT_GITHUB_TOKEN":github,"BOLT_NEW_GITHUB_TOKEN":github_new,"TELEGRAM_WEBHOOK_SECRET":secret}
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,"w") as f:
         json.dump(data,f)
@@ -142,7 +150,8 @@ def register(path):
     buttons=[[{"text":"Start Server","callback_data":"bolt:start","style":"success"}],
              [{"text":"Stop Server","callback_data":"bolt:stop","style":"danger"}],
              [{"text":"Server Status","callback_data":"bolt:status","style":"primary"}],
-             [{"text":"Server Link","callback_data":"bolt:link"}]]
+             [{"text":"Server Link","callback_data":"bolt:link"}],
+             [{"text":"New Account (mitv97321)","callback_data":"bolt2:open","style":"primary"}]]
     keyboard={"inline_keyboard":buttons}
     previous_panel_id=current.get("message_id")
     # A previous panel can be invisible after a user clears history for themselves.
