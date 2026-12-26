@@ -1,6 +1,7 @@
 import diagnostics as _bolt_diag
 import preview_guard
 import youtube_support
+import drive_stream_transport
 # ============================================================================
 # IMPORTS & DEPENDENCIES
 # ============================================================================
@@ -8,7 +9,6 @@ import youtube_support
 from flask import Blueprint, request, render_template, jsonify, Response, stream_with_context, send_file
 from flask_socketio import emit
 import requests
-from requests.adapters import HTTPAdapter
 import os
 import uuid
 import time
@@ -197,9 +197,6 @@ def get_stream_config():
 _metadata_cache = {}
 _metadata_cache_lock = threading.Lock()
 
-_stream_session = requests.Session()
-_stream_adapter = HTTPAdapter(pool_connections=20, pool_maxsize=32)
-_stream_session.mount("https://", _stream_adapter)
 
 active_downloads = {}
 download_history = []
@@ -2155,7 +2152,7 @@ def _open_upstream(file_id, headers, cfg=None):
     _bolt_diag.event("BOLT_DRIVE_UPSTREAM_CONNECT_STARTED", "debug")
     cfg = cfg or get_stream_config()
     try:
-        response = _stream_session.get(
+        response = drive_stream_transport.open_drive_media(
             _drive_media_url(file_id),
             headers=headers,
             stream=True,
@@ -2166,6 +2163,10 @@ def _open_upstream(file_id, headers, cfg=None):
         return response
     except requests.RequestException as e:
         _operation_failure("BOLT_DRIVE_UPSTREAM_CONNECT_FAILED", diag_started)
+        if isinstance(e, requests.exceptions.SSLError):
+            category = drive_stream_transport.tls_error_category(e)
+            _bolt_diag.event("BOLT_DRIVE_UPSTREAM_TLS_" + category, "warning",
+                             duration_ms=(time.monotonic() - diag_started) * 1000)
         _bolt_diag.exception("BOLT_PY_PY_CURL_OPEN_UPSTREAM_EXC_01", expected=False)
         _bolt_diag.event("BOLT_PY_PY_CURL_OPEN_UPSTREAM_ERR_01", "error")
         logger.error("stream_drive upstream connect failed (see structured diagnostics)")
@@ -2206,6 +2207,9 @@ def _open_initial_upstream(file_id, base_fwd, build_fwd, cfg):
         if upstream is None or upstream.status_code in RETRYABLE_UPSTREAM_STATUS:
             _bolt_diag.event("BOLT_DRIVE_UPSTREAM_RETRIES_EXHAUSTED", "error", attempt=attempts,
                              status=upstream.status_code if upstream is not None else 0)
+        if attempts and upstream is not None and upstream.status_code in (200, 206):
+            _bolt_diag.event("BOLT_DRIVE_UPSTREAM_RETRY_RECOVERED", "info",
+                             attempt=attempts, status=upstream.status_code)
         return upstream, None
 def _srt_response(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_SRT_RESPONSE_CALL_01")
@@ -2218,15 +2222,13 @@ def _srt_response(file_id):
         "Accept-Encoding": "identity",
     }
     try:
-        r = _stream_session.get(
-            _drive_media_url(file_id),
-            headers=headers,
-            timeout=30
-        )
-        if r.status_code != 200:
-            _bolt_diag.event("BOLT_PY_PY_CURL_SRT_RESPONSE_RESPONSE_02", "warning")
-            return Response("Subtitle fetch failed", status=502)
-        vtt = srt_to_vtt(r.content)
+        with drive_stream_transport.open_drive_media(
+            _drive_media_url(file_id), headers=headers, timeout=30, stream=False
+        ) as r:
+            if r.status_code != 200:
+                _bolt_diag.event("BOLT_PY_PY_CURL_SRT_RESPONSE_RESPONSE_02", "warning")
+                return Response("Subtitle fetch failed", status=502)
+            vtt = srt_to_vtt(r.content)
         return Response(
             vtt,
             status=200,
