@@ -25,7 +25,7 @@ const MENU_BUTTONS=Object.freeze({
 const WELCOME="<b>Welcome to Bolt Server (new account)</b>\n<i>Live control panel</i>\n\n<b>Session limit:</b> 5 hours\n<b>Auto-recovery:</b> One retry\n\nSelect an option below.";
 // Inline buttons require a nonempty anchor message. A thin visual divider
 // replaces the heading and expands the client-controlled message bubble.
-const PANEL_TEXT="New account (mitv97321)";
+const PANEL_TEXT="New account (mitv97321) • Private Drive";
 const button=(text,callback_data,style)=>({text,callback_data,...(style?{style}:{})});
 const CONTROLS=[
     [button("Start Server","bolt2:start","success")],
@@ -399,7 +399,7 @@ export class BoltController {
         await this.schedule(s);
         try {
             const result=await github(this.env,"/workflows/"+WORKFLOW+"/dispatches","POST",{ref:"main",inputs:{
-                url_mode:"worker-tg",access_mode:"public-no-login",library_mode:"test-empty",preview_minutes:"300",
+                url_mode:"worker-tg",access_mode:"private-key",library_mode:"production-full-access",preview_minutes:"300",
                 controller_session_id:s.requestKey,session_deadline_epoch:String(Math.floor(s.deadline/1000))
             }});
             if (safeId(result?.workflow_run_id)) s.runId=result.workflow_run_id;

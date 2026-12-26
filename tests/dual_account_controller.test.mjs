@@ -36,7 +36,8 @@ test('new account dispatch uses only its scoped token and isolated worker; no ol
    assert.equal(init.headers.Authorization,'Bearer '+env.BOLT_NEW_GITHUB_TOKEN);
    if(u.pathname.endsWith('/dispatches')){
      const body=JSON.parse(init.body);
-     assert.equal(body.inputs.library_mode,'test-empty');
+     assert.equal(body.inputs.library_mode,'production-full-access');
+     assert.equal(body.inputs.access_mode,'private-key');
      assert.equal(body.inputs.url_mode,'worker-tg');
      calls.push(body);return Response.json({workflow_run_id:999});
    }
