@@ -52,3 +52,21 @@ test('new account dispatch uses only its scoped token and isolated worker; no ol
  const session=await storage.get('session');
  assert.equal(session.runId,999);
 });
+
+// Only a Telegram-authenticated administrator gets the separate Mini App session.
+import {createHmac} from 'node:crypto';
+test('existing bot verifies only signed, fresh admin Mini App data',async()=>{
+ const now=Math.floor(Date.now()/1000);
+ const sign=(id,date)=>{
+  const fields=new URLSearchParams({auth_date:String(date),user:JSON.stringify({id})});
+  const key=createHmac('sha256','WebAppData').update(env.TELEGRAM_BOT_TOKEN).digest();
+  fields.set('hash',createHmac('sha256',key).update([...fields].map(([k,v])=>k+'='+v).sort().join('\n')).digest('hex'));
+  return fields.toString();
+ };
+ const verify=raw=>worker.fetch(new Request('https://tg-control.bsr-builds.workers.dev/miniapp/verify-bolt-server',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:raw})}),env);
+ assert.equal((await verify(sign(admin,now))).status,204);
+ assert.equal((await verify(sign(987654321,now))).status,403);
+ assert.equal((await verify(sign(admin,now-301))).status,403);
+ assert.equal((await verify(sign(admin,now).replace('123456789','987654321'))).status,403);
+ assert.equal((await verify('')).status,403);
+});
