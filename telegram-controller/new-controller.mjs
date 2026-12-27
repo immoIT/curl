@@ -31,7 +31,8 @@ const CONTROLS=[
     [button("Start Server","bolt2:start","success")],
     [button("Stop Server","bolt2:stop","danger")],
     [button("Server Status","bolt2:status","primary")],
-    [button("Server Link","bolt2:link")]
+    [button("Server Link","bolt2:link")],
+    [{text:"Open Bolt Server",web_app:{url:"https://tg-mini-mitv97321.mitv97321.workers.dev/miniapp"}}]
 ];
 const BACK=button("Back","bolt2:home","primary");
 const MENU={inline_keyboard:CONTROLS};
