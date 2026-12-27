@@ -1,3 +1,4 @@
+import {verifyMiniRequest} from "./mini-verify.mjs";
 /*
  * Private Telegram controller for a single, explicitly started Bolt QA session.
  * No endless restarts, no production deployment, no arbitrary GitHub commands.
@@ -171,6 +172,7 @@ function exactExpiry(s) {
 export default {
     async fetch(request, env) {
         const path = new URL(request.url).pathname;
+        if (path === "/miniapp/verify-bolt-server") return verifyMiniRequest(request,env);
         if (request.method === "GET" && path === "/healthz") return Response.json({status:"ok",service:"bolt-telegram-controller"});
         if (request.method!=="POST" || !["/telegram","/panel"].includes(path)) return new Response("Not found",{status:404});
         if (!eqSecret(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET)) { console.warn("BOLT_TG_WEBHOOK_AUTH_FAILED"); return new Response("Forbidden",{status:403}); }
