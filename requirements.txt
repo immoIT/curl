@@ -11,3 +11,5 @@ google-auth
 google-auth-httplib2
 google-auth-oauthlib
 opencv-python-headless
+av==15.1.0
+Pillow==11.3.0

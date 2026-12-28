@@ -36,6 +36,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaIoBaseUpload
 from googleapiclient.errors import HttpError
+import bitmap_subtitles as _bolt_bitmap
 import logging
 from logging.handlers import RotatingFileHandler
 
@@ -3176,13 +3177,17 @@ def probe_subtitles_from_url(video_url, headers=None, controller=None, source_si
         used_names = set()
         for sub_idx, stream in enumerate(sub_streams):
             codec = str(stream.get("codec_name", "")).lower()
-            if codec not in TEXT_SUBTITLE_CODECS:
-                logger.info("Skipping non-text subtitle stream #%s (codec=%s)", sub_idx, codec)
+            bitmap = codec == "dvd_subtitle"
+            if codec not in TEXT_SUBTITLE_CODECS and not bitmap:
+                logger.info("Skipping unsupported subtitle stream #%s (codec=%s)", sub_idx, codec)
                 continue
             tags = stream.get("tags") or {}
             raw_lang = tags.get("language") or ""
             raw_title = str(tags.get("title") or "").strip()
             lang_code = _normalize_subtitle_lang(raw_lang, raw_title, sub_idx)
+            formats = _bolt_bitmap.bitmap_formats(lang_code) if bitmap else ["srt"]
+            if not formats:
+                continue
             candidate = lang_code
             counter = 2
             while candidate.upper() in used_names:
@@ -3194,7 +3199,8 @@ def probe_subtitles_from_url(video_url, headers=None, controller=None, source_si
                 "lang": lang_code,
                 "title": raw_title,
                 "codec": codec.upper(),
-                "filename": f"{candidate.upper()}.srt"
+                "formats": formats,
+                "filename": f"{candidate.upper()}.idx" if bitmap else f"{candidate.upper()}.srt"
             })
         _operation_end("BOLT_EXTRACTION_SUBTITLE_PROBE_COMPLETED", diag_started, "info", item_count=len(tracks))
         return tracks, total_duration, video_size_bytes
@@ -3247,7 +3253,13 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
                 try: os.remove(sub_path)
                 except OSError: _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_EXC_01", expected=False); pass
             output_paths.append(sub_path)
-            map_args.extend(["-map", f"0:s:{track['index']}", "-vn", "-an", "-dn", "-c:s", "srt", sub_path])
+            if track["codec"] == "DVD_SUBTITLE":
+                # Remux the original subtitle stream losslessly; no full-video
+                # download and no illegal bitmap-to-text FFmpeg transcode.
+                map_args.extend(["-map", f"0:s:{track['index']}", "-vn", "-an", "-dn", "-c:s", "copy",
+                                 "-fs", str(_bolt_bitmap.MAX_BITMAP_BYTES), "-f", "matroska", sub_path])
+            else:
+                map_args.extend(["-map", f"0:s:{track['index']}", "-vn", "-an", "-dn", "-c:s", "srt", sub_path])
 
         total_tracks = len(output_paths)
         clean_title = getattr(controller, "source_filename", "") or "Subtitle Extraction"
@@ -3264,8 +3276,10 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
         ]
 
         final_return_code = 1
+        bitmap_deadline = time.monotonic() + 2700 if any(t["codec"] == "DVD_SUBTITLE" for t in selected_tracks) else None
         for attempt_no, cmd in enumerate(cmd_attempts, 1):
             stderr_capture = None
+            process = None
             try:
                 if attempt_no > 1:
                     for p in output_paths:
@@ -3288,6 +3302,8 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
                 selector.register(process.stdout, selectors.EVENT_READ)
                 try:
                     while True:
+                        if bitmap_deadline is not None and time.monotonic() >= bitmap_deadline:
+                            raise RuntimeError("Bitmap subtitle extraction time limit exceeded")
                         if cancelled():
                             process.terminate()
                             try: process.wait(timeout=5)
@@ -3374,14 +3390,60 @@ def extract_subtitles_from_url(video_url, selected_tracks, total_duration=0.0, v
                 _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_ERR_02")
                 logger.error("Subtitle ffmpeg attempt (see structured diagnostics)")
             finally:
+                if process is not None:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
+                    if process.stdout:
+                        process.stdout.close()
                 if controller:
                     controller.process = None
                 if stderr_capture:
                     try: stderr_capture.close()
                     except Exception: _bolt_diag.exception("BOLT_PY_PY_CURL_EXTRACT_SUBTITLES_FROM_URL_EXC_07", expected=False); pass
 
-        extracted_paths = [p for p in output_paths if os.path.exists(p) and os.path.getsize(p) > 0]
-        missed_tracks = max(0, len(selected_tracks) - len(extracted_paths))
+        extracted_paths = []
+        completed_tracks = 0
+        warnings = []
+        for track, path in zip(selected_tracks, output_paths):
+            if cancelled():
+                return []
+            if not os.path.exists(path) or os.path.getsize(path) <= 0:
+                continue
+            if track["codec"] != "DVD_SUBTITLE":
+                extracted_paths.append(path)
+                completed_tracks += 1
+                continue
+            # Do not publish bitmap output from a failed or capped FFmpeg run.
+            if final_return_code != 0 or os.path.getsize(path) >= _bolt_bitmap.MAX_BITMAP_BYTES - 65536:
+                warnings.append("A VobSub track could not be extracted completely.")
+                continue
+            try:
+                if socketio and download_id:
+                    progress = dict(getattr(controller, "last_status", {}) or {})
+                    progress.update(download_id=download_id, filename=clean_title,
+                                    mode="extract_sub", phase="extracting", percentage=99.9,
+                                    speed="Processing bitmap subtitles...", eta="--")
+                    if controller:
+                        controller.last_status = progress
+                    socketio.emit("download_progress", progress)
+                files, warning = _bolt_bitmap.bitmap_outputs(
+                    path, track.get("selected_format", "vobsub"), track["lang"], cancelled)
+                extracted_paths.extend(files)
+                completed_tracks += 1
+                if warning:
+                    warnings.append(warning)
+            except _bolt_bitmap.BitmapSubtitleCancelled:
+                return []
+            except _bolt_bitmap.BitmapSubtitleError:
+                warnings.append("A VobSub track could not be extracted completely.")
+        if controller:
+            controller.subtitle_warnings = warnings
+        missed_tracks = max(0, len(selected_tracks) - completed_tracks)
         _operation_end("BOLT_EXTRACTION_SUBTITLE_FFMPEG_PARTIAL" if missed_tracks
                        else "BOLT_EXTRACTION_SUBTITLE_FFMPEG_COMPLETED", diag_started,
                        "warning" if missed_tracks else "info",
@@ -3403,6 +3465,8 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
     controller.source_filename = filename
     controller.selection_event = threading.Event()
     controller.selected_sub_indices = None
+    controller.selected_sub_formats = {}
+    controller.subtitle_warnings = []
     controller.available_subtitles = []
     controller.last_status = {
         "download_id": download_id, "filename": filename,
@@ -3431,7 +3495,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
             return
         file_meta = service.files().get(fileId=file_id, fields="parents,name,size").execute()
         parents = file_meta.get("parents") or []
-        folder_id = parents[0] if parents else None
+        folder_id = parents[0] if len(parents) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{1,250}", str(parents[0])) else None
         source_size = int(file_meta.get("size") or 0)
         if not folder_id:
             _operation_end("BOLT_EXTRACTION_SUBTITLE_PARENT_MISSING", diag_started, "warning")
@@ -3456,7 +3520,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
             return
         if not tracks:
             _operation_end("BOLT_EXTRACTION_SUBTITLE_NO_TEXT_STREAMS", diag_started, "warning")
-            emit_error("No text subtitles found in this video (or subtitles are image-based PGS/VobSub).")
+            emit_error("No supported subtitle tracks found, or the required extraction tools are unavailable.")
             return
 
         controller.available_subtitles = tracks
@@ -3492,7 +3556,11 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
             emit_error("No subtitles selected.")
             return
 
-        # Re-normalize chosen filenames so if user picks only 1 English track out of 2, it becomes ENG.srt cleanly
+        bitmap_count = sum(t["codec"] == "DVD_SUBTITLE" for t in selected_tracks)
+        if bitmap_count > _bolt_bitmap.MAX_BITMAP_TRACKS:
+            emit_error(f"Select at most {_bolt_bitmap.MAX_BITMAP_TRACKS} VobSub tracks per task.")
+            return
+        # Re-normalize selected filenames; bitmap tracks use an intermediate MKS.
         used_final_names = set()
         normalized_selected = []
         for t in selected_tracks:
@@ -3504,7 +3572,14 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
                 cnt += 1
             used_final_names.add(cand)
             t_copy = dict(t)
-            t_copy["filename"] = f"{cand}.srt"
+            try:
+                t_copy["selected_format"] = _bolt_bitmap.normalize_selected_format(
+                    t, controller.selected_sub_formats.get(str(t["index"])))
+            except _bolt_bitmap.BitmapSubtitleError:
+                emit_error("Requested subtitle output format is not available.")
+                return
+            ext = "mks" if t["codec"] == "DVD_SUBTITLE" else "srt"
+            t_copy["filename"] = f"{cand}.{ext}"
             normalized_selected.append(t_copy)
         selected_tracks = normalized_selected
 
@@ -3548,19 +3623,33 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
             emit_error("Google Drive service unavailable during upload")
             return
 
-        existing_by_name = {}
+        # All output artifacts are new files. Enumerate existing names with
+        # pagination so IDX and SUB companions share a genuinely unused basename.
+        existing_names = set()
         try:
-            existing_res = upload_service.files().list(
-                q=f"'{folder_id}' in parents and trashed=false",
-                fields="files(id, name)",
-                pageSize=1000
-            ).execute()
-            for f_item in existing_res.get("files", []):
-                existing_by_name[str(f_item.get("name", "")).lower()] = f_item.get("id")
+            page_token = None
+            seen_tokens = set()
+            while True:
+                if controller.is_cancelled:
+                    return
+                opts = dict(q=f"'{folder_id}' in parents and trashed=false",
+                            fields="nextPageToken, files(name)", pageSize=1000)
+                if page_token:
+                    opts["pageToken"] = page_token
+                existing_res = upload_service.files().list(**opts).execute()
+                existing_names.update(str(item.get("name", "")) for item in existing_res.get("files", []))
+                page_token = existing_res.get("nextPageToken")
+                if not page_token:
+                    break
+                if page_token in seen_tokens or len(seen_tokens) >= 100:
+                    raise RuntimeError("Drive folder listing incomplete")
+                seen_tokens.add(page_token)
+            upload_names = _bolt_bitmap.unique_artifact_names(extracted_paths, existing_names)
         except Exception:
-            _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_EXC_01", expected=False)
             _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_ERR_01")
             logger.error("Failed checking existing subtitles in folder (see structured diagnostics)")
+            emit_error("Could not verify unused subtitle filenames in the video folder.")
+            return
 
         uploaded_count = 0
         total_subs = len(extracted_paths)
@@ -3569,7 +3658,7 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
         for idx, sub_path in enumerate(extracted_paths, 1):
             if controller.is_cancelled:
                 return
-            sub_name = os.path.basename(sub_path)
+            sub_name = upload_names[sub_path]
             sub_size = os.path.getsize(sub_path)
             if socketio:
                 elapsed_up = max(time.time() - upload_start_time, 0.1)
@@ -3585,27 +3674,19 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
                 controller.last_status = status_payload
                 socketio.emit("download_progress", status_payload)
 
-            existing_id = existing_by_name.get(sub_name.lower())
+            # Create only in the exact current parent. Do not use a generic
+            # uploader that may grant public access or overwrite an existing item.
             res = None
-            if existing_id:
-                try:
-                    media = MediaFileUpload(sub_path, mimetype="text/plain", resumable=True, chunksize=2*1024*1024)
-                    res = upload_service.files().update(
-                        fileId=existing_id,
-                        body={"name": sub_name},
-                        media_body=media,
-                        fields="id, name, size, mimeType, webViewLink"
-                    ).execute()
-                    res["folder_id"] = folder_id
-                    logger.info("Updated existing subtitle")
-                except Exception:
-                    _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_EXC_02", expected=False)
-                    _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_ERR_02")
-                    logger.error("Updating existing subtitle (see structured diagnostics)")
-                    res = None
-
-            if not res:
-                res = upload_file_to_drive(sub_path, sub_name, download_id, parent_id=folder_id)
+            try:
+                mime = "application/octet-stream" if sub_name.lower().endswith(".sub") else "text/plain"
+                media = MediaFileUpload(sub_path, mimetype=mime, resumable=True, chunksize=2*1024*1024)
+                res = upload_service.files().create(
+                    body={"name": sub_name, "parents": [folder_id]},
+                    media_body=media, fields="id, name, size, mimeType, webViewLink"
+                ).execute()
+            except Exception:
+                _bolt_diag.exception("BOLT_PY_PY_CURL_SUBTITLE_EXTRACTION_TASK_ERR_02")
+                logger.error("Subtitle upload failed (see structured diagnostics)")
 
             uploaded_bytes += sub_size
             if res and res.get("id"):
@@ -3626,13 +3707,19 @@ def subtitle_extraction_task(download_id, file_id, filename, socketio):
 
         sync_history_to_drive()
         time.sleep(0.5)
+        warnings = list(dict.fromkeys(controller.subtitle_warnings))
+        if uploaded_count < len(extracted_paths):
+            warnings.append("Some subtitle files failed to upload; a VobSub pair may be incomplete.")
         if socketio:
-            socketio.emit("download_complete", {
+            payload = {
                 "download_id": download_id, "filename": filename,
                 "file_id": file_id, "mode": "extract_sub"
-            })
+            }
+            if warnings:
+                payload["warning"] = " ".join(warnings)
+            socketio.emit("download_complete", payload)
             socketio.emit("library_update")
-        missed_uploads = max(0, len(selected_tracks) - uploaded_count)
+        missed_uploads = max(0, len(extracted_paths) - uploaded_count)
         _operation_end("BOLT_EXTRACTION_SUBTITLE_JOB_PARTIAL" if missed_uploads
                        else "BOLT_EXTRACTION_SUBTITLE_JOB_COMPLETED", diag_started,
                        "warning" if missed_uploads else "info",
@@ -5369,6 +5456,13 @@ def register_socket_events(socketio):
                     _bolt_diag.exception("BOLT_PY_PY_CURL_REGISTER_SOCKET_EVENTS_HANDLE_CONFIRM_SUB_EXTRACTION_EXC_01", expected=False)
                     pass
             c.selected_sub_indices = valid_indices
+            formats = data.get("subtitle_formats")
+            c.selected_sub_formats = {}
+            if isinstance(formats, dict):
+                for idx in valid_indices:
+                    value = formats.get(str(idx))
+                    if isinstance(value, str) and len(value) <= 32:
+                        c.selected_sub_formats[str(idx)] = value
             ev = getattr(c, 'selection_event', None)
             if ev:
                 ev.set()
