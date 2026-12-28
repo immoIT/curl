@@ -8,6 +8,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     aria2 \
     ffmpeg \
+    mkvtoolnix \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    tesseract-ocr-hin \
+    tesseract-ocr-tam \
+    tesseract-ocr-tel \
     libgl1 \
     libglib2.0-0 \
     ca-certificates \
