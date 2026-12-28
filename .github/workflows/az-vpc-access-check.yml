@@ -1,0 +1,75 @@
+name: AZ private-connectivity access check
+on:
+  push:
+    branches: [diagnostic/az-vpc-access-20261229]
+    paths: ['.github/workflows/az-vpc-access-check.yml']
+permissions:
+  contents: read
+jobs:
+  discover:
+    if: github.repository == 'immoIT/curl' && github.ref == 'refs/heads/diagnostic/az-vpc-access-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read-only check of exact AZ account capabilities
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.error, urllib.request
+          assert os.environ.get("WORKER_NAME") == "az-curl-v2"
+          token = os.environ["CLOUDFLARE_API_TOKEN"]
+          assert token
+          def read(path):
+              req = urllib.request.Request("https://api.cloudflare.com/client/v4" + path, headers={"Authorization":"Bearer "+token,"Accept":"application/json"}, method="GET")
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as res:
+                      body=json.load(res)
+                      return res.status, body
+              except urllib.error.HTTPError as exc:
+                  return exc.code, {}
+              except Exception:
+                  return 0, {}
+          code, body=read("/accounts?per_page=50")
+          print("Account enumeration HTTP",code)
+          if code != 200 or not body.get("success"): raise SystemExit("Account identity could not be confirmed")
+          candidates=[]
+          for account in body.get("result",[]):
+              ident=account.get("id","")
+              if not re.fullmatch(r"[a-f0-9]{32}",ident): continue
+              code,data=read("/accounts/"+ident+"/workers/subdomain")
+              if code==200 and data.get("result",{}).get("subdomain")=="bsr-builds":
+                  candidates.append(ident)
+          if len(candidates)!=1: raise SystemExit("Exact AZ owner account could not be uniquely verified")
+          aid=candidates[0]
+          base="/accounts/"+aid
+          c,d=read(base+"/workers/scripts/az-curl-v2/subdomain")
+          print("Exact AZ Worker identity confirmed:",c==200 and bool(d.get("result",{}).get("enabled")))
+          if c!=200 or not d.get("result",{}).get("enabled"): raise SystemExit("Worker identity check failed")
+          c,d=read("/zones?account.id="+aid+"&status=active&per_page=50")
+          print("Managed active domains HTTP",c,"count",len(d.get("result",[])) if d.get("success") else "unknown")
+          c,d=read(base+"/cfd_tunnel?is_deleted=false&per_page=100")
+          t=d.get("result",[]) if d.get("success") else []
+          print("Named tunnel list HTTP",c,"count",len(t) if c==200 else "unknown","healthy",sum(x.get("status")=="healthy" for x in t))
+          print("Healthy Bolt-named candidate count",sum(x.get("status")=="healthy" and re.search(r"bolt|curl|az",str(x.get("name","")),re.I) is not None for x in t))
+          c,d=read(base+"/connectivity/directory/services?per_page=50")
+          print("VPC service list HTTP",c,"count",len(d.get("result",[])) if d.get("success") else "unknown")
+          # Verify token scopes only if metadata introspection is allowed. Never emit policy IDs or a token.
+          c,d=read("/user/tokens/verify")
+          ident=d.get("result",{}).get("id","") if c==200 else ""
+          if not re.fullmatch(r"[a-f0-9]{32}",ident):
+              c,d=read(base+"/tokens/verify")
+              ident=d.get("result",{}).get("id","") if c==200 else ""
+          if re.fullmatch(r"[a-f0-9]{32}",ident):
+              c,d=read("/user/tokens/"+ident)
+              if c!=200: c,d=read(base+"/tokens/"+ident)
+              names={g.get("name","").casefold() for policy in d.get("result",{}).get("policies",[]) if policy.get("effect")=="allow" for g in policy.get("permission_groups",[])}
+              print("Token scope metadata available",c==200 and bool(names))
+              if names:
+                  print("Connectivity Directory Admin scope listed","connectivity directory admin" in names)
+                  print("Tunnel edit/admin scope listed",any("tunnel" in n and ("write" in n or "edit" in n or "admin" in n) for n in names))
+          else:
+              print("Token scope introspection unavailable.")
+          print("Read-only checks finished; no changes made.")
+          PY
