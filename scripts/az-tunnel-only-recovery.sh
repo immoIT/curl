@@ -7,7 +7,7 @@ umask 077
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
 public="https://az-curl-v2.bsr-builds.workers.dev"
 health_ok() { python3 -c 'import json,sys; assert json.load(sys.stdin).get("status") == "ok"'; }
-if curl -fsS --max-time 12 "$public/healthz" 2>/dev/null | health_ok 2>/dev/null; then
+if curl -A 'BoltServerAndroid/1.7' -fsS --max-time 12 "$public/healthz" 2>/dev/null | health_ok 2>/dev/null; then
     echo "Production already healthy; no recovery changes made."
     exit 0
 fi
@@ -22,7 +22,7 @@ echo "Checking existing application and gateway without changing either."
 ssh "${ssh_opts[@]}" "$remote" 'set -e
   test "$(sudo docker inspect -f "{{.State.Running}}" curl_container)" = true
   test "$(sudo docker inspect -f "{{.State.Running}}" gatekeeper-v2)" = true
-  curl -fsS --max-time 15 http://127.0.0.1:5000/healthz | python3 -c '\''import json,sys; assert json.load(sys.stdin).get("status") == "ok"'\''
+  curl -A "BoltServerAndroid/1.7" -fsS --max-time 15 http://127.0.0.1:5000/healthz | python3 -c '\''import json,sys; assert json.load(sys.stdin).get("status") == "ok"'\''
   sudo docker image inspect cloudflare/cloudflared:latest >/dev/null
 ' >/dev/null
 mkdir -p "$work/worker/src"
@@ -83,7 +83,7 @@ else:
 PY
 gateway_ok=0
 for i in $(seq 1 12); do
-    if curl -fsS --max-time 15 -H "X-Worker-Secret: $WORKER_SECRET" "https://$new_host/healthz" 2>/dev/null | health_ok 2>/dev/null; then
+    if curl -A 'BoltServerAndroid/1.7' -fsS --max-time 15 -H "X-Worker-Secret: $WORKER_SECRET" "https://$new_host/healthz" 2>/dev/null | health_ok 2>/dev/null; then
         gateway_ok=1; break
     fi
     sleep 5
@@ -106,14 +106,14 @@ echo "Refreshing only az-curl-v2 Worker origin."
 echo "Checking production route and Socket.IO after cutover."
 live=0
 for i in $(seq 1 15); do
-    if curl -fsS --max-time 12 "$public/healthz" 2>/dev/null | health_ok 2>/dev/null &&
-       curl -fsS --max-time 12 "$public/socket.io/?EIO=4&transport=polling" 2>/dev/null | python3 -c 'import json,sys; s=sys.stdin.read(); assert s.startswith("0"); assert json.loads(s[1:]).get("sid")' 2>/dev/null; then
+    if curl -A 'BoltServerAndroid/1.7' -fsS --max-time 12 "$public/healthz" 2>/dev/null | health_ok 2>/dev/null &&
+       curl -A 'BoltServerAndroid/1.7' -fsS --max-time 12 "$public/socket.io/?EIO=4&transport=polling" 2>/dev/null | python3 -c 'import json,sys; s=sys.stdin.read(); assert s.startswith("0"); assert json.loads(s[1:]).get("sid")' 2>/dev/null; then
       live=1; break
     fi
     sleep 5
 done
 [[ "$live" == 1 ]] || { echo "Worker deployment succeeded but public health or socket handshake was not confirmed. No restart or repeat deploy."; exit 1; }
-code="$(curl -sS --max-time 20 -o "$work/no-file.json" -w '%{http_code}' -F 'probe=no_file' "$public/upload_sub_native/fake-id")"
+code="$(curl -A 'BoltServerAndroid/1.7' -sS --max-time 20 -o "$work/no-file.json" -w '%{http_code}' -F 'probe=no_file' "$public/upload_sub_native/fake-id")"
 [[ "$code" == 400 ]]
 python3 - "$work/no-file.json" <<'PY'
 import json,sys
