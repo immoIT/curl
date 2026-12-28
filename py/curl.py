@@ -2,6 +2,7 @@ import diagnostics as _bolt_diag
 import preview_guard
 import youtube_support
 import drive_stream_transport
+import subtitle_upload
 # ============================================================================
 # IMPORTS & DEPENDENCIES
 # ============================================================================
@@ -33,7 +34,7 @@ from urllib.parse import urlparse, unquote, parse_qs
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaIoBaseUpload
 from googleapiclient.errors import HttpError
 import logging
 from logging.handlers import RotatingFileHandler
@@ -1887,68 +1888,43 @@ def save_subtitle_sync(video_file_id):
     logger.info("Saved subtitle sync: video")
     return jsonify({'success': True, 'offset': offset})
 @curl_bp.route("/upload_sub/<video_file_id>", methods=["POST"])
+@curl_bp.route("/upload_sub_native/<video_file_id>", methods=["POST"])
 def upload_sub(video_file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_UPLOAD_SUB_CALL_01")
-    logger.info("upload_sub for video_file_id")
+    if request.content_length is not None and request.content_length > subtitle_upload.MAX_SUBTITLE_BYTES + 1024 * 1024:
+        return jsonify({'success': False, 'error': 'Subtitle upload exceeds 8 MiB'}), 413
     if 'file' not in request.files:
-        _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_ERR_01", "warning")
-        logger.warning("upload_sub: no file")
-        _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_RESPONSE_01", "warning")
-        return jsonify({'success': False, 'error': 'No file'})
-    file = request.files['file']
+        return jsonify({'success': False, 'error': 'No file'}), 400
     service = get_gdrive_service()
-    video_meta = service.files().get(fileId=video_file_id, fields='parents').execute()
-    parent_id = video_meta.get('parents', [None])[0]
-    filename = file.filename
-    save_path = os.path.join(DOWNLOAD_DIR, filename)
-    file.save(save_path)
+    if not service:
+        return jsonify({'success': False, 'error': 'Drive service unavailable'}), 503
     try:
-        drive_file = upload_file_to_drive(save_path, filename, "sub_upload", parent_id=parent_id)
-        if os.path.exists(save_path): os.remove(save_path)
+        result = subtitle_upload.upload_subtitle(service, video_file_id, request.files['file'], MediaIoBaseUpload)
         logger.info("upload_sub: uploaded")
-        return jsonify({'success': True, 'name': filename, 'file_id': drive_file.get('id')})
-    except Exception as e:
+        return jsonify(result)
+    except subtitle_upload.SubtitleInputError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 400
+    except subtitle_upload.SubtitleParentError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 404
+    except Exception:
         _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_SUB_EXC_01", expected=False)
-        _bolt_diag.exception("BOLT_PY_PY_CURL_UPLOAD_SUB_ERR_02")
         logger.error("upload_sub failed (see structured diagnostics)")
-        _bolt_diag.event("BOLT_PY_PY_CURL_UPLOAD_SUB_RESPONSE_02", "warning")
-        return jsonify({'success': False, 'error': str(e)})
+        return jsonify({'success': False, 'error': 'Drive subtitle upload failed'}), 502
 @curl_bp.route("/get_subs/<file_id>", methods=["GET"])
 def get_subs(file_id):
     _bolt_diag.trace("BOLT_PY_PY_CURL_GET_SUBS_CALL_01")
     diag_started = _operation_start("BOLT_DRIVE_SUBTITLE_LIST_STARTED")
-    logger.info("get_subs")
     service = get_gdrive_service()
     if not service:
         _operation_end("BOLT_DRIVE_SUBTITLE_LIST_UNAVAILABLE", diag_started, "warning")
-        _bolt_diag.event("BOLT_PY_PY_CURL_GET_SUBS_ERR_01", "error")
-        logger.error("get_subs: service unavailable")
         return jsonify([])
     try:
-        file_meta = service.files().get(fileId=file_id, fields='parents').execute()
-        parents = file_meta.get('parents', [])
-        if not parents:
-            _operation_end("BOLT_DRIVE_SUBTITLE_LIST_COMPLETED", diag_started, "info", item_count=0)
-            return jsonify([])
-        parent_id = parents[0]
-        results = service.files().list(
-            q=f"'{parent_id}' in parents and trashed = false",
-            fields="files(id, name, mimeType)"
-        ).execute()
-        files = results.get('files', [])
-        sub_tracks = []
-        sub_exts = ('.srt', '.vtt', '.ass', '.ssa')
-        for f in files:
-            name = f.get('name', '').lower()
-            if name.endswith(sub_exts) or "text/vtt" in f.get('mimeType', ''):
-                sub_tracks.append({"name": f['name'], "id": f['id']})
+        sub_tracks = subtitle_upload.list_subtitles(service, file_id)
         _operation_end("BOLT_DRIVE_SUBTITLE_LIST_COMPLETED", diag_started, "info", item_count=len(sub_tracks))
-        logger.info(f"get_subs: found {len(sub_tracks)} subtitles")
         return jsonify(sub_tracks)
-    except Exception as e:
+    except Exception:
         _operation_failure("BOLT_DRIVE_SUBTITLE_LIST_FAILED", diag_started)
         _bolt_diag.exception("BOLT_PY_PY_CURL_GET_SUBS_EXC_01", expected=False)
-        _bolt_diag.exception("BOLT_PY_PY_CURL_GET_SUBS_ERR_02")
         logger.error("get_subs error (see structured diagnostics)")
         return jsonify([])
 @curl_bp.route("/upload_sub_url", methods=["POST"])
