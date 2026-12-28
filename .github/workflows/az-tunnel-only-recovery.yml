@@ -1,0 +1,29 @@
+name: AZ tunnel-only recovery (one-time)
+on:
+  push:
+    branches: [recovery/az-tunnel-only-20261229]
+    paths: ['.github/workflows/az-tunnel-only-recovery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: az-tunnel-only-recovery-20261229
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: github.repository == 'immoIT/curl' && github.ref == 'refs/heads/recovery/az-tunnel-only-20261229' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: One-time tunnel and existing Worker origin recovery
+        shell: bash
+        env:
+          WORKER_NAME: ${{ vars.WORKER_NAME }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash scripts/az-tunnel-only-recovery.sh
